@@ -17,7 +17,7 @@ All persistence traits in `comfort-storage` return boxed `Send` futures (`BoxFut
    - `WalStorage::in_memory()` for ephemeral/test nodes.
    - `WalStorage::open_wal(path)` writes SHA-256 checksummed JSONL frames with `sync_data()`. On restart after an abrupt power loss, `open_wal` replays all valid committed frames and cleanly discards any partial uncommitted crash fragment at EOF (`discarded_corrupt_tail()`).
 2. **`SqliteStorage` (`comfort-adapter-sqlite`)**:
-   - Bundled `rusqlite` running in `PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;` on a dedicated bounded worker thread (`mpsc::channel`) using `BEGIN IMMEDIATE` atomic SQL transactions.
+   - Bundled `rusqlite` running in `PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL;` on a dedicated bounded worker thread (`mpsc::channel`) using `BEGIN IMMEDIATE` atomic SQL transactions.
 3. **`PostgresStorage` (`comfort-adapter-postgres`)**:
    - Optional `tokio-postgres` async backend with bounded `Semaphore` concurrency, per-query deadlines, parameterized SQL, and `ordered_lock_pair(a, b)` ascending row lock acquisition (`SELECT ... FOR UPDATE`) to eliminate AB/BA deadlocks under concurrent bidirectional transfers.
 
@@ -32,3 +32,15 @@ URL may contain credentials and is redacted from the configuration's debug outpu
 After a backend disconnect, build a fresh adapter with the same settings. Retry an
 ambiguous ledger operation with its original idempotency key and original parameters.
 Check the stored version before retrying a compare-and-swap operation after a timeout.
+
+### Backup and durability
+
+SQLite uses FULL synchronization in WAL mode for durable commits. Use SQLite's
+[online backup mechanisms](https://www.sqlite.org/backup.html) to take a consistent
+snapshot of an active database, and stage restores in a separate file. A database file
+copied by itself can omit writes still present in the WAL.
+
+For PostgreSQL, create a logical backup with `pg_dump --format=custom` and restore
+with `pg_restore --exit-on-error` into a fresh database before validating the result.
+In either backend, verify expected record versions, ledger totals and receipt replay
+before switching an application to the restored database.

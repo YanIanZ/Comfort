@@ -8,7 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - Reuse inbound tick and spatial query buffers, store validated world identifiers inline, and support deterministic batched movement across independent worlds.
 - Require verified TLS for remote PostgreSQL traffic and support custom CA roots. Redact the PostgreSQL DSN in debug output.
-- Preserve compare-and-swap, ledger balances, and receipt replay across independent PostgreSQL connections. Verify recovery after PostgreSQL backend termination and forced process termination for SQLite and embedded WAL.
+- Preserve compare-and-swap, ledger balances, and receipt replay across independent PostgreSQL connections. Verify recovery after PostgreSQL backend termination and forced process termination for SQLite and embedded WAL. Enable full SQLite commit synchronization and validate a restored SQLite snapshot.
 
 ## [1.1.0-alpha.2] - 2026-12-24
 

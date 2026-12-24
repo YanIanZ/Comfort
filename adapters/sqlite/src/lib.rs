@@ -87,7 +87,8 @@ pub struct SqliteStorage {
 }
 
 impl SqliteStorage {
-    /// Opens an on-disk SQLite database in `WAL` mode with bounded request queue capacity.
+    /// Opens an on-disk SQLite database in WAL mode with full commit synchronization
+    /// and bounded request queue capacity.
     pub fn open(path: impl AsRef<Path>, queue_capacity: usize) -> ComfortResult<Self> {
         let mut conn = Connection::open(path.as_ref())
             .map_err(|e| ComfortError::storage(format!("sqlite open failed: {e}")))?;
@@ -106,7 +107,7 @@ impl SqliteStorage {
     fn init_connection(conn: &mut Connection) -> ComfortResult<()> {
         conn.execute_batch(
             "PRAGMA journal_mode = WAL;
-             PRAGMA synchronous = NORMAL;
+             PRAGMA synchronous = FULL;
              PRAGMA foreign_keys = ON;
              PRAGMA busy_timeout = 5000;
 
@@ -786,6 +787,43 @@ mod tests {
                 .len(),
             2
         );
+        let backup_path = dir.join("restored.db");
+        {
+            let conn = Connection::open(&path).expect("open backup source");
+            conn.execute(
+                "VACUUM INTO ?1",
+                [backup_path.to_str().expect("backup path")],
+            )
+            .expect("create consistent database backup");
+        }
+        let restored = SqliteStorage::open(&backup_path, 8).expect("reopen SQLite backup");
+        let recovered_receipt = restored
+            .transfer(
+                StorageActor::System,
+                sender,
+                recipient,
+                25,
+                transfer_key(),
+                "retry backup",
+            )
+            .await
+            .expect("replay from backup");
+        assert!(recovered_receipt.replayed);
+        assert_eq!(
+            restored
+                .balance(sender)
+                .await
+                .expect("restored sender balance"),
+            75
+        );
+        assert_eq!(
+            restored
+                .balance(recipient)
+                .await
+                .expect("restored recipient balance"),
+            25
+        );
+        drop(restored);
         drop(store);
 
         for attempt in 0..20 {
