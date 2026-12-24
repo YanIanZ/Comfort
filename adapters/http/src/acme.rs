@@ -943,6 +943,8 @@ fn persist_pem_pair_atomically(
     key_pem: &[u8],
 ) -> ComfortResult<()> {
     for (target, bytes, secret) in [(cert_path, cert_pem, false), (key_path, key_pem, true)] {
+        #[cfg(not(unix))]
+        let _ = secret;
         if let Some(parent) = target.parent() {
             if !parent.as_os_str().is_empty() {
                 std::fs::create_dir_all(parent).map_err(|e| {
