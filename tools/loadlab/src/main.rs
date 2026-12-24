@@ -121,6 +121,7 @@ async fn qualify(clients: usize, duration: Duration, multiple_sources: bool) -> 
     let mut bytes = 0_u64;
     let mut responses = 0_u64;
     let mut errors = 0_u64;
+    let mut first_error = None;
     let mut peak_sessions = 0;
     let mut peak_rss = 0;
     let mut peak_cpu = 0.0_f64;
@@ -129,11 +130,20 @@ async fn qualify(clients: usize, duration: Duration, multiple_sources: bool) -> 
     while !tasks.is_empty() {
         tokio::select! {
             completed = tasks.join_next() => {
-                if let Some(Ok(Ok((count, octets)))) = completed {
-                    responses += count;
-                    bytes += octets;
-                } else {
-                    errors += 1;
+                match completed {
+                    Some(Ok(Ok((count, octets)))) => {
+                        responses += count;
+                        bytes += octets;
+                    }
+                    Some(Ok(Err(error))) => {
+                        errors += 1;
+                        first_error.get_or_insert_with(|| error.to_string());
+                    }
+                    Some(Err(error)) => {
+                        errors += 1;
+                        first_error.get_or_insert_with(|| error.to_string());
+                    }
+                    None => {}
                 }
             }
             _ = interval.tick() => {
@@ -172,7 +182,14 @@ async fn qualify(clients: usize, duration: Duration, multiple_sources: bool) -> 
     let tick_p99_us = p99(&mut tick_us);
     let db_p99_us = p99(&mut db_us);
     let elapsed_secs = started.elapsed().as_secs_f64();
-    let rejected = engine.transport().metrics().rejected_quota_total;
+    let transport = engine.transport().metrics();
+    let rejected = transport.rejected_quota_total;
+    println!(
+        "inbound_drops={} outbound_drops={} first_error={}",
+        transport.inbound_backpressure_drops,
+        transport.outbound_backpressure_drops,
+        first_error.as_deref().unwrap_or("none")
+    );
     println!(
         "clients={clients} peak_sessions={peak_sessions} responses={responses} errors={errors} admission_rejections={rejected}          elapsed_s={elapsed_secs:.2} payload_bytes_per_sec={:.0} tick_p99_us={tick_p99_us}          sqlite_p99_us={db_p99_us} peak_rss_kib={peak_rss} peak_cpu_pct={peak_cpu:.1}",
         bytes as f64 / elapsed_secs,
