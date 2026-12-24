@@ -22,8 +22,8 @@ pub use gameplay::{
 pub use inventory::{Inventory, ItemDef, ItemRegistry, ItemStack};
 pub use runtime::{ComfortEngine, EngineState, PlayerEntity, TickReport};
 pub use world::{
-    filter_entities_within_radius_soa, Aabb2D, Chunk, SpatialInterestGrid, TileCell, TileFlags,
-    WorldInstance,
+    filter_entities_within_radius_soa, filter_entities_within_radius_soa_into, Aabb2D, Chunk,
+    SpatialInterestGrid, TileCell, TileFlags, WorldInstance,
 };
 
 #[cfg(test)]
@@ -228,5 +228,66 @@ mod tests {
         assert!(engine.metrics().is_ready());
         engine.shutdown().expect("shutdown");
         assert!(!engine.metrics().is_ready());
+    }
+
+    #[test]
+    fn parallel_multi_world_stepping_is_bit_equivalent_to_serial_execution() {
+        let mut serial_eng = ComfortEngine::new(ComfortConfig::default()).expect("serial");
+        let mut par_eng = ComfortEngine::new(ComfortConfig::default()).expect("par");
+
+        let mut serial_pids = Vec::new();
+        let mut par_pids = Vec::new();
+        for i in 0..48u64 {
+            let wid = WorldId::parse(format!("WORLD_{}", i % 6)).expect("wid");
+            let x = 3.0 + ((i % 8) as f32) * 1.5;
+            let y = 3.0 + ((i / 8) as f32) * 1.2;
+            let sp = serial_eng
+                .state_mut()
+                .spawn_player(SessionId::from_raw_unchecked(i + 1), wid.clone(), x, y)
+                .expect("spawn s");
+            let pp = par_eng
+                .state_mut()
+                .spawn_player(SessionId::from_raw_unchecked(i + 1), wid, x, y)
+                .expect("spawn p");
+            serial_pids.push(sp);
+            par_pids.push(pp);
+        }
+        serial_eng.state_mut().events.clear();
+        par_eng.state_mut().events.clear();
+
+        let mut par_batch = Vec::with_capacity(96);
+        let mut serial_res = Vec::with_capacity(96);
+        for step in 0..96usize {
+            let idx = step % 48;
+            let dx = if step % 2 == 0 { 0.75 } else { -0.35 };
+            let dy = if step % 3 == 0 { 0.5 } else { -0.25 };
+            let (b, hit) = serial_eng
+                .state_mut()
+                .move_player(serial_pids[idx], dx, dy)
+                .expect("serial move");
+            serial_res.push((serial_pids[idx], b, hit));
+            par_batch.push((par_pids[idx], dx, dy));
+        }
+        let par_res = par_eng
+            .state_mut()
+            .step_worlds_parallel(&par_batch)
+            .expect("parallel move");
+
+        assert_eq!(serial_res, par_res);
+        assert_eq!(
+            serial_eng.state_mut().events.drain(),
+            par_eng.state_mut().events.drain()
+        );
+        for wid_idx in 0..6 {
+            let wid = WorldId::parse(format!("WORLD_{wid_idx}")).expect("wid");
+            assert_eq!(
+                serial_eng.state().worlds[&wid]
+                    .interest()
+                    .query_observers(6.0, 5.0),
+                par_eng.state().worlds[&wid]
+                    .interest()
+                    .query_observers(6.0, 5.0)
+            );
+        }
     }
 }

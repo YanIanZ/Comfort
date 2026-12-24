@@ -247,7 +247,25 @@ impl ConnectionTable {
     /// Every ready session gets up to `fair_quantum` frames popped per rotation so a flooding peer
     /// cannot starve normal players.
     pub fn poll_fair_inbound(&mut self, max_frames: usize) -> Vec<SessionEnvelope> {
-        let mut out = Vec::with_capacity(max_frames.min(256));
+        if self.ready_ring.is_empty() || max_frames == 0 {
+            return Vec::new();
+        }
+        let mut out = Vec::with_capacity(
+            max_frames
+                .min(self.ready_ring.len().saturating_mul(self.fair_quantum))
+                .min(256),
+        );
+        self.poll_fair_inbound_into(&mut out, max_frames);
+        out
+    }
+
+    /// Drains up to `max_frames` fair-scheduled inbound frames into caller-owned `out` buffer
+    /// so steady-state engine ticks incur zero vector allocations.
+    pub fn poll_fair_inbound_into(&mut self, out: &mut Vec<SessionEnvelope>, max_frames: usize) {
+        out.clear();
+        if self.ready_ring.is_empty() || max_frames == 0 {
+            return;
+        }
         let mut rotations = self.ready_ring.len();
 
         while out.len() < max_frames && rotations > 0 {
@@ -276,7 +294,6 @@ impl ConnectionTable {
                 rotations = rotations.max(1);
             }
         }
-        out
     }
 
     /// Enqueues an outbound frame destined for `session_id`.
@@ -343,6 +360,9 @@ impl ConnectionTable {
 
     /// Disconnects all sessions idle longer than `idle_timeout_ms`.
     pub fn reap_idle(&mut self, now_ms: u64) -> Vec<SessionId> {
+        if self.sessions.is_empty() {
+            return Vec::new();
+        }
         let expired: Vec<SessionId> = self
             .sessions
             .values()

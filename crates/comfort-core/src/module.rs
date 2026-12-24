@@ -248,14 +248,15 @@ impl ModuleManager {
         Ok(())
     }
 
-    /// Advances all running modules by one authoritative simulation tick.
+    /// Advances all running modules by one authoritative simulation tick without heap allocation.
     pub fn tick_all(
         &mut self,
         tick: TickNumber,
         registry: &mut TypedRegistry,
     ) -> ComfortResult<()> {
-        let order = self.order.clone();
-        for &idx in &order {
+        let len = self.order.len();
+        for pos in 0..len {
+            let idx = self.order[pos];
             if self.entries[idx].state == ModuleState::Running {
                 self.entries[idx].module.on_tick(tick, registry)?;
             }

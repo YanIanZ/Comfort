@@ -689,6 +689,118 @@ mod tests {
     use super::*;
 
     #[tokio::test]
+    async fn sqlite_recovers_committed_transfer_and_discards_killed_transaction() {
+        const CHILD_DB: &str = "COMFORT_SQLITE_KILL_TEST_PATH";
+        let sender = AccountId::new(101).expect("sender");
+        let recipient = AccountId::new(102).expect("recipient");
+        let transfer_key = || IdempotencyKey::parse("kill-test-transfer").expect("key");
+
+        if let Some(path) = std::env::var_os(CHILD_DB) {
+            let path = std::path::PathBuf::from(path);
+            let store = SqliteStorage::open(&path, 8).expect("open writer");
+            store
+                .credit(
+                    StorageActor::System,
+                    sender,
+                    100,
+                    IdempotencyKey::parse("kill-test-credit").expect("key"),
+                    "seed",
+                )
+                .await
+                .expect("commit seed");
+            store
+                .transfer(
+                    StorageActor::System,
+                    sender,
+                    recipient,
+                    25,
+                    transfer_key(),
+                    "transfer",
+                )
+                .await
+                .expect("commit transfer");
+
+            let mut conn = Connection::open(&path).expect("open independent writer");
+            let tx = conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .expect("open transaction");
+            tx.execute(
+                "UPDATE comfort_balances SET balance = 0 WHERE account_id = 101",
+                [],
+            )
+            .expect("stage uncommitted update");
+            std::fs::write(path.with_extension("ready"), []).expect("signal transaction is open");
+            loop {
+                std::thread::park();
+            }
+        }
+
+        let dir = std::env::temp_dir().join(format!("comfort_sqlite_kill_{}", std::process::id()));
+        std::fs::create_dir(&dir).expect("new temporary directory");
+        let path = dir.join("state.db");
+        let mut child =
+            std::process::Command::new(std::env::current_exe().expect("test executable"))
+                .args([
+                    "--exact",
+                    "tests::sqlite_recovers_committed_transfer_and_discards_killed_transaction",
+                ])
+                .env(CHILD_DB, &path)
+                .stdout(std::process::Stdio::null())
+                .spawn()
+                .expect("run SQLite writer");
+        let ready = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            while !path.with_extension("ready").exists() {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await;
+        let terminated = child.kill();
+        let status = child.wait().expect("reap writer");
+        ready.expect("write reached the test deadline");
+        terminated.expect("force writer termination");
+        assert!(!status.success());
+
+        let store = SqliteStorage::open(&path, 8).expect("recover SQLite WAL");
+        let receipt = store
+            .transfer(
+                StorageActor::System,
+                sender,
+                recipient,
+                25,
+                transfer_key(),
+                "retry",
+            )
+            .await
+            .expect("replay committed transfer");
+        assert!(receipt.replayed);
+        assert_eq!(store.balance(sender).await.expect("sender balance"), 75);
+        assert_eq!(
+            store.balance(recipient).await.expect("recipient balance"),
+            25
+        );
+        assert_eq!(
+            store
+                .recent_audits(10)
+                .await
+                .expect("commit audit trail")
+                .len(),
+            2
+        );
+        drop(store);
+
+        for attempt in 0..20 {
+            let result = std::fs::remove_dir_all(&dir);
+            if result.is_ok() {
+                break;
+            }
+            if attempt == 19 {
+                result.expect("clean up SQLite fixture");
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    }
+
+    #[tokio::test]
     async fn sqlite_cas_and_atomic_transfer_preserve_invariants() {
         let db = SqliteStorage::open_in_memory(64).expect("open sqlite");
         let v1 = db

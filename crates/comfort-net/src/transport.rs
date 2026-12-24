@@ -112,6 +112,11 @@ impl TransportHub {
         guard.poll_fair_inbound(max_frames)
     }
 
+    /// Polls fair-scheduled inbound frames into a reusable caller-owned buffer.
+    pub fn poll_fair_inbound_into(&self, out: &mut Vec<SessionEnvelope>, max_frames: usize) {
+        self.with_table(|table| table.poll_fair_inbound_into(out, max_frames));
+    }
+
     /// Queues an outbound frame to `session_id`.
     pub fn send_to(&self, session_id: SessionId, frame: WireFrame) -> ComfortResult<()> {
         let mut guard = match self.table.lock() {

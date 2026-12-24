@@ -13,8 +13,10 @@ workspace = true
 [dependencies]
 bytes.workspace = true
 comfort-core.workspace = true
+comfort-security.workspace = true
 comfort-storage.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 tokio.workspace = true
 tokio-postgres.workspace = true
+tokio-postgres-rustls.workspace = true

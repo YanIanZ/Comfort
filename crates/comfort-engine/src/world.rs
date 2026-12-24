@@ -206,19 +206,29 @@ impl SpatialInterestGrid {
         }
     }
 
-    /// Queries all players within `interest_radius_chunks` of `(tile_x, tile_y)` in deterministic ascending ID order.
-    pub fn query_observers(&self, tile_x: f32, tile_y: f32) -> Vec<PlayerId> {
+    /// Queries all players within `interest_radius_chunks` of `(tile_x, tile_y)` into `out`
+    /// without allocating a new vector when `out` has capacity.
+    pub fn query_observers_into(&self, tile_x: f32, tile_y: f32, out: &mut Vec<PlayerId>) {
+        out.clear();
         let (cx, cy) = self.tile_to_cell(tile_x, tile_y);
         let r = self.radius_chunks;
-        let mut out = Vec::new();
         for dy in -r..=r {
             for dx in -r..=r {
-                if let Some(bucket) = self.cells.get(&(cx + dx, cy + dy)) {
+                let Some(cell) = cx.checked_add(dx).zip(cy.checked_add(dy)) else {
+                    continue;
+                };
+                if let Some(bucket) = self.cells.get(&cell) {
                     out.extend(bucket.iter().copied());
                 }
             }
         }
         out.sort_unstable();
+    }
+
+    /// Queries all players within `interest_radius_chunks` of `(tile_x, tile_y)` in deterministic ascending ID order.
+    pub fn query_observers(&self, tile_x: f32, tile_y: f32) -> Vec<PlayerId> {
+        let mut out = Vec::with_capacity(16);
+        self.query_observers_into(tile_x, tile_y, &mut out);
         out
     }
 }
@@ -423,11 +433,27 @@ pub fn filter_entities_within_radius_soa(
     origin_y: f32,
     radius: f32,
 ) -> Vec<usize> {
+    let mut matches = Vec::new();
+    filter_entities_within_radius_soa_into(xs, ys, origin_x, origin_y, radius, &mut matches);
+    matches
+}
+
+/// Structure-of-Arrays (SoA) batch radial distance filter writing matched indices into `matches`
+/// with zero steady-state allocations.
+pub fn filter_entities_within_radius_soa_into(
+    xs: &[f32],
+    ys: &[f32],
+    origin_x: f32,
+    origin_y: f32,
+    radius: f32,
+    matches: &mut Vec<usize>,
+) {
+    matches.clear();
     let n = xs.len().min(ys.len());
     let r2 = radius * radius;
-    let mut matches = Vec::new();
+    let xs = &xs[..n];
+    let ys = &ys[..n];
 
-    // Process 4-wide chunks cleanly so LLVM auto-vectorizes to NEON/AVX2 while staying 100% safe Rust:
     let chunks4 = n / 4;
     for c in 0..chunks4 {
         let base = c * 4;
@@ -440,16 +466,21 @@ pub fn filter_entities_within_radius_soa(
         let dx3 = xs[base + 3] - origin_x;
         let dy3 = ys[base + 3] - origin_y;
 
-        if dx0 * dx0 + dy0 * dy0 <= r2 {
+        let d0 = dx0 * dx0 + dy0 * dy0;
+        let d1 = dx1 * dx1 + dy1 * dy1;
+        let d2 = dx2 * dx2 + dy2 * dy2;
+        let d3 = dx3 * dx3 + dy3 * dy3;
+
+        if d0 <= r2 {
             matches.push(base);
         }
-        if dx1 * dx1 + dy1 * dy1 <= r2 {
+        if d1 <= r2 {
             matches.push(base + 1);
         }
-        if dx2 * dx2 + dy2 * dy2 <= r2 {
+        if d2 <= r2 {
             matches.push(base + 2);
         }
-        if dx3 * dx3 + dy3 * dy3 <= r2 {
+        if d3 <= r2 {
             matches.push(base + 3);
         }
     }
@@ -460,5 +491,4 @@ pub fn filter_entities_within_radius_soa(
             matches.push(i);
         }
     }
-    matches
 }

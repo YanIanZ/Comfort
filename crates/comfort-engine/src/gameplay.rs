@@ -389,7 +389,23 @@ impl EventBus {
 
     /// Drains all currently queued events in FIFO order.
     pub fn drain(&mut self) -> Vec<GameEvent> {
-        self.queue.drain(..).collect()
+        if self.queue.is_empty() {
+            return Vec::new();
+        }
+        let mut out = Vec::with_capacity(self.queue.len());
+        out.extend(self.queue.drain(..));
+        out
+    }
+
+    /// Drains queued events into caller-owned `dst` without allocating a new `Vec`.
+    pub fn drain_into(&mut self, dst: &mut Vec<GameEvent>) {
+        dst.clear();
+        dst.extend(self.queue.drain(..));
+    }
+
+    /// Clears all currently queued events in O(1) without allocating a drained vector.
+    pub fn clear(&mut self) {
+        self.queue.clear();
     }
 
     /// Number of currently queued events.

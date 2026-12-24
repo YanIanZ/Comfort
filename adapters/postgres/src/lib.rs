@@ -5,6 +5,7 @@
 //! with bounded query concurrency, statement deadlines, parameterized queries, and deterministic
 //! account lock ordering (`ordered_lock_pair`) to eliminate AB/BA row-lock deadlocks.
 
+use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -15,7 +16,9 @@ use comfort_storage::{
 };
 use sha2::{Digest, Sha256};
 use tokio::sync::{Mutex, Semaphore};
-use tokio_postgres::{Client, NoTls};
+use tokio_postgres::config::{Host, SslMode, SslNegotiation};
+use tokio_postgres::{Client, Config, NoTls};
+use tokio_postgres_rustls::MakeRustlsConnect;
 
 /// Idempotent PostgreSQL DDL schema for Comfort Framework.
 pub const POSTGRES_SCHEMA_SQL: &str = r#"
@@ -61,6 +64,11 @@ fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
+fn postgres_account_id(account: AccountId) -> ComfortResult<i64> {
+    i64::try_from(account.get())
+        .map_err(|_| ComfortError::validation("account ID exceeds postgres BIGINT range"))
+}
+
 fn short_hash(s: &str) -> String {
     let digest = Sha256::digest(s.as_bytes());
     let mut out = String::with_capacity(16);
@@ -72,7 +80,7 @@ fn short_hash(s: &str) -> String {
 }
 
 /// Configuration for [`PostgresStorage`].
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct PostgresConfig {
     /// Connection string (loaded from environment/secret file, never logged).
     pub connection_url: String,
@@ -80,6 +88,28 @@ pub struct PostgresConfig {
     pub max_concurrency: usize,
     /// Per-operation timeout in milliseconds.
     pub query_timeout_ms: u64,
+}
+
+impl std::fmt::Debug for PostgresConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PostgresConfig")
+            .field("connection_url", &"[redacted]")
+            .field("max_concurrency", &self.max_concurrency)
+            .field("query_timeout_ms", &self.query_timeout_ms)
+            .finish()
+    }
+}
+
+fn is_local_postgres(config: &Config) -> bool {
+    let hosts = config.get_hosts();
+    let addresses = config.get_hostaddrs();
+    (!hosts.is_empty() || !addresses.is_empty())
+        && addresses.iter().all(IpAddr::is_loopback)
+        && hosts.iter().all(|host| match host {
+            Host::Tcp(name) => name.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback()),
+            #[cfg(unix)]
+            Host::Unix(_) => true,
+        })
 }
 
 impl PostgresConfig {
@@ -121,19 +151,80 @@ impl std::fmt::Debug for PostgresStorage {
 }
 
 impl PostgresStorage {
-    /// Connects to PostgreSQL, spawns the wire connection driver, and runs `POSTGRES_SCHEMA_SQL`.
+    /// Connects and migrates the schema. Remote TCP connections require verified TLS
+    /// using Mozilla trust roots. Numeric loopback and Unix sockets support local plaintext.
     pub async fn connect_and_migrate(cfg: PostgresConfig) -> ComfortResult<Self> {
-        cfg.validate()?;
-        let timeout = Duration::from_millis(cfg.query_timeout_ms);
-        let (client, connection) =
-            tokio::time::timeout(timeout, tokio_postgres::connect(&cfg.connection_url, NoTls))
-                .await
-                .map_err(|_| ComfortError::storage("postgres connect timed out"))?
-                .map_err(|_| ComfortError::storage("postgres connect failed (redacted DSN)"))?;
+        Self::connect(cfg, None).await
+    }
 
-        tokio::spawn(async move {
-            let _ = connection.await;
-        });
+    /// Connects with mandatory TLS and optionally trusts an additional PEM-encoded CA.
+    ///
+    /// The server certificate must match the DSN hostname. For a private CA on loopback,
+    /// use a DSN such as `postgres://user@localhost/db` and pass its CA certificate as PEM.
+    pub async fn connect_and_migrate_tls(
+        cfg: PostgresConfig,
+        extra_root_pem: Option<&[u8]>,
+    ) -> ComfortResult<Self> {
+        Self::connect(cfg, Some(extra_root_pem)).await
+    }
+
+    async fn connect(cfg: PostgresConfig, tls: Option<Option<&[u8]>>) -> ComfortResult<Self> {
+        cfg.validate()?;
+        let mut config = cfg
+            .connection_url
+            .parse::<Config>()
+            .map_err(|_| ComfortError::config("invalid postgres connection URL (redacted DSN)"))?;
+        let timeout = Duration::from_millis(cfg.query_timeout_ms);
+        let require_tls = tls.is_some()
+            || config.get_ssl_mode() == SslMode::Require
+            || !is_local_postgres(&config);
+        let client = tokio::time::timeout(timeout, async {
+            if require_tls {
+                if config.get_hosts().is_empty()
+                    || config
+                        .get_hosts()
+                        .iter()
+                        .any(|host| !matches!(host, Host::Tcp(_)))
+                {
+                    return Err(ComfortError::config("postgres TLS requires a TCP hostname"));
+                }
+                if config.get_ssl_mode() == SslMode::Disable {
+                    return Err(ComfortError::config(
+                        "postgres TLS is required for this connection",
+                    ));
+                }
+                config.ssl_mode(SslMode::Require);
+                let mut tls_config =
+                    comfort_security::tls::build_secure_client_config(tls.flatten())?
+                        .as_ref()
+                        .clone();
+                tls_config.alpn_protocols.clear();
+                if config.get_ssl_negotiation() == SslNegotiation::Direct {
+                    tls_config.alpn_protocols.push(b"postgresql".to_vec());
+                }
+                let (client, connection) = config
+                    .connect(MakeRustlsConnect::new(tls_config))
+                    .await
+                    .map_err(|_| {
+                        ComfortError::storage("postgres TLS connect failed (redacted DSN)")
+                    })?;
+                tokio::spawn(async move {
+                    let _ = connection.await;
+                });
+                Ok(client)
+            } else {
+                let (client, connection) = config
+                    .connect(NoTls)
+                    .await
+                    .map_err(|_| ComfortError::storage("postgres connect failed (redacted DSN)"))?;
+                tokio::spawn(async move {
+                    let _ = connection.await;
+                });
+                Ok(client)
+            }
+        })
+        .await
+        .map_err(|_| ComfortError::storage("postgres connect timed out"))??;
 
         tokio::time::timeout(timeout, client.batch_execute(POSTGRES_SCHEMA_SQL))
             .await
@@ -161,6 +252,8 @@ impl PostgresStorage {
         if amount == 0 || amount > i64::MAX as u64 {
             return Err(ComfortError::validation("invalid economy amount"));
         }
+        let from_id = from.map(postgres_account_id).transpose()?;
+        let to_id = to.map(postgres_account_id).transpose()?;
         let _permit = self
             .permits
             .acquire()
@@ -174,6 +267,14 @@ impl PostgresStorage {
                 .await
                 .map_err(|e| ComfortError::storage(e.to_string()))?;
 
+            // Serialize use of each receipt key across adapter instances.
+            tx.query_one(
+                "SELECT pg_advisory_xact_lock(hashtextextended($1, 749287363))",
+                &[&idem.as_str()],
+            )
+            .await
+            .map_err(|e| ComfortError::storage(e.to_string()))?;
+
             if let Some(row) = tx
                 .query_opt(
                     "SELECT receipt_json::text FROM comfort_receipts WHERE idempotency_key = $1",
@@ -185,27 +286,34 @@ impl PostgresStorage {
                 let json: String = row.get(0);
                 let mut r: LedgerReceipt = serde_json::from_str(&json)
                     .map_err(|e| ComfortError::storage(e.to_string()))?;
+                if r.kind != kind || r.from_account != from || r.to_account != to || r.amount != amount {
+                    return Err(ComfortError::conflict("postgres idempotency key already used"));
+                }
                 r.replayed = true;
                 return Ok(r);
             }
 
-            if let (Some(a), Some(b)) = (from, to) {
-                let (first, second) = ordered_lock_pair(a, b);
-                for acct in [first, second] {
-                    let id = i64::try_from(acct.get()).unwrap_or(i64::MAX);
-                    let _ = tx
-                        .query_opt(
-                            "SELECT balance FROM comfort_balances WHERE account_id = $1 FOR UPDATE",
-                            &[&id],
-                        )
-                        .await
-                        .map_err(|e| ComfortError::storage(e.to_string()))?;
-                }
+            let mut accounts = [from_id, to_id];
+            accounts.sort_unstable();
+            // Materialize and lock accounts in the same order even on their first credit.
+            for id in accounts.into_iter().flatten() {
+                tx.execute(
+                    "INSERT INTO comfort_balances (account_id, balance) VALUES ($1, 0)
+                     ON CONFLICT (account_id) DO NOTHING",
+                    &[&id],
+                )
+                .await
+                .map_err(|e| ComfortError::storage(e.to_string()))?;
+                tx.query_one(
+                    "SELECT balance FROM comfort_balances WHERE account_id = $1 FOR UPDATE",
+                    &[&id],
+                )
+                .await
+                .map_err(|e| ComfortError::storage(e.to_string()))?;
             }
 
             let mut from_after = None;
-            if let Some(src) = from {
-                let id = i64::try_from(src.get()).unwrap_or(i64::MAX);
+            if let Some(id) = from_id {
                 let cur = tx
                     .query_opt(
                         "SELECT balance FROM comfort_balances WHERE account_id = $1 FOR UPDATE",
@@ -220,8 +328,7 @@ impl PostgresStorage {
                     .ok_or_else(|| ComfortError::conflict("insufficient funds"))?;
                 let next_i64 = i64::try_from(next).unwrap_or(0);
                 tx.execute(
-                    "INSERT INTO comfort_balances (account_id, balance) VALUES ($1, $2)
-                     ON CONFLICT (account_id) DO UPDATE SET balance = EXCLUDED.balance",
+                    "UPDATE comfort_balances SET balance = $2 WHERE account_id = $1",
                     &[&id, &next_i64],
                 )
                 .await
@@ -230,8 +337,7 @@ impl PostgresStorage {
             }
 
             let mut to_after = None;
-            if let Some(dst) = to {
-                let id = i64::try_from(dst.get()).unwrap_or(i64::MAX);
+            if let Some(id) = to_id {
                 let cur = tx
                     .query_opt(
                         "SELECT balance FROM comfort_balances WHERE account_id = $1 FOR UPDATE",
@@ -247,8 +353,7 @@ impl PostgresStorage {
                     .ok_or_else(|| ComfortError::limit_exceeded("balance overflow"))?;
                 let next_i64 = i64::try_from(next).unwrap_or(0);
                 tx.execute(
-                    "INSERT INTO comfort_balances (account_id, balance) VALUES ($1, $2)
-                     ON CONFLICT (account_id) DO UPDATE SET balance = EXCLUDED.balance",
+                    "UPDATE comfort_balances SET balance = $2 WHERE account_id = $1",
                     &[&id, &next_i64],
                 )
                 .await
@@ -371,31 +476,35 @@ impl KeyValueStore for PostgresStorage {
                     .transaction()
                     .await
                     .map_err(|e| ComfortError::storage(e.to_string()))?;
-                let row = tx
-                    .query_opt(
-                        "SELECT version FROM comfort_kv WHERE namespace = $1 AND k = $2 FOR UPDATE",
-                        &[&namespace, &key],
-                    )
-                    .await
-                    .map_err(|e| ComfortError::storage(e.to_string()))?;
-                let cur_ver = row
-                    .map(|r| VersionToken(u64::try_from(r.get::<_, i64>(0)).unwrap_or(0)))
-                    .unwrap_or(VersionToken::INITIAL);
-                if let Some(exp) = expected_version {
-                    if cur_ver != exp {
-                        return Err(ComfortError::conflict("postgres CAS version mismatch"));
-                    }
-                }
-                let next_ver = cur_ver.increment();
-                let next_i64 = i64::try_from(next_ver.0).unwrap_or(i64::MAX);
                 let slice: &[u8] = value.as_ref();
-                tx.execute(
-                    "INSERT INTO comfort_kv (namespace, k, v, version) VALUES ($1, $2, $3, $4)
-                     ON CONFLICT (namespace, k) DO UPDATE SET v = EXCLUDED.v, version = EXCLUDED.version",
-                    &[&namespace, &key, &slice, &next_i64],
-                )
-                .await
-                .map_err(|e| ComfortError::storage(e.to_string()))?;
+                let row = match expected_version {
+                    Some(VersionToken::INITIAL) => tx.query_opt(
+                        "INSERT INTO comfort_kv (namespace, k, v, version) VALUES ($1, $2, $3, 1)
+                         ON CONFLICT (namespace, k) DO NOTHING RETURNING version",
+                        &[&namespace, &key, &slice],
+                    ).await,
+                    Some(expected) => {
+                        let expected = i64::try_from(expected.0)
+                            .map_err(|_| ComfortError::conflict("postgres CAS version mismatch"))?;
+                        tx.query_opt(
+                            "UPDATE comfort_kv SET v = $3, version = version + 1
+                             WHERE namespace = $1 AND k = $2 AND version = $4 RETURNING version",
+                            &[&namespace, &key, &slice, &expected],
+                        ).await
+                    }
+                    None => tx.query_opt(
+                        "INSERT INTO comfort_kv (namespace, k, v, version) VALUES ($1, $2, $3, 1)
+                         ON CONFLICT (namespace, k) DO UPDATE
+                         SET v = EXCLUDED.v, version = comfort_kv.version + 1 RETURNING version",
+                        &[&namespace, &key, &slice],
+                    ).await,
+                }
+                .map_err(|e| ComfortError::storage(e.to_string()))?
+                .ok_or_else(|| ComfortError::conflict("postgres CAS version mismatch"))?;
+                let next_ver = VersionToken(
+                    u64::try_from(row.get::<_, i64>(0))
+                        .map_err(|_| ComfortError::storage("invalid postgres KV version"))?,
+                );
 
                 let audit = StorageAuditEntry {
                     timestamp_ms: now_ms(),
@@ -490,7 +599,7 @@ impl EconomyLedger for PostgresStorage {
                 .await
                 .map_err(|_| ComfortError::shutdown("postgres semaphore closed"))?;
             let client = self.client.lock().await;
-            let id = i64::try_from(account.get()).unwrap_or(i64::MAX);
+            let id = postgres_account_id(account)?;
             let row = tokio::time::timeout(
                 self.timeout,
                 client.query_opt(
@@ -646,13 +755,73 @@ mod tests {
         let Ok(url) = std::env::var("COMFORT_TEST_POSTGRES_URL") else {
             return;
         };
-        let store = PostgresStorage::connect_and_migrate(PostgresConfig {
+        let config = PostgresConfig {
             connection_url: url,
             max_concurrency: 16,
             query_timeout_ms: 5_000,
-        })
-        .await
-        .expect("connect and migrate live postgres");
+        };
+        let ca = std::env::var_os("COMFORT_TEST_POSTGRES_CA")
+            .map(|path| std::fs::read(path).expect("test CA PEM"));
+        let connect = || async {
+            if let Some(ca) = &ca {
+                PostgresStorage::connect_and_migrate_tls(config.clone(), Some(ca)).await
+            } else {
+                PostgresStorage::connect_and_migrate(config.clone()).await
+            }
+            .expect("connect and migrate live postgres")
+        };
+        let store = connect().await;
+        let second = connect().await;
+        if ca.is_some() {
+            let ssl: bool = store
+                .client
+                .lock()
+                .await
+                .query_one(
+                    "SELECT ssl FROM pg_stat_ssl WHERE pid = pg_backend_pid()",
+                    &[],
+                )
+                .await
+                .expect("inspect client TLS")
+                .get(0);
+            assert!(ssl);
+            assert!(
+                PostgresStorage::connect_and_migrate_tls(config.clone(), None)
+                    .await
+                    .is_err()
+            );
+            if let Ok(wrong_host) = std::env::var("COMFORT_TEST_POSTGRES_WRONG_HOST_URL") {
+                let mut wrong = config.clone();
+                wrong.connection_url = wrong_host;
+                assert!(
+                    PostgresStorage::connect_and_migrate_tls(wrong, ca.as_deref())
+                        .await
+                        .is_err()
+                );
+            }
+        }
+
+        let (first, other) = tokio::join!(
+            store.put_cas(
+                StorageActor::System,
+                "ci_worlds",
+                "RACE",
+                Bytes::from_static(b"first"),
+                Some(VersionToken::INITIAL)
+            ),
+            second.put_cas(
+                StorageActor::System,
+                "ci_worlds",
+                "RACE",
+                Bytes::from_static(b"second"),
+                Some(VersionToken::INITIAL)
+            ),
+        );
+        assert_ne!(first.is_ok(), other.is_ok());
+        assert_eq!(
+            first.err().or(other.err()).expect("CAS conflict").kind(),
+            comfort_core::ErrorKind::Conflict
+        );
 
         let v1 = store
             .put_cas(
@@ -713,5 +882,53 @@ mod tests {
             .expect("idempotent replay");
         assert!(r2.replayed);
         assert!(store.balance(b).await.expect("bal b") >= 200);
+
+        let fresh = AccountId::new(7003).expect("fresh");
+        let first_key = IdempotencyKey::parse(format!("first-credit-{run_nonce}")).expect("key");
+        let other_key = IdempotencyKey::parse(format!("other-credit-{run_nonce}")).expect("key");
+        let (first, other) = tokio::join!(
+            store.credit(StorageActor::System, fresh, 30, first_key.clone(), "first"),
+            second.credit(StorageActor::System, fresh, 40, other_key, "second"),
+        );
+        assert!(first.is_ok() && other.is_ok());
+        assert_eq!(
+            store.balance(fresh).await.expect("both credits visible"),
+            70
+        );
+
+        let pid: i32 = store
+            .client
+            .lock()
+            .await
+            .query_one("SELECT pg_backend_pid()", &[])
+            .await
+            .expect("backend identity")
+            .get(0);
+        let terminated: bool = second
+            .client
+            .lock()
+            .await
+            .query_one("SELECT pg_terminate_backend($1, 5000)", &[&pid])
+            .await
+            .expect("terminate first backend")
+            .get(0);
+        assert!(terminated);
+        assert!(store.balance(fresh).await.is_err());
+
+        let reopened = connect().await;
+        assert!(
+            reopened
+                .credit(StorageActor::System, fresh, 30, first_key, "retry")
+                .await
+                .expect("replay committed receipt")
+                .replayed
+        );
+        assert_eq!(
+            reopened
+                .balance(fresh)
+                .await
+                .expect("balance across reconnect"),
+            70
+        );
     }
 }

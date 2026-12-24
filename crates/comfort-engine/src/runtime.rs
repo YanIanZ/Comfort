@@ -156,27 +156,20 @@ impl EngineState {
         dx: f32,
         dy: f32,
     ) -> ComfortResult<(Aabb2D, bool)> {
-        let (world_id, old_body) = {
-            let p = self
-                .players
-                .get(&player_id)
-                .ok_or_else(|| ComfortError::not_found("player not found"))?;
-            (p.world_id.clone(), p.body)
-        };
-        let (new_body, collided) = {
-            let world = self
-                .worlds
-                .get_mut(&world_id)
-                .ok_or_else(|| ComfortError::not_found("world not loaded"))?;
-            let res = world.move_and_collide(old_body, dx, dy)?;
-            world
-                .interest_mut()
-                .upsert_player(player_id, res.0.x, res.0.y);
-            res
-        };
-        if let Some(p) = self.players.get_mut(&player_id) {
-            p.body = new_body;
-        }
+        let p = self
+            .players
+            .get_mut(&player_id)
+            .ok_or_else(|| ComfortError::not_found("player not found"))?;
+        let world_id = p.world_id.clone();
+        let world = self
+            .worlds
+            .get_mut(&world_id)
+            .ok_or_else(|| ComfortError::not_found("world not loaded"))?;
+        let (new_body, collided) = world.move_and_collide(p.body, dx, dy)?;
+        p.body = new_body;
+        world
+            .interest_mut()
+            .upsert_player(player_id, new_body.x, new_body.y);
         let _ = self.events.publish(GameEvent::PlayerMoved {
             player_id,
             world_id,
@@ -184,6 +177,98 @@ impl EngineState {
             y: new_body.y,
         });
         Ok((new_body, collided))
+    }
+
+    /// Executes batched movement & spatial-interest updates across multiple independent worlds in
+    /// parallel using scoped worker threads, committing entity positions and `PlayerMoved` events
+    /// in deterministic caller input order. Invalid batches leave the world state unchanged.
+    pub fn step_worlds_parallel(
+        &mut self,
+        moves: &[(PlayerId, f32, f32)],
+    ) -> ComfortResult<Vec<(PlayerId, Aabb2D, bool)>> {
+        if moves.is_empty() {
+            return Ok(Vec::new());
+        }
+        type Movement = (usize, PlayerId, Aabb2D, f32, f32);
+        type WorldMoves<'a> = (&'a WorldInstance, Vec<Movement>);
+        type MoveResult = (usize, PlayerId, WorldId, Aabb2D, bool);
+
+        let mut by_world = HashMap::<&WorldId, Vec<Movement>>::new();
+        for (index, &(pid, dx, dy)) in moves.iter().enumerate() {
+            let player = self
+                .players
+                .get(&pid)
+                .ok_or_else(|| ComfortError::not_found("player not found"))?;
+            by_world
+                .entry(&player.world_id)
+                .or_default()
+                .push((index, pid, player.body, dx, dy));
+        }
+
+        let mut tasks = Vec::with_capacity(by_world.len());
+        for (id, commands) in by_world {
+            let world = self
+                .worlds
+                .get(id)
+                .ok_or_else(|| ComfortError::not_found("world not loaded"))?;
+            tasks.push((world, commands));
+        }
+
+        let calculate = |tasks: &[WorldMoves<'_>]| -> ComfortResult<Vec<MoveResult>> {
+            let mut results = Vec::new();
+            for (world, commands) in tasks {
+                let mut bodies = HashMap::new();
+                for &(index, pid, initial, dx, dy) in commands {
+                    let body = *bodies.get(&pid).unwrap_or(&initial);
+                    let (body, hit) = world.move_and_collide(body, dx, dy)?;
+                    bodies.insert(pid, body);
+                    results.push((index, pid, world.id.clone(), body, hit));
+                }
+            }
+            Ok(results)
+        };
+        let workers = std::thread::available_parallelism()
+            .map_or(1, |count| count.get().min(8))
+            .min(tasks.len());
+        let mut flat = if workers <= 1 || moves.len() < 16 {
+            calculate(&tasks)?
+        } else {
+            std::thread::scope(|scope| {
+                let handles: Vec<_> = tasks
+                    .chunks(tasks.len().div_ceil(workers))
+                    .map(|chunk| scope.spawn(move || calculate(chunk)))
+                    .collect();
+                let mut results = Vec::with_capacity(moves.len());
+                for handle in handles {
+                    let batch = handle
+                        .join()
+                        .map_err(|_| ComfortError::internal("world worker panicked"))??;
+                    results.extend(batch);
+                }
+                Ok::<_, ComfortError>(results)
+            })?
+        };
+        flat.sort_unstable_by_key(|item| item.0);
+
+        let mut out = Vec::with_capacity(flat.len());
+        for (_, pid, wid, new_body, hit) in flat {
+            self.worlds
+                .get_mut(&wid)
+                .expect("world was validated before calculating movement")
+                .interest_mut()
+                .upsert_player(pid, new_body.x, new_body.y);
+            if let Some(p) = self.players.get_mut(&pid) {
+                p.body = new_body;
+            }
+            let _ = self.events.publish(GameEvent::PlayerMoved {
+                player_id: pid,
+                world_id: wid,
+                x: new_body.x,
+                y: new_body.y,
+            });
+            out.push((pid, new_body, hit));
+        }
+        Ok(out)
     }
 }
 
@@ -197,6 +282,7 @@ pub struct ComfortEngine {
     logger: Arc<BoundedLogger>,
     shutdown: ShutdownController,
     frame_handler: Option<FrameHandlerFn>,
+    inbound_scratch: Vec<SessionEnvelope>,
     started: bool,
 }
 
@@ -245,6 +331,7 @@ impl ComfortEngine {
             logger,
             shutdown: ShutdownController::new(),
             frame_handler: None,
+            inbound_scratch: Vec::new(),
             started: false,
         })
     }
@@ -330,17 +417,20 @@ impl ComfortEngine {
         let util = self.transport.utilization_pct();
         self.shield.update_utilization(util);
 
-        let batch = self
-            .transport
-            .poll_fair_inbound(self.state.config.engine.max_commands_per_tick);
-        let frames_processed = batch.len();
+        self.transport.poll_fair_inbound_into(
+            &mut self.inbound_scratch,
+            self.state.config.engine.max_commands_per_tick,
+        );
+        let frames_processed = self.inbound_scratch.len();
 
         if let Some(handler) = self.frame_handler.as_mut() {
-            for env in batch {
+            for env in self.inbound_scratch.drain(..) {
                 if let Err(err) = (handler)(&mut self.state, env) {
                     self.metrics.record_error(err.kind());
                 }
             }
+        } else {
+            self.inbound_scratch.clear();
         }
 
         // Advance scheduled activities:
@@ -402,8 +492,8 @@ impl ComfortEngine {
                 _ = ticker.tick() => {
                     let elapsed_ms = u64::try_from(start_instant.elapsed().as_millis()).unwrap_or(0);
                     self.step_tick(elapsed_ms)?;
-                    // Clear consumed tick events after module processing:
-                    let _ = self.state.events.drain();
+                    // Clear consumed tick events after module processing without heap allocation:
+                    self.state.events.clear();
                 }
             }
         }

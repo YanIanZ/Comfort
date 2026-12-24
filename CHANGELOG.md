@@ -4,6 +4,12 @@ All notable changes to **Comfort Framework** and **Comfort Engine** are document
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.0-alpha.3] - In development
+
+- Reuse inbound tick and spatial query buffers, store validated world identifiers inline, and support deterministic batched movement across independent worlds.
+- Require verified TLS for remote PostgreSQL traffic and support custom CA roots. Redact the PostgreSQL DSN in debug output.
+- Preserve compare-and-swap, ledger balances, and receipt replay across independent PostgreSQL connections. Verify recovery after PostgreSQL backend termination and forced process termination for SQLite and embedded WAL.
+
 ## [1.1.0-alpha.2] - 2026-12-24
 
 - Default the gateway to TLS 1.3. Deployments with TLS 1.2 clients can explicitly set `gateway.allow_tls12 = true`.

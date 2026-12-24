@@ -140,44 +140,112 @@ impl fmt::Display for SlugId {
     }
 }
 
-/// Validated world identifier (case-normalized to uppercase ASCII for deterministic lookup).
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-pub struct WorldId(String);
+/// Validated world identifier (case-normalized to uppercase ASCII, stored inline on the stack
+/// with zero heap allocations on `clone()`).
+#[derive(Clone)]
+pub struct WorldId {
+    buf: [u8; Self::MAX_LEN],
+    len: u8,
+}
 
 impl WorldId {
     /// Maximum length of a world name.
     pub const MAX_LEN: usize = 32;
 
-    /// Parses and normalizes a world identifier (`[A-Z0-9_-]`, `1..=32` chars).
+    /// Parses and normalizes a world identifier (`[A-Z0-9_-]`, `1..=32` chars) without heap allocation.
     pub fn parse(input: impl AsRef<str>) -> ComfortResult<Self> {
-        let raw = input.as_ref().trim();
+        let raw = input.as_ref().trim().as_bytes();
         if raw.is_empty() || raw.len() > Self::MAX_LEN {
             return Err(ComfortError::validation(format!(
                 "world ID length must be 1..={}",
                 Self::MAX_LEN
             )));
         }
-        let upper = raw.to_ascii_uppercase();
-        if !upper
-            .bytes()
-            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
-        {
-            return Err(ComfortError::validation(
-                "world ID may only contain ASCII letters, digits, '_', or '-'",
-            ));
+        let mut buf = [0u8; Self::MAX_LEN];
+        for (i, &b) in raw.iter().enumerate() {
+            let up = b.to_ascii_uppercase();
+            if !(up.is_ascii_uppercase() || up.is_ascii_digit() || up == b'_' || up == b'-') {
+                return Err(ComfortError::validation(
+                    "world ID may only contain ASCII letters, digits, '_', or '-'",
+                ));
+            }
+            buf[i] = up;
         }
-        Ok(Self(upper))
+        Ok(Self {
+            buf,
+            len: raw.len() as u8,
+        })
     }
 
     /// Returns the normalized world name.
+    #[inline]
     pub fn as_str(&self) -> &str {
-        &self.0
+        // Invariant: `buf[..len]` only ever contains validated uppercase ASCII bytes.
+        std::str::from_utf8(&self.buf[..usize::from(self.len)]).unwrap_or("")
+    }
+}
+
+impl PartialEq for WorldId {
+    #[inline]
+    fn eq(&self, other: &Self) -> bool {
+        self.len == other.len && self.buf == other.buf
+    }
+}
+
+impl Eq for WorldId {}
+
+impl PartialOrd for WorldId {
+    #[inline]
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for WorldId {
+    #[inline]
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.as_str().cmp(other.as_str())
+    }
+}
+
+impl std::hash::Hash for WorldId {
+    #[inline]
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.buf[..usize::from(self.len)].hash(state);
+    }
+}
+
+impl fmt::Debug for WorldId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("WorldId").field(&self.as_str()).finish()
+    }
+}
+
+impl Serialize for WorldId {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for WorldId {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct WorldIdVisitor;
+        impl serde::de::Visitor<'_> for WorldIdVisitor {
+            type Value = WorldId;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a valid WorldId ASCII string")
+            }
+            fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                WorldId::parse(v).map_err(E::custom)
+            }
+        }
+        deserializer.deserialize_str(WorldIdVisitor)
     }
 }
 
 impl fmt::Display for WorldId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
+        f.write_str(self.as_str())
     }
 }
 

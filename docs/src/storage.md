@@ -2,7 +2,7 @@
 
 ## Storage Contracts (`KeyValueStore`, `EconomyLedger`)
 
-All persistence traits in `comfort-storage` return boxed `Send` futures (`BoxFuture`) with **zero locks held across `.await`**:
+All persistence traits in `comfort-storage` return boxed `Send` futures (`BoxFuture`) for use from async application code:
 
 - **`KeyValueStore`**: Namespaced binary records with Compare-And-Swap optimistic concurrency (`put_cas(..., expected_version: Option<VersionToken>)`), rejecting stale concurrent writes with `ErrorKind::Conflict`.
 - **`EconomyLedger`**:
@@ -20,3 +20,15 @@ All persistence traits in `comfort-storage` return boxed `Send` futures (`BoxFut
    - Bundled `rusqlite` running in `PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;` on a dedicated bounded worker thread (`mpsc::channel`) using `BEGIN IMMEDIATE` atomic SQL transactions.
 3. **`PostgresStorage` (`comfort-adapter-postgres`)**:
    - Optional `tokio-postgres` async backend with bounded `Semaphore` concurrency, per-query deadlines, parameterized SQL, and `ordered_lock_pair(a, b)` ascending row lock acquisition (`SELECT ... FOR UPDATE`) to eliminate AB/BA deadlocks under concurrent bidirectional transfers.
+
+### PostgreSQL TLS and reconnect
+
+The adapter uses TLS with hostname and CA verification for remote TCP connections. Numeric
+loopback addresses and Unix-domain sockets support plaintext for local fixtures. Use
+`PostgresStorage::connect_and_migrate_tls(config, Some(ca_pem))` to require TLS and add a
+private CA. Use the certificate's DNS name or IP SAN in the connection URL. The connection
+URL may contain credentials and is redacted from the configuration's debug output.
+
+After a backend disconnect, build a fresh adapter with the same settings. Retry an
+ambiguous ledger operation with its original idempotency key and original parameters.
+Check the stored version before retrying a compare-and-swap operation after a timeout.
