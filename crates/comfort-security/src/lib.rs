@@ -38,6 +38,50 @@ mod tests {
     };
 
     #[test]
+    fn nftables_enforces_ipv6_only_origin_allowlists() {
+        let spec = NftablesPlanSpec {
+            https_allowed_origin_cidrs: vec!["2001:db8::1 / 32".into()],
+            ..NftablesPlanSpec::default()
+        };
+        let plan = FirewallPlanner::generate_nftables_plan(&spec).expect("IPv6 policy");
+        assert!(plan
+            .apply_script
+            .contains("tcp dport 8443 ip6 saddr { 2001:db8::/32 } accept"));
+        assert!(plan.apply_script.contains("tcp dport 8443 drop"));
+        assert!(!plan.apply_script.contains("tcp dport 8443 accept"));
+        assert!(!plan.apply_script.contains("ct state new"));
+    }
+
+    #[test]
+    fn acme_registration_bounds_payloads_and_can_refresh_a_full_store() {
+        let store = AcmeChallengeStore::new();
+        assert!(store
+            .register_http01("token", &"a".repeat(257), 60)
+            .is_err());
+        assert!(store
+            .register_tls_alpn01("example.test", &"a".repeat(257), 60)
+            .is_err());
+        assert!(store
+            .register_tls_alpn01(&"a".repeat(256), "ok.thumbprint", 60)
+            .is_err());
+        for index in 0..256 {
+            store
+                .register_http01(&format!("token-{index}"), "old.thumbprint", 60)
+                .expect("within challenge capacity");
+        }
+        assert!(store
+            .register_http01("another-token", "old.thumbprint", 60)
+            .is_err());
+        store
+            .register_http01("token-0", "new.thumbprint", 60)
+            .expect("refresh existing token");
+        assert_eq!(
+            store.resolve_http01("token-0").as_deref(),
+            Some("new.thumbprint")
+        );
+    }
+
+    #[test]
     fn tls_cert_hot_reload_rejects_mismatched_key_and_tracks_expiry() {
         let (cert1, key1) = generate_self_signed_pem(&["localhost", "127.0.0.1"]).expect("gen1");
         let (cert2, key2) = generate_self_signed_pem(&["localhost"]).expect("gen2");

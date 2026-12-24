@@ -235,7 +235,7 @@ pub struct GatewayConfig {
     pub max_body_bytes: usize,
     /// Maximum WebSocket frame payload size in bytes.
     pub max_ws_frame_bytes: usize,
-    /// Maximum concurrent in-flight HTTP connections.
+    /// Upper limit for public connections and, independently, in-flight requests.
     pub max_concurrent_requests: usize,
     /// TLS handshake deadline in milliseconds.
     pub handshake_timeout_ms: u64,
@@ -272,7 +272,7 @@ impl Default for GatewayConfig {
             request_timeout_ms: 10_000,
             idle_timeout_ms: 15_000,
             enable_hsts: false,
-            allow_tls12: true,
+            allow_tls12: false,
             tls_cert_path: None,
             tls_key_path: None,
             trusted_proxies: Vec::new(),

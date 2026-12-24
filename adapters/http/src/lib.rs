@@ -42,6 +42,47 @@ use tokio_rustls::TlsAcceptor;
 
 type BoxBody = Full<Bytes>;
 
+const MAX_PUBLIC_H2_STREAMS: u32 = 32;
+const MAX_ADMIN_H2_STREAMS: u32 = 4;
+const MAX_TLS_HANDSHAKES: usize = 64;
+
+fn http_builder(max_streams: u32, max_header_bytes: usize) -> AutoConnBuilder<TokioExecutor> {
+    let mut builder = AutoConnBuilder::new(TokioExecutor::new());
+    builder
+        .http2()
+        .max_concurrent_streams(max_streams)
+        .max_header_list_size(u32::try_from(max_header_bytes).unwrap_or(u32::MAX));
+    builder
+}
+
+async fn serve_until_shutdown<I, S>(
+    builder: AutoConnBuilder<TokioExecutor>,
+    io: I,
+    service: S,
+    mut shutdown: ShutdownController,
+    lifetime: Duration,
+    drain_timeout: Duration,
+) where
+    I: hyper::rt::Read + hyper::rt::Write + Unpin + Send + 'static,
+    S: hyper::service::Service<
+        Request<Incoming>,
+        Response = Response<BoxBody>,
+        Error = std::convert::Infallible,
+    >,
+    S::Future: Send + 'static,
+{
+    let connection = builder.serve_connection(io, service);
+    tokio::pin!(connection);
+    tokio::select! {
+        _ = &mut connection => {}
+        () = tokio::time::sleep(lifetime) => {}
+        () = shutdown.cancelled() => {
+            connection.as_mut().graceful_shutdown();
+            let _ = tokio::time::timeout(drain_timeout, connection).await;
+        }
+    }
+}
+
 fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -166,6 +207,12 @@ pub async fn spawn_gateway(
             "refusing to bind admin API to non-loopback interface without allow_non_loopback_admin",
         ));
     }
+    let concurrency = ctx.config.max_concurrent_requests.max(1);
+    if concurrency > Semaphore::MAX_PERMITS {
+        return Err(ComfortError::config(
+            "gateway.max_concurrent_requests exceeds semaphore capacity",
+        ));
+    }
     let proxy_policy = Arc::new(TrustedProxyPolicy::from_cidr_strings(
         &ctx.config.trusted_proxies,
     )?);
@@ -174,10 +221,9 @@ pub async fn spawn_gateway(
     let tls_acceptor = match &ctx.tls {
         Some(mgr) => {
             let srv_cfg = mgr.build_server_config(ctx.config.allow_tls12)?;
-            let meta = mgr.metadata();
             let now_sec = i64::try_from(now_ms() / 1000).unwrap_or(0);
             ctx.metrics
-                .set_tls_expiry_remaining_secs(meta.remaining_secs(now_sec));
+                .set_tls_expiry_remaining_secs(mgr.earliest_expiry_remaining_secs(now_sec));
             Some(TlsAcceptor::from(srv_cfg))
         }
         None => None,
@@ -191,13 +237,21 @@ pub async fn spawn_gateway(
 
     let pub_ctx = ctx.clone();
     let mut pub_shutdown = shutdown.clone();
-    let pub_permits = Arc::new(Semaphore::new(ctx.config.max_concurrent_requests.max(1)));
+    let pub_permits = Arc::new(Semaphore::new(concurrency));
+    let request_permits = Arc::new(Semaphore::new(concurrency));
+    let handshake_permits = Arc::new(Semaphore::new(concurrency.min(MAX_TLS_HANDSHAKES)));
+    let max_streams = u32::try_from(concurrency)
+        .unwrap_or(u32::MAX)
+        .min(MAX_PUBLIC_H2_STREAMS);
 
     tokio::spawn(async move {
         loop {
             tokio::select! {
                 biased;
-                () = pub_shutdown.cancelled() => break,
+                () = pub_shutdown.cancelled() => {
+                    pub_ctx.metrics.set_ready(false);
+                    break;
+                }
                 accepted = public_listener.accept() => {
                     let Ok((stream, peer_addr)) = accepted else {
                         continue;
@@ -215,52 +269,61 @@ pub async fn spawn_gateway(
                         continue;
                     };
 
+                    let handshake_permit = if tls_acceptor.is_some() {
+                        match Arc::clone(&handshake_permits).try_acquire_owned() {
+                            Ok(permit) => Some(permit),
+                            Err(_) => {
+                                pub_ctx.metrics.inc_http_rejected();
+                                pub_ctx.metrics.record_error(ErrorKind::Overloaded);
+                                continue;
+                            }
+                        }
+                    } else {
+                        None
+                    };
+                    let mut conn_shutdown = pub_shutdown.clone();
                     let conn_ctx = pub_ctx.clone();
                     let conn_handler = Arc::clone(&handler);
                     let conn_proxy = Arc::clone(&proxy_policy);
                     let conn_cors = Arc::clone(&cors_policy);
                     let conn_tls = tls_acceptor.clone();
+                    let conn_requests = Arc::clone(&request_permits);
 
                     tokio::spawn(async move {
                         let _permit = permit;
                         let hs_timeout = Duration::from_millis(conn_ctx.config.handshake_timeout_ms);
-                        let idle_timeout = Duration::from_millis(conn_ctx.config.idle_timeout_ms);
+                        let lifetime = Duration::from_millis(conn_ctx.config.idle_timeout_ms);
+                        let drain_timeout = Duration::from_millis(conn_ctx.config.request_timeout_ms);
 
+                        let max_header_bytes = conn_ctx.config.max_header_bytes;
                         let svc = service_fn(move |req: Request<Incoming>| {
+                            let requests = Arc::clone(&conn_requests);
                             let c = conn_ctx.clone();
                             let h = Arc::clone(&conn_handler);
                             let p = Arc::clone(&conn_proxy);
                             let cors = Arc::clone(&conn_cors);
                             async move {
                                 Ok::<_, std::convert::Infallible>(
-                                    process_public_request(req, peer_addr.ip(), c, h, p, cors).await,
+                                    process_public_request(req, peer_addr.ip(), c, h, p, cors, &requests).await,
                                 )
                             }
                         });
 
+                        let builder = http_builder(max_streams, max_header_bytes);
                         if let Some(acceptor) = conn_tls {
-                            match tokio::time::timeout(hs_timeout, acceptor.accept(stream)).await {
-                                Ok(Ok(tls_stream)) => {
-                                    let io = TokioIo::new(tls_stream);
-                                    let builder = AutoConnBuilder::new(TokioExecutor::new());
-                                    let _ = tokio::time::timeout(
-                                        idle_timeout,
-                                        builder.serve_connection(io, svc),
-                                    )
-                                    .await;
-                                }
-                                _ => {
-                                    // TLS handshake failed or timed out (slowloris TLS mitigation)
-                                }
+                            let handshake = tokio::select! {
+                                biased;
+                                () = conn_shutdown.cancelled() => return,
+                                result = tokio::time::timeout(hs_timeout, acceptor.accept(stream)) => result,
+                            };
+                            drop(handshake_permit);
+                            if let Ok(Ok(tls_stream)) = handshake {
+                                serve_until_shutdown(builder, TokioIo::new(tls_stream), svc,
+                                    conn_shutdown, lifetime, drain_timeout).await;
                             }
                         } else {
-                            let io = TokioIo::new(stream);
-                            let builder = AutoConnBuilder::new(TokioExecutor::new());
-                            let _ = tokio::time::timeout(
-                                idle_timeout,
-                                builder.serve_connection(io, svc),
-                            )
-                            .await;
+                            serve_until_shutdown(builder, TokioIo::new(stream), svc,
+                                conn_shutdown, lifetime, drain_timeout).await;
                         }
                     });
                 }
@@ -287,8 +350,10 @@ pub async fn spawn_gateway(
                         continue;
                     };
                     let c = adm_ctx.clone();
+                    let conn_shutdown = adm_shutdown.clone();
                     tokio::spawn(async move {
                         let _permit = permit;
+                        let max_header_bytes = c.config.max_header_bytes;
                         let svc = service_fn(move |req: Request<Incoming>| {
                             let inner_c = c.clone();
                             async move {
@@ -297,13 +362,9 @@ pub async fn spawn_gateway(
                                 )
                             }
                         });
-                        let io = TokioIo::new(stream);
-                        let builder = AutoConnBuilder::new(TokioExecutor::new());
-                        let _ = tokio::time::timeout(
-                            Duration::from_secs(5),
-                            builder.serve_connection(io, svc),
-                        )
-                        .await;
+                        let builder = http_builder(MAX_ADMIN_H2_STREAMS, max_header_bytes);
+                        serve_until_shutdown(builder, TokioIo::new(stream), svc,
+                            conn_shutdown, Duration::from_secs(5), Duration::from_secs(5)).await;
                     });
                 }
             }
@@ -323,8 +384,17 @@ async fn process_public_request(
     handler: Arc<dyn GatewayHandler>,
     proxy_policy: Arc<TrustedProxyPolicy>,
     cors_policy: Arc<CorsPolicy>,
+    requests: &Semaphore,
 ) -> Response<BoxBody> {
     ctx.metrics.inc_http_request();
+    let Ok(_permit) = requests.try_acquire() else {
+        ctx.metrics.inc_http_rejected();
+        ctx.metrics.record_error(ErrorKind::Overloaded);
+        return build_error_response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "gateway request capacity reached",
+        );
+    };
     let now = now_ms();
 
     // 1. Enforce header count & total header byte bounds immediately:
@@ -502,9 +572,8 @@ async fn process_admin_request(
                 return build_error_response(st, err.message());
             }
             if let Some(tls_mgr) = &ctx.tls {
-                let rem = tls_mgr
-                    .metadata()
-                    .remaining_secs(i64::try_from(now / 1000).unwrap_or(0));
+                let rem =
+                    tls_mgr.earliest_expiry_remaining_secs(i64::try_from(now / 1000).unwrap_or(0));
                 ctx.metrics.set_tls_expiry_remaining_secs(rem);
             }
             let body = ctx.metrics.render_prometheus(Some(ctx.shield.snapshot()));
@@ -820,7 +889,7 @@ mod tests {
     use comfort_core::{AccountId, ShieldConfig};
     use comfort_security::auth::Role;
     use comfort_security::tls::{
-        build_secure_client_config, generate_self_signed_pem, AcmeChallengeStore,
+        build_secure_client_config, generate_self_signed_pem, AcmeChallengeStore, ALPN_ACME_TLS_1,
     };
     use hyper_util::client::legacy::Client;
     use tokio::net::TcpStream;
@@ -853,11 +922,225 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn tls12_requires_explicit_opt_in() {
+        use rustls::pki_types::{pem::PemObject, CertificateDer, ServerName};
+
+        let (cert, key) = generate_self_signed_pem(&["localhost"]).expect("fixture");
+        let manager = TlsCertManager::from_pem_bytes(
+            cert.as_bytes(),
+            key.as_bytes(),
+            Arc::new(AcmeChallengeStore::new()),
+        )
+        .expect("TLS fixture");
+        let mut roots = rustls::RootCertStore::empty();
+        roots
+            .add(CertificateDer::from_pem_slice(cert.as_bytes()).expect("DER"))
+            .expect("fixture trust");
+        let client = Arc::new(
+            rustls::ClientConfig::builder_with_protocol_versions(&[&rustls::version::TLS12])
+                .with_root_certificates(roots)
+                .with_no_client_auth(),
+        );
+        assert!(!GatewayConfig::default().allow_tls12);
+
+        for enabled in [false, true] {
+            let (client_io, server_io) = tokio::io::duplex(4096);
+            let connector = TlsConnector::from(Arc::clone(&client));
+            let acceptor =
+                TlsAcceptor::from(manager.build_server_config(enabled).expect("server config"));
+            let name = ServerName::try_from("localhost").expect("name");
+            let (client_result, server_result) =
+                tokio::time::timeout(Duration::from_secs(2), async {
+                    tokio::join!(
+                        connector.connect(name, client_io),
+                        acceptor.accept(server_io)
+                    )
+                })
+                .await
+                .expect("TLS handshake deadline");
+            assert_eq!(client_result.is_ok(), enabled);
+            assert_eq!(server_result.is_ok(), enabled);
+            if let Ok(stream) = client_result {
+                assert_eq!(
+                    stream.get_ref().1.protocol_version(),
+                    Some(rustls::ProtocolVersion::TLSv1_2)
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn https_http2_sheds_requests_across_connections_and_recovers() {
+        let (cert, key) = generate_self_signed_pem(&["localhost"]).expect("fixture");
+        let tls = TlsCertManager::from_pem_bytes(
+            cert.as_bytes(),
+            key.as_bytes(),
+            Arc::new(AcmeChallengeStore::new()),
+        )
+        .expect("TLS manager");
+        let (old_cert, old_key) = generate_self_signed_pem(&["other.test"]).expect("named fixture");
+        let (rotated_cert, rotated_key) =
+            generate_self_signed_pem(&["other.test"]).expect("replacement");
+        assert!(tls
+            .set_domain_certificate("other.test", cert.as_bytes(), key.as_bytes())
+            .is_err());
+        let original = tls
+            .set_domain_certificate("OTHER.TEST", old_cert.as_bytes(), old_key.as_bytes())
+            .expect("register named certificate");
+        let replacement = tls
+            .set_domain_certificate(
+                "other.test",
+                rotated_cert.as_bytes(),
+                rotated_key.as_bytes(),
+            )
+            .expect("replace named certificate");
+        assert_eq!(
+            replacement.reload_generation,
+            original.reload_generation + 1
+        );
+
+        let cfg = GatewayConfig {
+            public_bind: "127.0.0.1:0".parse().expect("address"),
+            admin_bind: "127.0.0.1:0".parse().expect("address"),
+            max_concurrent_requests: 2,
+            ..GatewayConfig::default()
+        };
+        let shutdown = ShutdownController::new();
+        let entered = Arc::new(Semaphore::new(0));
+        let release = Arc::new(Semaphore::new(0));
+        let metrics = Arc::new(SentinelMetrics::new());
+        metrics.set_ready(true);
+        let listener = spawn_gateway(
+            GatewaySecurityContext {
+                config: cfg,
+                tls: Some(tls),
+                shield: Arc::new(ShieldEngine::new(ShieldConfig::default(), now_ms())),
+                firewall_fallback: Arc::new(AppFirewallFallback::new(64)),
+                auth_vault: Arc::new(AuthGuardVault::new(64)),
+                metrics: Arc::clone(&metrics),
+            },
+            Arc::new({
+                let entered = Arc::clone(&entered);
+                let release = Arc::clone(&release);
+                move |request: GatewayRequest| {
+                    let entered = Arc::clone(&entered);
+                    let release = Arc::clone(&release);
+                    async move {
+                        if request.path == "/hold" {
+                            entered.add_permits(1);
+                            release.acquire().await.expect("test gate").forget();
+                        }
+                        Ok(GatewayResponse::text(StatusCode::OK, "done"))
+                    }
+                }
+            }),
+            shutdown.clone(),
+        )
+        .await
+        .expect("gateway");
+        let trusted = format!("{cert}{rotated_cert}");
+        let config = build_secure_client_config(Some(trusted.as_bytes())).expect("client trust");
+        let connector = TlsConnector::from(config);
+        let connect = |name: &'static str| {
+            let connector = connector.clone();
+            async move {
+                let tcp = TcpStream::connect(listener.public_addr)
+                    .await
+                    .expect("TCP connection");
+                let domain = rustls::pki_types::ServerName::try_from(name).expect("valid SNI");
+                let stream = connector
+                    .connect(domain, tcp)
+                    .await
+                    .expect("TLS connection");
+                assert_eq!(stream.get_ref().1.alpn_protocol(), Some(b"h2".as_slice()));
+                let (sender, conn) = hyper::client::conn::http2::handshake(
+                    TokioExecutor::new(),
+                    TokioIo::new(stream),
+                )
+                .await
+                .expect("HTTP/2 handshake");
+                tokio::spawn(conn);
+                sender
+            }
+        };
+        let make_request = |path| {
+            Request::builder()
+                .uri(format!("https://localhost{path}"))
+                .body(Full::new(Bytes::new()))
+                .expect("request")
+        };
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let mut first = connect("localhost").await;
+            let mut second = connect("other.test").await;
+            let mut parallel = first.clone();
+            let pending =
+                tokio::spawn(async move { first.send_request(make_request("/hold")).await });
+            let pending_parallel =
+                tokio::spawn(async move { parallel.send_request(make_request("/hold")).await });
+            entered
+                .acquire_many(2)
+                .await
+                .expect("both handlers entered")
+                .forget();
+
+            let denied = second
+                .send_request(make_request("/fast"))
+                .await
+                .expect("overload response");
+            assert_eq!(denied.status(), StatusCode::SERVICE_UNAVAILABLE);
+            release.add_permits(2);
+            assert_eq!(
+                pending.await.expect("task").expect("response").status(),
+                StatusCode::OK
+            );
+            assert_eq!(
+                pending_parallel
+                    .await
+                    .expect("task")
+                    .expect("response")
+                    .status(),
+                StatusCode::OK
+            );
+            let recovered = second
+                .send_request(make_request("/fast"))
+                .await
+                .expect("recovered response");
+            assert_eq!(recovered.status(), StatusCode::OK);
+
+            let draining =
+                tokio::spawn(async move { second.send_request(make_request("/hold")).await });
+            entered
+                .acquire()
+                .await
+                .expect("request entering drain")
+                .forget();
+            shutdown.trigger();
+            while metrics.is_ready() {
+                tokio::task::yield_now().await;
+            }
+            release.add_permits(1);
+            assert_eq!(
+                draining
+                    .await
+                    .expect("drained task")
+                    .expect("drained response")
+                    .status(),
+                StatusCode::OK
+            );
+        })
+        .await
+        .expect("HTTP/2 test deadline");
+        shutdown.trigger();
+    }
+
+    #[tokio::test]
     async fn https_gateway_enforces_tls_body_bounds_acme_and_admin_rbac() {
         let (cert_pem, key_pem) = generate_self_signed_pem(&["localhost"]).expect("cert");
         let acme = Arc::new(AcmeChallengeStore::new());
         acme.register_http01("tok-123", "tok-123.thumbprint", 120)
             .expect("acme reg");
+        acme.register_tls_alpn01("localhost", "test.thumbprint", 120)
+            .expect("ACME TLS challenge");
         let tls_mgr = TlsCertManager::from_pem_bytes(cert_pem.as_bytes(), key_pem.as_bytes(), acme)
             .expect("tls mgr");
 
@@ -901,10 +1184,23 @@ mod tests {
 
         // Connect real TLS 1.3 client verifying hostname "localhost" against cert_pem!
         let client_tls = build_secure_client_config(Some(cert_pem.as_bytes())).expect("client tls");
-        let connector = TlsConnector::from(client_tls);
+        let mut client_tls = client_tls.as_ref().clone();
+        client_tls.alpn_protocols = vec![b"http/1.1".to_vec(), ALPN_ACME_TLS_1.to_vec()];
+        let connector = TlsConnector::from(Arc::new(client_tls));
         let tcp = TcpStream::connect(running.public_addr).await.expect("tcp");
         let sni = rustls::pki_types::ServerName::try_from("localhost").expect("sni");
-        let tls_stream = connector.connect(sni, tcp).await.expect("tls handshake");
+        let tls_stream = connector
+            .connect(sni, tcp)
+            .await
+            .expect("regular TLS certificate");
+        assert_eq!(
+            tls_stream.get_ref().1.protocol_version(),
+            Some(rustls::ProtocolVersion::TLSv1_3)
+        );
+        assert_eq!(
+            tls_stream.get_ref().1.alpn_protocol(),
+            Some(b"http/1.1".as_slice())
+        );
         let (mut sender, conn) = hyper::client::conn::http1::handshake(TokioIo::new(tls_stream))
             .await
             .expect("http1 handshake");
