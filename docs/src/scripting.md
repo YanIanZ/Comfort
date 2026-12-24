@@ -49,5 +49,20 @@ collected event output as well as guest allocations. Its compiler has a bounded
 temporary allowance, and the retained guest memory and emitted event data are
 checked against the configured execution budget when the invocation returns.
 
-The optional WebAssembly engine remains under evaluation in
-[ADR 0006](../adr/0006-wasm-runtime-evaluation.md).
+### Plugin registry (adapters/lua/src/plugin.rs)
+
+Optional plugins register with a bounded, deny-by-default registry before they
+can execute:
+
+- A PluginManifest declares the plugin name, requested capabilities, per-hook
+  sandbox limits, and a hook budget. Registration fails unless the operator
+  granted every requested capability.
+- The registry caps the number of plugins, the total installed hooks, and the
+  combined event-output bytes per dispatch. Every limit is enforced before the
+  corresponding action succeeds; failed actions leave the registry unchanged.
+- Hooks are enabled or disabled as a unit via PluginStatus, and unregistering
+  reclaims the hook budget.
+
+The optional WebAssembly engine is measured in
+[ADR 0006](../adr/0006-wasm-runtime-evaluation.md); wasmi is the default
+candidate for the lightweight profile with Wasmtime as an opt-in backend.

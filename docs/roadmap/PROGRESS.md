@@ -114,6 +114,8 @@ TCP connect deadline and zero queue drops.
 | H10 | df1f7d5 | LoadLab tiers and thresholds compile against the integrated candidate. The prior Linux ARM64 six-tier runs (587195f, e85361d) apply to the unchanged LoadLab engine path; re-running the harness on the integrated stack with hosted evidence is pending owner authorization. |
 | H8/H11 | 1b16fe3 merged | CLI scaffolding, ADR 0006 wasmi/Wasmtime evaluation, Luau bounds, scripting docs are part of the integrated candidate. WASM runtime measurement/selection remains open. |
 
+| H8 | feat/comfort-1.1-wasm-measure + plugin registry | Measured wasmi 2.0.6 vs Wasmtime 40.0.4 on identical fuel-metered guest work (Linux ARM64, 5 trials): wasmi 134 ns/call median warm, Wasmtime 26 ns/call; wasmi compiles 12x faster and uses 2.2x less steady RSS. ADR 0006 records the default candidate (wasmi) and opt-in backend (Wasmtime). Added adapters/lua/src/plugin.rs: bounded, deny-by-default PluginRegistry with manifest validation against operator grants, per-plugin hook budgets, registry-wide plugin/hook/output-byte limits, enable/disable lifecycle, and reclaiming unregister. 70/70 workspace tests pass, fmt and strict Clippy clean. Full isolation (process-level separation) and Comfort-specific WASM fuel/memory/forbidden-import/host-output integration tests remain open. |
+
 ### Residual gates (unchanged from the per-branch ledger)
 
 - Hosted CI/Security/Release workflows on the integrated candidate (owner push/PR authorization).

@@ -17,6 +17,8 @@ use std::collections::{HashMap, HashSet};
 use comfort_core::{ComfortError, ComfortResult};
 use comfort_engine::GameEvent;
 
+pub mod plugin;
+
 /// Explicit capabilities that an operator must grant before a script can invoke host actions.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ScriptCapability {
