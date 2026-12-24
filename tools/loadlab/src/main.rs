@@ -61,14 +61,15 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 async fn qualify(clients: usize, duration: Duration, multiple_sources: bool) -> ComfortResult<()> {
-    let mut config = ComfortConfig::default();
-    config.transport.tcp_bind = "127.0.0.1:0".parse().expect("loopback");
-    config.transport.max_connections = clients;
-    config.transport.max_frame_bytes = 512;
-    config.transport.session_queue_capacity = 8;
-    config.resource_budget.max_players_per_world = clients;
-    let max_frame = config.transport.max_frame_bytes;
-    let mut engine = ComfortEngine::new(config.clone())?;
+    let mut deployment = DeploymentConfig::default();
+    deployment.config.transport.tcp_bind = "127.0.0.1:0".parse().expect("loopback");
+    deployment.config.transport.max_connections = clients;
+    deployment.config.transport.max_frame_bytes = 512;
+    deployment.config.transport.session_queue_capacity = 8;
+    deployment.resource_budget.max_players_per_world = clients;
+    let max_frame = deployment.config.transport.max_frame_bytes;
+    let bind = deployment.config.transport.tcp_bind;
+    let mut engine = ComfortEngine::from_deployment(deployment)?;
     let hub = engine.transport().clone();
     let shutdown = engine.shutdown_controller();
     let world = WorldId::parse("LOADLAB")?;
@@ -97,7 +98,7 @@ async fn qualify(clients: usize, duration: Duration, multiple_sources: bool) -> 
         hub.send_to(session, envelope.frame)
     });
     let address = spawn_tcp_listener(
-        config.transport.tcp_bind,
+        bind,
         engine.transport().clone(),
         shutdown.clone(),
     )
