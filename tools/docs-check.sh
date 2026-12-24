@@ -62,6 +62,8 @@ def main() -> int:
         ROOT / "CHANGELOG.md",
         *sorted(DOCS_SRC.glob("*.md")),
         *sorted((ROOT / "docs" / "adr").glob("*.md")),
+        *sorted((ROOT / "docs" / "audits").glob("*.md")),
+        *sorted((ROOT / "docs" / "roadmap").glob("*.md")),
     ]
 
     total_mermaid = 0

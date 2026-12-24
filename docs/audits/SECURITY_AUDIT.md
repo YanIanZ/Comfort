@@ -1,0 +1,20 @@
+# Comfort security and supply-chain audit
+
+Baseline `cf39f3d`, reviewed on 2026-12-24. The table records source review and bounded local verification. Each high-severity item with pending acceptance blocks a stable release.
+
+| ID | Severity | Evidence | Status and remediation |
+| --- | --- | --- | --- |
+| S-01 | High | Hosted supply-chain found `libsqlite3-sys 0.30.1`, bundled by `rusqlite 0.32.1`. Affected database/WAL opens expose uninitialized SQLite page-cache data. [RustSec](https://rustsec.org/advisories/RUSTSEC-2026-0459) | IMPLEMENTED. Bundled `libsqlite3-sys 0.39.1` via `rusqlite 0.41.1`. Re-run hosted policy and SQLite integration before closing. |
+| S-02 | Medium | The same check found unmaintained `rustls-pemfile` used by `tls.rs`. [RustSec](https://rustsec.org/advisories/RUSTSEC-2025-0134) | IMPLEMENTED. Use `rustls-pki-types::pem::PemObject` for PEM reads and retain rustls cert/key and hostname verification. |
+| S-03 | High | `auth.rs` previously kept a duplicate account index through expiration, rotated under separate locks, and printed internal state through derived Debug. | IMPLEMENTED. Use one bounded session map, perform rotation while holding one lock, validate the revoke tag, and redact the vault's Debug output. |
+| S-04 | High | `WalStorage::open_wal` accepted final record corruption and opened for appends without repairing the tail. | IMPLEMENTED. Recover an incomplete JSON tail and preserve complete corrupt records for operator recovery. Disk-full and abrupt termination coverage remain pending. |
+| S-05 | High | `adapters/http/src/lib.rs` bounds public connections and request bodies. The connection timeout wraps the whole connection, and a WS codec exists separately from request dispatch. | BLOCKED. Verify response and stream bounds, graceful draining, WS and TLS admission under bounded local stress. |
+| S-06 | High | `adapters/postgres/src/lib.rs` constructs the dependency client with `NoTls`. | BLOCKED. Define an explicit secure remote database profile and validate reconnect and TLS. Use localhost or a separately secured transport for testing. |
+| S-07 | High | The public repository release job did not complete. Hosted branch protection API returned no classic rule and the effective branch-rules endpoint returned an empty array for main during audit. | BLOCKED. Confirm with the owner, require the hosted gates, and verify signed release provenance. |
+| S-08 | Medium | `AcmeChallengeStore` caps entry counts and expires entries. Registration accepts caller-owned strings and holds a single active ordinary certificate. | TODO. Bound registration input and qualify secure certificate lifecycle and expiry alerting. |
+| S-09 | Medium | `WalStorage` accepts file paths from the embedding application. Values and overall WAL/state growth still depend on application policy. SQL adapters use bound query parameters in the reviewed paths. | TODO. Define trusted path ownership, retention, value budgets, and backup/restore. |
+| S-10 | Medium | `auth.rs` uses Argon2id defaults and OS randomness. The trusted PHC input and caller-configurable password settings need independent operational limits. | TODO. Qualify password abuse controls and test authorization across every embedding entry point. |
+| S-11 | Medium | Replay state is present for Comfort reliable UDP. Proxy trust depends on configured CIDRs and the upstream header replacement policy. | TODO. Verify composed IPv4/IPv6, replay, forwarding, and admission boundaries in the real gateway. |
+| S-12 | Medium | Repository secret scanning and push protection report enabled. Custom workspace scanning uses a small regex set. | REVIEW. Check history with an established scanner when available and manually review the initial import provenance. |
+
+Local policy commands: `cargo deny --all-features --locked check advisories bans licenses sources`, `cargo audit --deny warnings`, and `cargo audit --file fuzz/Cargo.lock --deny warnings`. OS package findings, external network policy and modified-branch hosted results require separate evidence. The GitHub advisory database changes over time.

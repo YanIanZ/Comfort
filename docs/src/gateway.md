@@ -14,10 +14,12 @@ Never trust `X-Forwarded-For` blindly:
 - When `gateway.trusted_proxies` is empty (the default), `X-Forwarded-For` and `Forwarded` headers are ignored completely.
 - When `trusted_proxies` lists reverse-proxy CIDRs (e.g. `["127.0.0.1/32", "10.10.0.0/16"]`), `resolve_client_ip` checks if the direct TCP peer belongs to a trusted CIDR, then traverses the `X-Forwarded-For` chain **right-to-left**, returning the rightmost non-trusted IP so attacker-prepended headers (`X-Forwarded-For: 1.1.1.1`) cannot spoof source addresses.
 
-## Bounded WebSocket Framing (`BoundedWsCodec`)
+## Standalone WebSocket Framing (`BoundedWsCodec`)
 
 - `compute_websocket_accept_key` computes RFC 6455 `Sec-WebSocket-Accept` headers.
 - `BoundedWsCodec::new_server(max_ws_frame_bytes)` enforces client-to-server masking, control-frame `<= 125`-byte limits, UTF-8 text validation, non-zero RSV rejection, and rejects oversized declared frame lengths before reading payload bytes.
+
+The frame codec is available to embedders. The built-in gateway currently serves HTTP/1.1 and HTTP/2 handlers. WebSocket upgrade handling requires separate integration.
 
 ## Loopback Management Plane Isolation
 

@@ -2,10 +2,10 @@
 
 **Comfort Framework**, powered by **Comfort Engine**, is an independent, lightweight, memory-safe multiplayer game server framework and SDK written in Rust.
 
-It delivers an authoritative simulation runtime, pre-validated TCP/UDP/ENet networking, conservation-safe WAL/SQLite/PostgreSQL storage, capability-sandboxed Lua/Luau scripting, a hardened `rustls` TLS 1.3 HTTPS gateway, and bounded anti-DDoS protection as a **single native process** with zero mandatory external services.
+It provides an authoritative simulation runtime, TCP and UDP transports, WAL/SQLite/PostgreSQL adapters, opt-in scripting, a TLS 1.3 HTTPS gateway and bounded traffic admission. The default deployment runs as a single native process.
 
 - **Repository**: `https://github.com/YanIanZ/Comfort`
-- **Version**: `1.0.0` (qualified from `0.1.0`; see [`CHANGELOG.md`](CHANGELOG.md) and [`docs/src/progress.md`](docs/src/progress.md))
+- **Version**: `1.1.0-alpha.1` (development). See the [1.1 qualification roadmap](docs/roadmap/COMFORT_1.1_ROADMAP.md).
 - **License**: `Apache-2.0` ([`LICENSE`](LICENSE))
 
 ---
@@ -64,8 +64,8 @@ See [`ARCHITECTURE.md`](ARCHITECTURE.md) and [`docs/adr/`](docs/adr/) for full d
 
 ## Prerequisites & Supported Platforms
 
-- **Rust**: `1.82+` (`stable` pinned in [`rust-toolchain.toml`](rust-toolchain.toml), `rustfmt`, `clippy`).
-- **C Compiler** (*optional*): `clang`, `gcc`, or MSVC is required **only** when enabling bundled `sqlite` or `luau`. TLS uses `rustls` (OpenSSL is **never** required).
+- **Rust**: `1.89+` (`stable` selected in [`rust-toolchain.toml`](rust-toolchain.toml), `rustfmt`, `clippy`).
+- **Native toolchain**: Install your platform C compiler and linker for `ring`. Bundled SQLite also uses C, and Luau uses C++. TLS uses `rustls` with the ring backend.
 - **Platforms**:
   - **macOS (`aarch64-apple-darwin`)**: Verified locally + GitHub Actions CI.
   - **Linux (`x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`)**: Configured in CI & Docker (`deploy/docker/Dockerfile`).
@@ -101,25 +101,25 @@ cargo run --release -p comfort-benches
 | Feature / Profile | Default | Description |
 |---|---|---|
 | `standard` | **Yes** | Enables `enet`, `http`, `sqlite`, and `lua` (`3.0 MiB` stripped gateway binary). |
-| `minimal` | No | Pure-Rust core, engine, TCP/UDP, WAL storage, and Shield (`476 KiB` stripped `release-minimal`). |
+| `minimal` | No | Core, engine, TCP/UDP, WAL storage, and Shield (`476 KiB` stripped `release-minimal`). |
 | `extended` | No | `standard` + `postgres` (`tokio-postgres`) + `luau` (sandboxed Roblox Luau VM). |
-| `experimental` | No | `extended` + experimental batch compute hooks. |
-| `enet` | Via `standard` | Memory-safe reliable/sequenced UDP with stateless anti-amplification cookies. |
-| `http` | Via `standard` | `hyper` + `tokio-rustls` HTTPS/WebSocket gateway and loopback admin API. |
+| `experimental` | No | Alias for `extended`. |
+| `enet` | Via `standard` | Comfort reliable/sequenced UDP with stateless anti-amplification cookies. Standard ENet requires a separate adapter. |
+| `http` | Via `standard` | `hyper` + `tokio-rustls` HTTPS gateway, standalone WebSocket framing and loopback admin API. |
 | `sqlite` | Via `standard` | Bundled `WAL`-mode SQLite persistence & atomic economy ledger. |
-| `postgres` | No | Async PostgreSQL persistence & deadlock-free double-entry ledger. |
+| `postgres` | No | Async PostgreSQL persistence with ordered account locking. |
 | `lua` | Via `standard` | Pure-Rust fuel- and memory-bounded `ComfortScriptVm`. |
 | `luau` | No | Capability-sandboxed Roblox Luau bytecode VM (`mlua`). |
 | `testkit` | No | Deterministic `ManualClock`, `DeterministicRng`, `SimulatedNetwork`, `FaultInjector`. |
 
 ---
 
-## Measured Footprint (Apple M2, `aarch64-apple-darwin`, Rust 1.99.0)
+## Historical Measurements (Apple M2, `aarch64-apple-darwin`, Rust 1.99.0)
 
 - **Stripped Minimal Binary (`release-minimal`)**: `476 KiB` (`624 KiB` standard `--release`)
-- **Engine Cold Startup**: `5.29 ms`
-- **Process RSS**: `2.5 MiB` idle -> `6.1 MiB` peak across full benchmark suite
-- **250-Player Authoritative Tick Latency**: `p50 = 12.46 us`, `p95 = 16.33 us`, `p99 = 19.71 us`
+- **Engine Startup Sample**: `5.29 ms`
+- **Process RSS**: `2.5 MiB` idle -> `6.1 MiB` end-of-workload sample
+- **Simulated 250-Player Tick Latency**: `p50 = 12.46 us`, `p95 = 16.33 us`, `p99 = 19.71 us`
 - **`ShieldEngine` 50k-IP Churn Throughput**: `32.2M checks/sec` with bounded memory
 
 See [`docs/src/benchmarks.md`](docs/src/benchmarks.md) for full methodology and caveats.
@@ -129,7 +129,7 @@ See [`docs/src/benchmarks.md`](docs/src/benchmarks.md) for full methodology and 
 ## Security Boundaries & Operational Limitations
 
 1. **Not "DDoS-Proof" Against Link Saturation**: Comfort enforces strict memory bounds, stateless UDP cookies, rate limiting, deadlines, and hysteresis pre-auth shedding, but **no application or host firewall can stop volumetric L3/L4 floods that saturate upstream ISP/NIC bandwidth**. Pair production deployments with upstream network scrubbing.
-2. **HTTPS Does Not Encrypt UDP/ENet**: `comfort-adapter-http` encrypts HTTPS and WebSocket control/login traffic via TLS 1.3/1.2. Direct UDP/ENet gameplay datagrams are cookie-authenticated against spoofing/amplification at handshake, not TLS-encrypted; transmit credentials exclusively over HTTPS.
+2. **Direct UDP gameplay is unencrypted**: `comfort-adapter-http` encrypts its own HTTP traffic. The Comfort UDP handshake uses cookies for address validation. Send credentials over HTTPS.
 3. **HTTP CDNs Do Not Proxy Raw UDP**: Standard HTTP reverse proxies/CDNs protect TCP `443`/`8443` only and do not protect direct UDP game ports unless paired with dedicated L4 UDP scrubbing and origin firewall rules (`deploy/`).
 
 See [`SECURITY.md`](SECURITY.md) for vulnerability reporting and [`docs/src/threat-model.md`](docs/src/threat-model.md) for the complete S0–S8 security model.
