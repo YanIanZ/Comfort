@@ -306,6 +306,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "comfort-cli"
+version = "1.1.0-alpha.2"
+dependencies = [
+ "comfort-core",
+ "toml",
+]
+
+[[package]]
 name = "comfort-core"
 version = "1.1.0-alpha.3"
 dependencies = [

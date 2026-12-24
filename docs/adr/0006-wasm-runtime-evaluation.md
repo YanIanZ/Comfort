@@ -1,0 +1,33 @@
+# ADR 0006 — Optional WebAssembly runtime evaluation
+
+Status: candidate evaluation. Runtime selection remains open.
+
+Both engines offer fuel controls and per-store resource limits. Wasmi 2.0.6 is an
+interpreter with a crate MSRV of Rust 1.86. Wasmtime offers a compiler-backed embedding,
+fuel interrupts and optional epoch deadlines. Cargo selected Wasmtime 40.0.4 for the
+workspace's Rust 1.89 MSRV during evaluation. Review maintenance and current advisories
+for the exact release selected before adding a dependency.
+
+| Criterion | Wasmi | Wasmtime |
+| --- | --- | --- |
+| Execution | Interpreter | Compiler-backed choices and portable interpretation |
+| Termination | Bounded fuel per invocation | Fuel for deterministic tests, plus optional wall-clock epoch interrupt |
+| Memory | Limit memory size and count, table sizes and counts, and instances independently | Limit memory size and count, table sizes and counts, and instances independently |
+| Deployment | Candidate for lightweight optional workloads | Candidate for workloads that benefit measurably from compilation |
+
+A Comfort embedding must reject undeclared imports and supply only capability-checked
+host functions. Count both guest resources and host output, constrain module input size,
+and verify that a trapped invocation leaves authoritative state consistent. Prefer one
+memory and one instance per guest for the first ABI. Leave WASI disabled unless the
+plugin contract explicitly requires a scoped resource.
+
+Compare cold instantiation, warmed execution, peak RSS, binary size, and tick p99 with
+the same guest operations and resource budgets. Qualify fuel exhaustion, memory growth,
+forbidden imports, host-output accounting, and native platform support before selecting
+an engine. Neither dependency enters the minimal profile.
+
+- [Wasmi 2.0.6 metadata](https://crates.io/crates/wasmi/2.0.6)
+- [Wasmi store limits](https://docs.rs/wasmi/latest/wasmi/struct.StoreLimitsBuilder.html)
+- [Wasmtime 40.0.4 metadata](https://crates.io/crates/wasmtime/40.0.4)
+- [Wasmtime store limits](https://docs.rs/wasmtime/latest/wasmtime/struct.StoreLimitsBuilder.html)
+- [Wasmtime execution interrupts](https://docs.wasmtime.dev/examples-interrupting-wasm.html)

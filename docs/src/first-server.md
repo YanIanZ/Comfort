@@ -47,6 +47,23 @@ async fn main() -> ComfortResult<()> {
 }
 ```
 
+## Generate a standalone native module project
+
+From the Comfort source checkout, pass the checkout path to the CLI so Cargo can use
+the local SDK before the prerelease is published.
+
+```sh
+cargo run --locked -p comfort-cli -- new ../demo-world --sdk-path .
+cargo run --locked -p comfort-cli -- config check ../demo-world/comfort.toml
+cd ../demo-world
+cargo run
+```
+
+The generated project loads `comfort.toml`, registers a Rust module, executes one
+authoritative tick, and shuts down. It selects the `minimal` SDK feature set.
+For a TCP transport example, use the complete server above. From a source checkout,
+run `cargo doc -p comfort --all-features --open` for the public SDK reference.
+
 ## Running the Built-In Examples
 
 ```bash

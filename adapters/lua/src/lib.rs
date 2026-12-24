@@ -54,6 +54,24 @@ impl Default for ScriptSandboxConfig {
     }
 }
 
+fn validate_script_input(
+    config: &ScriptSandboxConfig,
+    source: &str,
+    inputs: &HashMap<String, i64>,
+) -> ComfortResult<()> {
+    let input_bytes = inputs.keys().fold(source.len(), |total, key| {
+        total
+            .saturating_add(key.len())
+            .saturating_add(std::mem::size_of::<(String, i64)>())
+    });
+    if input_bytes > config.max_memory_bytes {
+        return Err(ComfortError::limit_exceeded(
+            "script inputs exceed memory budget",
+        ));
+    }
+    Ok(())
+}
+
 /// Side-effect output collected deterministically from a sandboxed script run.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ScriptExecutionOutcome {
@@ -99,11 +117,7 @@ impl ComfortScriptVm {
         source: &str,
         inputs: &HashMap<String, i64>,
     ) -> ComfortResult<ScriptExecutionOutcome> {
-        if source.len() > self.cfg.max_memory_bytes {
-            return Err(ComfortError::limit_exceeded(
-                "script source size exceeds sandbox max_memory_bytes",
-            ));
-        }
+        validate_script_input(&self.cfg, source, inputs)?;
         let lines: Vec<&str> = source
             .lines()
             .map(str::trim)
@@ -319,7 +333,9 @@ pub mod luau_vm {
     use comfort_engine::GameEvent;
     use mlua::{Lua, VmState};
 
-    use super::{ScriptCapability, ScriptExecutionOutcome, ScriptSandboxConfig};
+    use super::{
+        validate_script_input, ScriptCapability, ScriptExecutionOutcome, ScriptSandboxConfig,
+    };
 
     /// Capability-sandboxed Roblox Luau VM enforcing instruction interrupts and byte memory caps.
     #[derive(Debug)]
@@ -339,6 +355,7 @@ pub mod luau_vm {
             luau_source: &str,
             inputs: &HashMap<String, i64>,
         ) -> ComfortResult<ScriptExecutionOutcome> {
+            validate_script_input(&self.cfg, luau_source, inputs)?;
             let lua = Lua::new();
 
             let state_table = lua
@@ -353,18 +370,36 @@ pub mod luau_vm {
                 .set("ctx", state_table.clone())
                 .map_err(|e| ComfortError::script(e.to_string()))?;
 
-            let events_shared = Arc::new(std::sync::Mutex::new(Vec::<GameEvent>::new()));
+            let events_shared = Arc::new(std::sync::Mutex::new((Vec::<GameEvent>::new(), 0_usize)));
             if self
                 .cfg
                 .capabilities
                 .contains(&ScriptCapability::EmitEvents)
             {
                 let ev_ref = Arc::clone(&events_shared);
+                let max_event_bytes = self.cfg.max_memory_bytes;
                 let emit_fn = lua
-                    .create_function(move |_, (topic, payload): (String, String)| {
-                        if let Ok(mut g) = ev_ref.lock() {
-                            g.push(GameEvent::Custom { topic, payload });
+                    .create_function(move |_, (topic, payload): (mlua::String, mlua::String)| {
+                        let topic = topic.to_str()?;
+                        let payload = payload.to_str()?;
+                        let mut events = ev_ref.lock().map_err(|_| {
+                            mlua::Error::RuntimeError("Luau event output unavailable".into())
+                        })?;
+                        let used = events
+                            .1
+                            .saturating_add(std::mem::size_of::<GameEvent>())
+                            .saturating_add(topic.len())
+                            .saturating_add(payload.len());
+                        if used > max_event_bytes {
+                            return Err(mlua::Error::RuntimeError(
+                                "Luau event output exceeds memory budget".into(),
+                            ));
                         }
+                        events.0.push(GameEvent::Custom {
+                            topic: topic.to_owned(),
+                            payload: payload.to_owned(),
+                        });
+                        events.1 = used;
                         Ok(())
                     })
                     .map_err(|e| ComfortError::script(e.to_string()))?;
@@ -409,20 +444,25 @@ pub mod luau_vm {
                 let (k, v) = pair.map_err(|e| ComfortError::script(e.to_string()))?;
                 out_vars.insert(k, v);
             }
-            let emitted = events_shared.lock().map(|g| g.clone()).unwrap_or_default();
+            let (emitted, emitted_bytes) = std::mem::take(
+                &mut *events_shared
+                    .lock()
+                    .map_err(|_| ComfortError::script("Luau event output unavailable"))?,
+            );
 
             let _ = lua.gc_collect();
             let retained = lua.used_memory().saturating_sub(baseline_mem);
-            if retained > self.cfg.max_memory_bytes {
+            let accounted = retained.saturating_add(emitted_bytes);
+            if accounted > self.cfg.max_memory_bytes {
                 return Err(ComfortError::script(format!(
                     "Luau retained memory {} exceeds max_memory_bytes {}",
-                    retained, self.cfg.max_memory_bytes
+                    accounted, self.cfg.max_memory_bytes
                 )));
             }
 
             Ok(ScriptExecutionOutcome {
                 instructions_used: steps.load(Ordering::Relaxed),
-                memory_bytes_used: retained,
+                memory_bytes_used: accounted,
                 vars: out_vars,
                 emitted_events: emitted,
                 score_awarded: 0,
@@ -500,6 +540,20 @@ mod tests {
             .expect("luau ok");
         assert_eq!(res.vars.get("hp"), Some(&55));
         assert_eq!(res.emitted_events.len(), 1);
+
+        let output_cfg = ScriptSandboxConfig {
+            max_memory_bytes: 2048,
+            capabilities: [ScriptCapability::EmitEvents].into_iter().collect(),
+            ..ScriptSandboxConfig::default()
+        };
+        let output_vm = luau_vm::LuauSandbox::new(output_cfg);
+        let output_error = output_vm.execute(
+            "local message = string.rep('a', 512); for i=1,10 do emit_event('message', message) end",
+            &HashMap::new(),
+        ).expect_err("host event cap");
+        assert!(output_error
+            .to_string()
+            .contains("event output exceeds memory budget"));
 
         // Infinite loop killed by Luau VM interrupt fuel budget!
         assert!(vm.execute("while true do end", &inputs).is_err());

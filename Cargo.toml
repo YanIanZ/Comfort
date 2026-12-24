@@ -1,6 +1,7 @@
 [workspace]
 resolver = "2"
 members = [
+    "tools/comfort-cli",
     "crates/comfort",
     "crates/comfort-core",
     "crates/comfort-testkit",

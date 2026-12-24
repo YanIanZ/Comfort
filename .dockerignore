@@ -12,6 +12,9 @@
 !benches/**
 !tests/
 !tests/**
+!tools/
+!tools/comfort-cli/
+!tools/comfort-cli/**
 !deploy/
 !deploy/docker/
 !deploy/docker/Dockerfile
