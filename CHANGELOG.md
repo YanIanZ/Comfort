@@ -4,8 +4,9 @@ All notable changes to **Comfort Framework** and **Comfort Engine** are document
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [1.1.0-alpha.3] - In development
+## [1.1.0-alpha.3] - 2026-12-25
 
+- Add bounded on-disk WAL ceilings (`WalStorage::open_wal_with_max_bytes`), crash-safe atomic WAL compaction (`WalStorage::compact`), and mid-record `ENOSPC` torn-write recovery tests preserving double-entry balance conservation and idempotency receipts.
 - Reuse inbound tick and spatial query buffers, store validated world identifiers inline, and support deterministic batched movement across independent worlds.
 - Require verified TLS for remote PostgreSQL traffic and support custom CA roots. Redact the PostgreSQL DSN in debug output.
 - Preserve compare-and-swap, ledger balances, and receipt replay across independent PostgreSQL connections. Verify recovery after PostgreSQL backend termination and forced process termination for SQLite and embedded WAL. Enable full SQLite commit synchronization and validate a restored SQLite snapshot. Reject retries that reuse a receipt key for another transaction.

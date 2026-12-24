@@ -279,7 +279,11 @@ struct CoreState {
     next_tx_seq: u64,
     next_wal_seq: u64,
     wal_file: Option<File>,
+    wal_bytes: u64,
+    max_wal_bytes: Option<u64>,
     wal_write_failed: bool,
+    #[cfg(test)]
+    inject_partial_write_bytes: Option<usize>,
 }
 
 const MAX_CACHED_RECEIPTS: usize = 32_768;
@@ -305,15 +309,7 @@ impl CoreState {
             .insert(receipt.idempotency_key.clone(), receipt);
     }
 
-    fn append_wal(&mut self, payload: &WalRecordPayload) -> ComfortResult<()> {
-        if self.wal_write_failed {
-            return Err(ComfortError::storage(
-                "WAL write failed previously; reopen storage",
-            ));
-        }
-        let Some(file) = self.wal_file.as_mut() else {
-            return Ok(());
-        };
+    fn encode_wal_line(seq: u64, payload: &WalRecordPayload) -> ComfortResult<Vec<u8>> {
         let payload_json = serde_json::to_string(payload)
             .map_err(|e| ComfortError::storage(format!("WAL serialize failed: {e}")))?;
         let digest = Sha256::digest(payload_json.as_bytes());
@@ -322,10 +318,6 @@ impl CoreState {
             use std::fmt::Write as _;
             let _ = write!(sha_hex, "{b:02x}");
         }
-        let seq = self
-            .next_wal_seq
-            .checked_add(1)
-            .ok_or_else(|| ComfortError::storage("WAL sequence exhausted"))?;
         let env = WalEnvelope {
             seq,
             sha256: sha_hex,
@@ -334,10 +326,53 @@ impl CoreState {
         let mut line = serde_json::to_vec(&env)
             .map_err(|e| ComfortError::storage(format!("WAL envelope encode failed: {e}")))?;
         line.push(b'\n');
+        Ok(line)
+    }
+
+    fn append_wal(&mut self, payload: &WalRecordPayload) -> ComfortResult<()> {
+        if self.wal_write_failed {
+            return Err(ComfortError::storage(
+                "WAL write failed previously; reopen storage",
+            ));
+        }
+        if self.wal_file.is_none() {
+            return Ok(());
+        }
+        let seq = self
+            .next_wal_seq
+            .checked_add(1)
+            .ok_or_else(|| ComfortError::storage("WAL sequence exhausted"))?;
+        let line = Self::encode_wal_line(seq, payload)?;
+        let line_len = u64::try_from(line.len()).unwrap_or(u64::MAX);
+        if let Some(limit) = self.max_wal_bytes {
+            let projected = self.wal_bytes.saturating_add(line_len);
+            if projected > limit {
+                return Err(ComfortError::limit_exceeded(format!(
+                    "WAL byte budget exceeded ({projected} > {limit} bytes); compact or expand storage"
+                )));
+            }
+        }
+        let Some(file) = self.wal_file.as_mut() else {
+            return Ok(());
+        };
+        #[cfg(test)]
+        if let Some(partial_len) = self.inject_partial_write_bytes.take() {
+            let clamped = partial_len.min(line.len().saturating_sub(1));
+            let _ = file.write_all(&line[..clamped]);
+            let _ = file.sync_data();
+            self.wal_bytes = self
+                .wal_bytes
+                .saturating_add(u64::try_from(clamped).unwrap_or(0));
+            self.wal_write_failed = true;
+            return Err(ComfortError::storage(
+                "WAL commit failed: No space left on device (simulated partial write)",
+            ));
+        }
         if let Err(err) = file.write_all(&line).and_then(|()| file.sync_data()) {
             self.wal_write_failed = true;
             return Err(ComfortError::storage(format!("WAL commit failed: {err}")));
         }
+        self.wal_bytes = self.wal_bytes.saturating_add(line_len);
         self.next_wal_seq = seq;
         Ok(())
     }
@@ -440,7 +475,25 @@ impl WalStorage {
     /// Holds an exclusive file lock while the store is open. An incomplete final JSON
     /// record is removed before writes resume. A complete corrupt record fails recovery.
     pub fn open_wal(path: impl AsRef<Path>) -> ComfortResult<Self> {
-        let wal_path = path.as_ref().to_path_buf();
+        Self::open_wal_internal(path.as_ref(), None)
+    }
+
+    /// Opens or creates a crash-recoverable WAL file enforcing a hard on-disk byte ceiling (`max_wal_bytes`).
+    ///
+    /// Appends that would push the WAL file past `max_wal_bytes` fail closed with
+    /// [`ComfortError`] (`LimitExceeded`) before mutating in-memory state or writing partial bytes.
+    pub fn open_wal_with_max_bytes(
+        path: impl AsRef<Path>,
+        max_wal_bytes: u64,
+    ) -> ComfortResult<Self> {
+        if max_wal_bytes < 512 {
+            return Err(ComfortError::config("max_wal_bytes must be >= 512"));
+        }
+        Self::open_wal_internal(path.as_ref(), Some(max_wal_bytes))
+    }
+
+    fn open_wal_internal(path: &Path, max_wal_bytes: Option<u64>) -> ComfortResult<Self> {
+        let wal_path = path.to_path_buf();
         if let Some(parent) = wal_path.parent() {
             if !parent.as_os_str().is_empty() {
                 std::fs::create_dir_all(parent).map_err(|e| {
@@ -449,7 +502,10 @@ impl WalStorage {
             }
         }
 
-        let mut core = CoreState::default();
+        let mut core = CoreState {
+            max_wal_bytes,
+            ..CoreState::default()
+        };
         let mut recovered = 0usize;
         let mut discarded_tail = 0usize;
 
@@ -510,6 +566,7 @@ impl WalStorage {
             offset += read as u64;
         }
 
+        let mut final_bytes = offset;
         file.seek(SeekFrom::Start(offset))
             .and_then(|_| {
                 if discarded_tail != 0 {
@@ -518,10 +575,12 @@ impl WalStorage {
                 } else if needs_separator {
                     file.write_all(b"\n")?;
                     file.sync_data()?;
+                    final_bytes = final_bytes.saturating_add(1);
                 }
                 Ok(())
             })
             .map_err(|err| ComfortError::storage(format!("failed repairing WAL end: {err}")))?;
+        core.wal_bytes = final_bytes;
         core.wal_file = Some(file);
 
         Ok(Self {
@@ -530,6 +589,142 @@ impl WalStorage {
             discarded_corrupt_tail: discarded_tail,
             state: Mutex::new(core),
         })
+    }
+
+    /// Current durable WAL byte length on disk (`0` for in-memory instances).
+    pub fn wal_bytes(&self) -> u64 {
+        let guard = match self.state.lock() {
+            Ok(g) => g,
+            Err(p) => p.into_inner(),
+        };
+        guard.wal_bytes
+    }
+
+    /// Atomically checkpoints live KV, account balances, and cached idempotency receipts into a compacted WAL.
+    ///
+    /// Returns the new WAL byte size on disk. If the process terminates mid-compaction, the existing WAL
+    /// remains intact.
+    pub fn compact(&self) -> ComfortResult<u64> {
+        let Some(wal_path) = self.path.as_ref() else {
+            return Ok(0);
+        };
+        let mut guard = match self.state.lock() {
+            Ok(g) => g,
+            Err(p) => p.into_inner(),
+        };
+        if guard.wal_write_failed {
+            return Err(ComfortError::storage(
+                "cannot compact poisoned WAL handle; reopen storage first",
+            ));
+        }
+
+        let mut lines = Vec::new();
+        let mut seq = 0u64;
+        for ((namespace, key), (value, version)) in &guard.kv {
+            seq += 1;
+            let rec = WalRecordPayload::KvPut {
+                actor: StorageActor::System,
+                namespace: namespace.clone(),
+                key: key.clone(),
+                value_b64: base64::engine::general_purpose::STANDARD.encode(value),
+                version: *version,
+            };
+            lines.extend_from_slice(&CoreState::encode_wal_line(seq, &rec)?);
+        }
+
+        let mut receipt_accounts = std::collections::HashSet::new();
+        for key in &guard.receipt_order {
+            if let Some(receipt) = guard.receipts.get(key) {
+                let mut snap = receipt.clone();
+                if let Some(from) = snap.from_account {
+                    snap.from_balance_after = Some(guard.balances.get(&from).copied().unwrap_or(0));
+                    receipt_accounts.insert(from);
+                }
+                if let Some(to) = snap.to_account {
+                    snap.to_balance_after = Some(guard.balances.get(&to).copied().unwrap_or(0));
+                    receipt_accounts.insert(to);
+                }
+                seq += 1;
+                let rec = WalRecordPayload::EconomyTx {
+                    actor: StorageActor::System,
+                    receipt: snap,
+                    reason: "compacted_receipt".to_owned(),
+                };
+                lines.extend_from_slice(&CoreState::encode_wal_line(seq, &rec)?);
+            }
+        }
+
+        let mut accounts: Vec<_> = guard.balances.iter().collect();
+        accounts.sort_by_key(|(acct, _)| acct.get());
+        for (idx, (account, balance)) in accounts.into_iter().enumerate() {
+            if *balance == 0 || receipt_accounts.contains(account) {
+                continue;
+            }
+            seq += 1;
+            let tx_seq = guard.next_tx_seq.max(u64::try_from(idx + 1).unwrap_or(1));
+            let key = IdempotencyKey::parse(format!("wal-checkpoint-{}", account.get()))?;
+            let receipt = LedgerReceipt {
+                tx_seq,
+                idempotency_key: key,
+                kind: "credit".to_owned(),
+                from_account: None,
+                to_account: Some(*account),
+                amount: *balance,
+                from_balance_after: None,
+                to_balance_after: Some(*balance),
+                timestamp_ms: now_unix_ms(),
+                replayed: false,
+            };
+            let rec = WalRecordPayload::EconomyTx {
+                actor: StorageActor::System,
+                receipt,
+                reason: "compacted_balance".to_owned(),
+            };
+            lines.extend_from_slice(&CoreState::encode_wal_line(seq, &rec)?);
+        }
+
+        let new_bytes = u64::try_from(lines.len()).unwrap_or(u64::MAX);
+        if let Some(limit) = guard.max_wal_bytes {
+            if new_bytes > limit {
+                return Err(ComfortError::limit_exceeded(format!(
+                    "compacted WAL snapshot ({new_bytes} bytes) exceeds max_wal_bytes ({limit} bytes)"
+                )));
+            }
+        }
+
+        let tmp_path = wal_path.with_extension("wal.compact.tmp");
+        let mut tmp_file = OpenOptions::new()
+            .create(true)
+            .truncate(true)
+            .read(true)
+            .write(true)
+            .open(&tmp_path)
+            .map_err(|e| ComfortError::storage(format!("failed opening compact WAL temp: {e}")))?;
+        tmp_file
+            .try_lock()
+            .map_err(|e| ComfortError::storage(format!("failed locking compact WAL temp: {e}")))?;
+        tmp_file
+            .write_all(&lines)
+            .and_then(|()| tmp_file.sync_all())
+            .map_err(|e| ComfortError::storage(format!("failed writing compact WAL temp: {e}")))?;
+
+        #[cfg(windows)]
+        {
+            guard.wal_file = None;
+        }
+        std::fs::rename(&tmp_path, wal_path)
+            .map_err(|e| ComfortError::storage(format!("failed renaming compact WAL: {e}")))?;
+        if let Some(parent) = wal_path.parent() {
+            if !parent.as_os_str().is_empty() {
+                if let Ok(dir) = File::open(parent) {
+                    let _ = dir.sync_all();
+                }
+            }
+        }
+        guard.wal_file = Some(tmp_file);
+        guard.wal_bytes = new_bytes;
+        guard.next_wal_seq = seq;
+        Ok(new_bytes)
     }
 
     /// Number of committed WAL frames replayed on startup.
@@ -1111,5 +1306,143 @@ mod tests {
             .expect("read corrupt WAL")
             .ends_with(b"{}\n"));
         std::fs::remove_dir_all(&dir).expect("cleanup WAL fixture");
+    }
+
+    #[tokio::test]
+    async fn wal_enforces_max_byte_budget_compaction_and_simulated_enospc_torn_write_recovery() {
+        let dir = std::env::temp_dir().join(format!("comfort_wal_budget_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let wal_file = dir.join("bounded.wal");
+
+        let alice = AccountId::new(101).expect("alice");
+        let bob = AccountId::new(102).expect("bob");
+
+        let store = WalStorage::open_wal_with_max_bytes(&wal_file, 1800).expect("open bounded wal");
+        store
+            .credit(
+                StorageActor::System,
+                alice,
+                1000,
+                IdempotencyKey::parse("seed-alice").expect("key"),
+                "initial_mint",
+            )
+            .await
+            .expect("seed alice");
+
+        let mut expected = VersionToken::INITIAL;
+        for rev in 0..4u32 {
+            expected = store
+                .put_cas(
+                    StorageActor::System,
+                    "players",
+                    "alice_profile",
+                    Bytes::from(format!("profile-revision-{rev}")),
+                    Some(expected),
+                )
+                .await
+                .expect("put profile revision");
+        }
+        let pre_compact_bytes = store.wal_bytes();
+        assert!(pre_compact_bytes > 900);
+
+        // Exceeding max_wal_bytes must fail closed WITHOUT mutating in-memory balances or KV.
+        let over_budget = store
+            .put_cas(
+                StorageActor::System,
+                "players",
+                "oversized_blob",
+                Bytes::from(vec![b'x'; 1200]),
+                Some(VersionToken::INITIAL),
+            )
+            .await;
+        assert!(over_budget.is_err(), "append over max_wal_bytes must fail");
+        assert_eq!(store.wal_bytes(), pre_compact_bytes);
+        assert!(store
+            .get("players", "oversized_blob")
+            .await
+            .expect("get")
+            .is_none());
+
+        // Atomic compaction reclaims superseded KV revisions while keeping lock and state intact.
+        let compacted_bytes = store.compact().expect("compact wal");
+        assert!(
+            compacted_bytes < pre_compact_bytes,
+            "compaction should shrink superseded KV history ({compacted_bytes} < {pre_compact_bytes})"
+        );
+        assert!(WalStorage::open_wal(&wal_file).is_err(), "lock stays held");
+
+        // Now inject a mid-record ENOSPC partial write during a double-entry transfer.
+        {
+            let mut guard = store.state.lock().expect("lock state");
+            guard.inject_partial_write_bytes = Some(47);
+        }
+        let enospc_err = store
+            .transfer(
+                StorageActor::Player { account_id: alice },
+                alice,
+                bob,
+                400,
+                IdempotencyKey::parse("torn-transfer").expect("key"),
+                "disk_full_mid_write",
+            )
+            .await;
+        assert!(enospc_err.is_err(), "partial ENOSPC write must fail");
+        // Atomicity check: neither Alice nor Bob changed in memory, and subsequent writes fail closed.
+        assert_eq!(store.balance(alice).await.expect("alice"), 1000);
+        assert_eq!(store.balance(bob).await.expect("bob"), 0);
+        assert!(store
+            .credit(
+                StorageActor::System,
+                bob,
+                10,
+                IdempotencyKey::parse("blocked-after-enospc").expect("key"),
+                "must_fail_closed",
+            )
+            .await
+            .is_err());
+        drop(store);
+
+        // Reopen with expanded capacity: torn tail is truncated, committed state & idempotency survive,
+        // and the failed transfer can now execute cleanly with exact conservation of funds.
+        let recovered =
+            WalStorage::open_wal_with_max_bytes(&wal_file, 4096).expect("recover after ENOSPC");
+        assert_eq!(recovered.discarded_corrupt_tail(), 1);
+        assert_eq!(recovered.balance(alice).await.expect("alice"), 1000);
+        assert_eq!(recovered.balance(bob).await.expect("bob"), 0);
+        let (val, ver) = recovered
+            .get("players", "alice_profile")
+            .await
+            .expect("get")
+            .expect("profile exists");
+        assert_eq!(val, Bytes::from_static(b"profile-revision-3"));
+        assert_eq!(ver, expected);
+
+        let replay_seed = recovered
+            .credit(
+                StorageActor::System,
+                alice,
+                1000,
+                IdempotencyKey::parse("seed-alice").expect("key"),
+                "initial_mint",
+            )
+            .await
+            .expect("replay seed-alice after compaction");
+        assert!(replay_seed.replayed);
+
+        recovered
+            .transfer(
+                StorageActor::Player { account_id: alice },
+                alice,
+                bob,
+                400,
+                IdempotencyKey::parse("torn-transfer").expect("key"),
+                "retry_after_space_restored",
+            )
+            .await
+            .expect("retry transfer succeeds");
+        assert_eq!(recovered.balance(alice).await.expect("alice"), 600);
+        assert_eq!(recovered.balance(bob).await.expect("bob"), 400);
+        drop(recovered);
+        std::fs::remove_dir_all(&dir).expect("cleanup WAL budget fixture");
     }
 }
