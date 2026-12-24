@@ -1,0 +1,6 @@
+clients=100 peak_sessions=100 responses=4945 errors=0 admission_rejections=0          elapsed_s=10.19 payload_bytes_per_sec=23288 tick_p99_us=3314          sqlite_p99_us=26607 peak_rss_kib=6180 peak_cpu_pct=27.5
+clients=250 peak_sessions=250 responses=12343 errors=0 admission_rejections=0          elapsed_s=10.19 payload_bytes_per_sec=58116 tick_p99_us=770          sqlite_p99_us=1036 peak_rss_kib=9180 peak_cpu_pct=27.0
+clients=500 peak_sessions=500 responses=24393 errors=0 admission_rejections=0          elapsed_s=10.20 payload_bytes_per_sec=114811 tick_p99_us=1225          sqlite_p99_us=1615 peak_rss_kib=13660 peak_cpu_pct=34.0
+clients=1000 peak_sessions=1000 responses=47481 errors=0 admission_rejections=0          elapsed_s=10.20 payload_bytes_per_sec=223512 tick_p99_us=2516          sqlite_p99_us=25458 peak_rss_kib=22516 peak_cpu_pct=44.7
+clients=2500 peak_sessions=2500 responses=119372 errors=0 admission_rejections=0          elapsed_s=10.20 payload_bytes_per_sec=561762 tick_p99_us=3509          sqlite_p99_us=385 peak_rss_kib=48760 peak_cpu_pct=62.5
+clients=5000 peak_sessions=5000 responses=237399 errors=0 admission_rejections=0          elapsed_s=10.20 payload_bytes_per_sec=1117439 tick_p99_us=10179          sqlite_p99_us=1340 peak_rss_kib=93828 peak_cpu_pct=93.1

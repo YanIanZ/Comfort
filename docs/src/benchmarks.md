@@ -68,3 +68,19 @@ Use only an isolated host for qualification. Use `--loopback-sources` inside an 
 tier, and dropped or invalid responses stop escalation. Host limits must accommodate
 two sockets per client. Use independent hosts, database disk I/O, the intended security
 front door, network impairments and longer runs for production-capacity decisions.
+
+Use the reproduction container for the multiflow scenario:
+
+```sh
+docker build --platform linux/arm64 -f tools/loadlab/Dockerfile \
+  -t comfort-loadlab-qualification:local .
+docker run --rm --network none --platform linux/arm64 \
+  --ulimit nofile=16384:16384 --memory 768m --cpus 4 \
+  comfort-loadlab-qualification:local 5000 10 --loopback-sources
+```
+
+The 10-second Linux ARM64 tier run reached 5,000 simultaneous TCP sessions, with
+237,399 verified replies, zero client errors, and zero admission rejections in
+the last tier. The last tier measured 10.18 ms tick p99, 1.34 ms SQLite checkpoint
+p99, 93,828 KiB peak sampled RSS, and 1,117,439 payload bytes per second. The result
+applies to the specified in-process loopback workload and ten-second tiers.
