@@ -934,11 +934,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn wal_recovers_after_writer_process_exits() {
-        const CHILD_WAL: &str = "COMFORT_WAL_EXIT_TEST_PATH";
+    async fn wal_recovers_after_writer_process_is_killed() {
+        const CHILD_WAL: &str = "COMFORT_WAL_KILL_TEST_PATH";
         let account = AccountId::new(10).expect("account");
         if let Some(path) = std::env::var_os(CHILD_WAL) {
-            let store = WalStorage::open_wal(path).expect("child opens WAL");
+            let path = PathBuf::from(path);
+            let store = WalStorage::open_wal(&path).expect("child opens WAL");
             store
                 .credit(
                     StorageActor::System,
@@ -949,21 +950,51 @@ mod tests {
                 )
                 .await
                 .expect("child commits credit");
-            // Exit without running Rust destructors or closing the WAL explicitly.
-            std::process::exit(42);
+            std::fs::write(path.with_extension("ready"), []).expect("signal committed write");
+            loop {
+                std::thread::park();
+            }
         }
 
-        let dir = std::env::temp_dir().join(format!("comfort_wal_exit_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("comfort_wal_kill_{}", std::process::id()));
+        std::fs::create_dir(&dir).expect("new temporary directory");
         let wal_file = dir.join("state.wal");
-        let status = std::process::Command::new(std::env::current_exe().expect("test executable"))
-            .args(["--exact", "tests::wal_recovers_after_writer_process_exits"])
-            .env(CHILD_WAL, &wal_file)
-            .status()
-            .expect("run WAL writer child");
-        assert_eq!(status.code(), Some(42));
+        let ready_file = wal_file.with_extension("ready");
+        let mut child =
+            std::process::Command::new(std::env::current_exe().expect("test executable"))
+                .args([
+                    "--exact",
+                    "tests::wal_recovers_after_writer_process_is_killed",
+                ])
+                .env(CHILD_WAL, &wal_file)
+                .stdout(std::process::Stdio::null())
+                .spawn()
+                .expect("run WAL writer child");
+        let committed = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while !ready_file.exists() {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await;
+        let termination = child.kill();
+        let status = child.wait().expect("reap WAL writer");
+        committed.expect("child committed before test deadline");
+        termination.expect("force writer termination");
+        assert!(!status.success());
 
         let store = WalStorage::open_wal(&wal_file).expect("recover child commit");
         assert_eq!(store.recovered_records(), 1);
+        let receipt = store
+            .credit(
+                StorageActor::System,
+                account,
+                75,
+                IdempotencyKey::parse("child-credit").expect("key"),
+                "retry after recovery",
+            )
+            .await
+            .expect("replay previously committed credit");
+        assert!(receipt.replayed);
         assert_eq!(store.balance(account).await.expect("balance"), 75);
         drop(store);
         std::fs::remove_dir_all(&dir).expect("cleanup WAL fixture");

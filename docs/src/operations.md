@@ -35,7 +35,8 @@ Key alerts to configure:
 ## Database Backup & Restore
 
 - **SQLite (`WAL` mode)**: Use SQLite's online backup command `sqlite3 /var/lib/comfort/world.sqlite3 ".backup '/backups/world-$(date +%F-%H%M).sqlite3'"` so active WAL readers/writers are never corrupted by raw `cp` without `-wal`/`-shm` consistency. Restore by stopping the service, replacing `world.sqlite3` (removing stale `-wal`/`-shm` files), and starting the service.
-- **`WalStorage`**: Copy the append-only `.wal` file; on startup `WalStorage::open_wal` verifies every SHA-256 frame digest.
+- **`WalStorage`**. Quiesce writes and close the store before copying the WAL. Restore into a new path first. On open, Comfort verifies each record digest, rejects a complete corrupt record, and repairs an incomplete final record before resuming writes. Compare representative balances and record versions before redirecting traffic.
+- **PostgreSQL**. Create a logical backup with `pg_dump --format=custom --file=comfort.dump`. Restore into a separate empty database using `pg_restore --exit-on-error --dbname=comfort_restore comfort.dump` with connection settings provided by the operator. Compare the KV, balance, receipt and audit rows before switching the application connection.
 
 ## Incident Response & Safe Firewall Rollback
 
