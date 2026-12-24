@@ -97,12 +97,7 @@ async fn qualify(clients: usize, duration: Duration, multiple_sources: bool) -> 
         }
         hub.send_to(session, envelope.frame)
     });
-    let address = spawn_tcp_listener(
-        bind,
-        engine.transport().clone(),
-        shutdown.clone(),
-    )
-    .await?;
+    let address = spawn_tcp_listener(bind, engine.transport().clone(), shutdown.clone()).await?;
     let db = SqliteStorage::open_in_memory(32)?;
     let deadline = Instant::now() + duration;
     let mut tasks = JoinSet::new();
