@@ -14,7 +14,7 @@ Thank you for your interest in contributing to **Comfort Framework** and **Comfo
 
 ### Prerequisites
 - Rust `1.89+` (selected `stable` via `rust-toolchain.toml`, `rustfmt`, `clippy`)
-- C compiler (`clang` or `gcc`) only when building optional `bundled` SQLite or `luau` features
+- Platform C compiler and linker for `ring`. Bundled SQLite also uses C and optional Luau uses C++.
 
 ### Required Checks
 ```bash

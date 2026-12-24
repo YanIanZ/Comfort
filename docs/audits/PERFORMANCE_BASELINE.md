@@ -51,3 +51,33 @@ Compared main `2dd175b` with alpha.2 `a5d6097`. Both benchmark binaries were bui
 In this microbenchmark the FrameCodec median rose by about 33%, consistent with removing a temporary encode buffer. Startup median rose and the largest per-trial tick p99 increased. Startup and Shield ranges overlap and the interval includes `ps` overhead. The workload uses in-process simulated players. Real socket throughput, p99 under socket load, and Shield throughput under concurrent traffic remain open.
 
 [Raw paired trial output](../benchmarks/2026-12-24-alpha2-apple-m2.txt).
+
+## Alpha.3 controlled comparison
+
+On the same Apple M2 system, ran three revisions sequentially after all qualification
+compilers and LoadLab processes finished. The 12 groups covered all six revision orders
+twice. All binaries use Homebrew Rust 1.99.0 and the release benchmark profile.
+The Alpha.1 cached benchmark matched all 47 checked source and manifest files against
+`2dd175b`. Built Alpha.2 at `134464d` and the Alpha.3 engine and storage changes at `7b25867`
+with the same benchmark workload.
+
+| Metric | Alpha.1 median (range) | Alpha.2 median (range) | Alpha.3 median (range) |
+| --- | --- | --- | --- |
+| Startup sample | 2.545 ms (1.887–6.152) | 2.353 ms (1.894–3.113) | 2.391 ms (1.923–3.000) |
+| Idle RSS | 2,512 KiB (2,496–2,560) | 2,512 KiB (2,496–2,544) | 2,496 KiB (2,480–2,512) |
+| Simulated tick p99 | 13.82 µs (8.79–32.75) | 12.75 µs (9.62–32.75) | 8.67 µs (5.38–38.67) |
+| Shield checks | 32.12 M/s (26.04–41.44) | 31.63 M/s (28.18–40.62) | 33.61 M/s (29.52–40.48) |
+
+The Alpha.3 `release-minimal` executable measured 487,840 bytes and passed a native
+round trip. The simulated tick median fell, while the slowest trial p99 increased.
+The Shield ranges overlap across all three revisions, and Alpha.2 and Alpha.3 use
+identical Shield source. The reported 19.08M-to-17.66M regression did not recur at that
+magnitude in this run. The 35M checks per second target remains unmet by the Alpha.3
+median. Shield measurements count API invocations, including rejected requests.
+
+The benchmark starts one process per trial and measures internal startup with `ps`
+overhead. Cold end-to-end startup and p99 under representative multiplayer demand
+remain separate measurements. The preliminary run that overlapped multiple builds was
+excluded from the comparison.
+
+[Raw three-revision output](../benchmarks/2026-12-24-alpha3-apple-m2.txt).

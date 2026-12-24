@@ -5,7 +5,7 @@
 It provides an authoritative simulation runtime, TCP and UDP transports, WAL/SQLite/PostgreSQL adapters, opt-in scripting, a TLS 1.3 HTTPS gateway and bounded traffic admission. The default deployment runs as a single native process.
 
 - **Repository**: `https://github.com/YanIanZ/Comfort`
-- **Version**: `1.1.0-alpha.2` (development). See the [1.1 qualification roadmap](docs/roadmap/COMFORT_1.1_ROADMAP.md).
+- **Version**: `1.1.0-alpha.3` (local development candidate). See the [1.1 qualification roadmap](docs/roadmap/COMFORT_1.1_ROADMAP.md).
 - **License**: `Apache-2.0` ([`LICENSE`](LICENSE))
 
 ---
@@ -104,8 +104,8 @@ cargo run --release -p comfort-benches
 | `minimal` | No | Core, engine, TCP/UDP, WAL storage, and Shield (`476 KiB` stripped `release-minimal`). |
 | `extended` | No | `standard` + `postgres` (`tokio-postgres`) + `luau` (sandboxed Roblox Luau VM). |
 | `experimental` | No | Alias for `extended`. |
-| `enet` | Via `standard` | Comfort reliable/sequenced UDP with stateless anti-amplification cookies. Standard ENet requires a separate adapter. |
-| `http` | Via `standard` | `hyper` + `tokio-rustls` HTTPS gateway, standalone WebSocket framing and loopback admin API. |
+| `enet` | Via `standard` | Comfort reliable/sequenced UDP with stateless anti-amplification cookies. The same crate exposes the separate `Enet13Host` API for the reference ENet subset. |
+| `http` | Via `standard` | `hyper` + `tokio-rustls` HTTPS and HTTP/2 gateway with WebSocket upgrades and a loopback admin API. |
 | `sqlite` | Via `standard` | Bundled `WAL`-mode SQLite persistence & atomic economy ledger. |
 | `postgres` | No | Async PostgreSQL persistence with ordered account locking. |
 | `lua` | Via `standard` | Pure-Rust fuel- and memory-bounded `ComfortScriptVm`. |

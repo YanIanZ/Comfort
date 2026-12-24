@@ -24,3 +24,18 @@ A macOS experiment using different output paths produced different Mach-O UUIDs 
 Local macOS ARM64 qualification passed the two clean builds, exact binary comparison, and verification of all four checksums. The minimal SBOM contained 100 components and excluded SQLite, while the gateway SBOM included bundled SQLite and contained 138 components. Both resulting binaries passed smoke tests. The local Docker image also built for Linux ARM64, and both binaries passed loopback smoke tests with the container network isolated. The Docker Compose deployment configuration and production ingress require separate qualification.
 
 The first hosted rehearsal passed both Linux targets but found different Windows PE headers in two builds. The Windows release script now passes MSVC `/Brepro` while keeping the full-binary comparison. [Hosted failure log](https://github.com/YanIanZ/Comfort/actions/runs/51581801275/job/159425413803).
+
+## Focused release preparation
+
+On `fix/comfort-1.1-package-qualification` (`c8a6208`), Cargo staged and verified
+all 12 local crates in dependency order. The facade integration source and JSON fixture
+now live under the packaged crate. The working-tree facade integration suite passed.
+All 12 final archive layouts were checked for the Apache-2.0 license text, and the facade
+archive contains both test files. `tools/build-pages.sh` built mdBook and Rustdoc into
+the local `dist/pages` upload directory.
+
+The PR #7 rehearsal at `37adb73` produced four downloadable platform archives. SHA-256
+verification passed for all 16 binary and SBOM files. The downloaded macOS ARM64 and
+Linux ARM64 binaries passed their runtime smoke tests at this revision. The Linux
+tests ran in a network-disabled Ubuntu 24.04 ARM64 container. The final integrated
+candidate and signed release tag require separate qualification.
