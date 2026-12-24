@@ -94,6 +94,40 @@ pub struct LedgerReceipt {
     pub replayed: bool,
 }
 
+impl LedgerReceipt {
+    /// Marks a receipt as replayed if the retry matches the committed operation.
+    ///
+    /// Storage adapters should authorize the caller before loading the receipt. Validate a retry
+    /// before returning a cached response to prevent a reused key from referring to another transfer.
+    ///
+    /// ```
+    /// # use comfort_core::{AccountId, ComfortResult};
+    /// # use comfort_storage::LedgerReceipt;
+    /// # fn retry(receipt: LedgerReceipt, recipient: AccountId) -> ComfortResult<LedgerReceipt> {
+    /// receipt.into_replay("credit", None, Some(recipient), 25)
+    /// # }
+    /// ```
+    pub fn into_replay(
+        mut self,
+        kind: &str,
+        from: Option<AccountId>,
+        to: Option<AccountId>,
+        amount: u64,
+    ) -> ComfortResult<Self> {
+        if self.kind != kind
+            || self.from_account != from
+            || self.to_account != to
+            || self.amount != amount
+        {
+            return Err(ComfortError::conflict(
+                "idempotency key already used for another operation",
+            ));
+        }
+        self.replayed = true;
+        Ok(self)
+    }
+}
+
 /// Immutable audit record emitted for sensitive storage and economy mutations.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StorageAuditEntry {
@@ -680,9 +714,9 @@ impl EconomyLedger for WalStorage {
                 Err(p) => p.into_inner(),
             };
             if let Some(existing) = guard.receipts.get(&idempotency_key) {
-                let mut replayed = existing.clone();
-                replayed.replayed = true;
-                return Ok(replayed);
+                return existing
+                    .clone()
+                    .into_replay("credit", None, Some(to_account), amount);
             }
             let prev = guard.balances.get(&to_account).copied().unwrap_or(0);
             let next = prev
@@ -740,9 +774,9 @@ impl EconomyLedger for WalStorage {
                 Err(p) => p.into_inner(),
             };
             if let Some(existing) = guard.receipts.get(&idempotency_key) {
-                let mut replayed = existing.clone();
-                replayed.replayed = true;
-                return Ok(replayed);
+                return existing
+                    .clone()
+                    .into_replay("debit", Some(from_account), None, amount);
             }
             let prev = guard.balances.get(&from_account).copied().unwrap_or(0);
             let next = prev
@@ -806,9 +840,12 @@ impl EconomyLedger for WalStorage {
                 Err(p) => p.into_inner(),
             };
             if let Some(existing) = guard.receipts.get(&idempotency_key) {
-                let mut replayed = existing.clone();
-                replayed.replayed = true;
-                return Ok(replayed);
+                return existing.clone().into_replay(
+                    "transfer",
+                    Some(from_account),
+                    Some(to_account),
+                    amount,
+                );
             }
             let from_prev = guard.balances.get(&from_account).copied().unwrap_or(0);
             let to_prev = guard.balances.get(&to_account).copied().unwrap_or(0);

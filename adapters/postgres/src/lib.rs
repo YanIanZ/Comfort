@@ -284,13 +284,9 @@ impl PostgresStorage {
                 .map_err(|e| ComfortError::storage(e.to_string()))?
             {
                 let json: String = row.get(0);
-                let mut r: LedgerReceipt = serde_json::from_str(&json)
+                let receipt: LedgerReceipt = serde_json::from_str(&json)
                     .map_err(|e| ComfortError::storage(e.to_string()))?;
-                if r.kind != kind || r.from_account != from || r.to_account != to || r.amount != amount {
-                    return Err(ComfortError::conflict("postgres idempotency key already used"));
-                }
-                r.replayed = true;
-                return Ok(r);
+                return receipt.into_replay(kind, from, to, amount);
             }
 
             let mut accounts = [from_id, to_id];

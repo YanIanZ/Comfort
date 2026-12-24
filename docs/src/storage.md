@@ -7,7 +7,7 @@ All persistence traits in `comfort-storage` return boxed `Send` futures (`BoxFut
 - **`KeyValueStore`**: Namespaced binary records with Compare-And-Swap optimistic concurrency (`put_cas(..., expected_version: Option<VersionToken>)`), rejecting stale concurrent writes with `ErrorKind::Conflict`.
 - **`EconomyLedger`**:
   - `u64` integer balances only (zero floating-point rounding bugs, `balance >= 0` invariant).
-  - Mandatory `IdempotencyKey` on `credit`, `debit`, and `transfer`: retrying a timed-out request returns the original `LedgerReceipt` with `replayed = true` and never double-spends or duplicates currency.
+  - Mandatory `IdempotencyKey` on `credit`, `debit`, and `transfer`: retries with the same operation, accounts, and amount return the original `LedgerReceipt` with `replayed = true`. Reusing a key for different transaction parameters returns `Conflict`.
   - Mandatory `StorageActor` authorization: `StorageActor::Player { account_id }` cannot call `credit` (minting forbidden) and cannot debit any account other than their own.
   - Immutable `StorageAuditEntry` trail on every mutation.
 

@@ -61,7 +61,7 @@ enum SqliteCmd {
         reply: oneshot::Sender<ComfortResult<Vec<String>>>,
     },
     Balance {
-        account: AccountId,
+        account_id: i64,
         reply: oneshot::Sender<ComfortResult<u64>>,
     },
     EconomyMutate {
@@ -311,11 +311,11 @@ impl SqliteStorage {
                 })();
                 let _ = reply.send(res);
             }
-            SqliteCmd::Balance { account, reply } => {
+            SqliteCmd::Balance { account_id, reply } => {
                 let res = conn
                     .query_row(
                         "SELECT balance FROM comfort_balances WHERE account_id = ?1",
-                        params![i64::try_from(account.get()).unwrap_or(i64::MAX)],
+                        params![account_id],
                         |r| r.get::<_, i64>(0),
                     )
                     .optional()
@@ -388,10 +388,9 @@ impl SqliteStorage {
             .optional()
             .map_err(|e| ComfortError::storage(e.to_string()))?
         {
-            let mut receipt: LedgerReceipt = serde_json::from_str(&existing_json)
+            let receipt: LedgerReceipt = serde_json::from_str(&existing_json)
                 .map_err(|e| ComfortError::storage(e.to_string()))?;
-            receipt.replayed = true;
-            return Ok(receipt);
+            return receipt.into_replay(kind, from, to, amount);
         }
 
         let mut from_after = None;
@@ -593,7 +592,9 @@ impl KeyValueStore for SqliteStorage {
 impl EconomyLedger for SqliteStorage {
     fn balance(&self, account: AccountId) -> BoxFuture<'_, ComfortResult<u64>> {
         Box::pin(async move {
-            self.dispatch(|reply| SqliteCmd::Balance { account, reply })
+            let account_id = i64::try_from(account.get())
+                .map_err(|_| ComfortError::validation("account ID exceeds SQLite i64"))?;
+            self.dispatch(|reply| SqliteCmd::Balance { account_id, reply })
                 .await
         })
     }
@@ -890,6 +891,26 @@ mod tests {
             .await
             .expect("retry");
         assert!(tx1_retry.replayed);
+        let mismatch = db
+            .transfer(
+                StorageActor::Player { account_id: a1 },
+                a1,
+                a2,
+                501,
+                IdempotencyKey::parse("sql-tx-1").expect("key"),
+                "trade",
+            )
+            .await
+            .expect_err("changed amount with an existing key");
+        assert_eq!(mismatch.kind(), comfort_core::ErrorKind::Conflict);
+        let out_of_range = AccountId::new(u64::MAX).expect("nonzero ID");
+        assert_eq!(
+            db.balance(out_of_range)
+                .await
+                .expect_err("SQLite account domain")
+                .kind(),
+            comfort_core::ErrorKind::Validation,
+        );
         assert_eq!(db.balance(a1).await.expect("b1"), 1000);
         assert_eq!(db.balance(a2).await.expect("b2"), 500);
     }
