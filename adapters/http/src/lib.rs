@@ -936,8 +936,13 @@ mod tests {
         roots
             .add(CertificateDer::from_pem_slice(cert.as_bytes()).expect("DER"))
             .expect("fixture trust");
+        let tls12_config = manager
+            .build_server_config(true)
+            .expect("configured provider");
         let client = Arc::new(
-            rustls::ClientConfig::builder_with_protocol_versions(&[&rustls::version::TLS12])
+            rustls::ClientConfig::builder_with_provider(Arc::clone(tls12_config.crypto_provider()))
+                .with_protocol_versions(&[&rustls::version::TLS12])
+                .expect("TLS 1.2 client support")
                 .with_root_certificates(roots)
                 .with_no_client_auth(),
         );

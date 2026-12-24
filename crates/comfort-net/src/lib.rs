@@ -124,6 +124,36 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn tcp_listener_closes_idle_connections_without_an_engine() {
+        use tokio::io::AsyncReadExt;
+
+        let config = TransportConfig {
+            idle_timeout_ms: 50,
+            ..TransportConfig::default()
+        };
+        let hub = TransportHub::from_config(&config, 2);
+        let shutdown = ShutdownController::new();
+        let bound = spawn_tcp_listener(
+            "127.0.0.1:0".parse().expect("address"),
+            hub.clone(),
+            shutdown.clone(),
+        )
+        .await
+        .expect("listener");
+        let mut stream = tokio::net::TcpStream::connect(bound)
+            .await
+            .expect("connection");
+        let mut buffer = [0; 1];
+        let bytes = tokio::time::timeout(Duration::from_secs(2), stream.read(&mut buffer))
+            .await
+            .expect("idle deadline")
+            .expect("clean close");
+        assert_eq!(bytes, 0);
+        assert_eq!(hub.metrics().active_sessions, 0);
+        shutdown.trigger();
+    }
+
+    #[tokio::test]
     async fn tcp_transport_roundtrip_and_graceful_shutdown() {
         let cfg = TransportConfig {
             tcp_bind: "127.0.0.1:0".parse().expect("addr"),

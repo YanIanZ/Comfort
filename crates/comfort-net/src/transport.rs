@@ -257,7 +257,7 @@ async fn handle_tcp_connection(
                                     if queued.is_err() {
                                         break 'connection;
                                     }
-                                    idle.as_mut().reset(tokio::time::Instant::now() + hub.idle_timeout);
+                                    idle.set(tokio::time::sleep(hub.idle_timeout));
                                 }
                                 Ok(None) => break,
                                 Err(_) => break 'connection,
