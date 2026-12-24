@@ -23,8 +23,11 @@ This document defines the component boundaries, invariants, threading model, and
 | `adapters/enet` | Pure-Rust reliable-ordered & unreliable-sequenced UDP endpoint with 48-byte padded `ClientHello` and stateless HMAC-SHA256 cookie anti-amplification. |
 | `adapters/http` | `hyper` 1.x + `tokio-rustls` HTTPS gateway, bounded headers/bodies/deadlines/WebSockets, ACME HTTP-01 route, and loopback-isolated RBAC admin server (`/healthz`, `/readyz`, `/metrics`, `/admin/tls/reload`, `/admin/shield/override`). |
 | `adapters/sqlite` | Bundled `WAL`-mode SQLite running `BEGIN IMMEDIATE` atomic transactions on a dedicated bounded worker thread. |
-| `adapters/postgres` | Optional `tokio-postgres` async adapter using `ordered_lock_pair` deterministic `FOR UPDATE` row locking to prevent AB/BA transfer deadlocks. |
-| `adapters/lua` | Capability-sandboxed `ComfortScriptVm` (zero C dependency) and optional `--features luau` Roblox Luau VM (`LuauSandbox`) with instruction fuel and memory ceilings. |
+| `adapters/postgres` | Optional `tokio-postgres` + `tokio-postgres-rustls` async adapter with verified remote TLS and `ordered_lock_pair` deterministic `FOR UPDATE` row locking to prevent AB/BA transfer deadlocks. |
+| `adapters/lua` | Capability-sandboxed `ComfortScriptVm` (zero C dependency), bounded `PluginRegistry`, out-of-process `SubprocessPluginSandbox`, and optional `--features luau` Roblox Luau VM (`LuauSandbox`). |
+| `adapters/wasm` | Optional capability-sandboxed `wasmi` WebAssembly plugin runtime (`WasmSandbox`) enforcing instruction fuel, linear memory ceilings, host-output caps, and zero-WASI deny-by-default imports. |
+| `tools/comfort-cli` | Developer CLI (`comfort`) for `DeploymentConfig` validation, `doctor` posture checks, dry-run `nftables` `firewall-plan` rendering, and `minimal`/`sandbox`/`https-gateway` project scaffolding. |
+| `tools/loadlab` | Progressive socket-connected synthetic load harness (`100` to `5,000` concurrent TCP sessions) enforcing latency, CPU, and RSS stop thresholds. |
 
 ## Data Flow & Admission Pipeline
 
@@ -56,3 +59,4 @@ sequenceDiagram
 - [`docs/adr/0003-transport-and-anti-ddos.md`](docs/adr/0003-transport-and-anti-ddos.md)
 - [`docs/adr/0004-storage-and-economy-invariants.md`](docs/adr/0004-storage-and-economy-invariants.md)
 - [`docs/adr/0005-polyglot-and-scripting-boundaries.md`](docs/adr/0005-polyglot-and-scripting-boundaries.md)
+- [`docs/adr/0006-wasm-runtime-evaluation.md`](docs/adr/0006-wasm-runtime-evaluation.md)

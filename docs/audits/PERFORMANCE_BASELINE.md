@@ -81,3 +81,21 @@ remain separate measurements. The preliminary run that overlapped multiple build
 excluded from the comparison.
 
 [Raw three-revision output](../benchmarks/2026-12-24-alpha3-apple-m2.txt).
+
+## Release Candidate (`1.1.0-rc.1`) Uncontended Verification
+
+On the same Apple M2 host (`rustc 1.99.0`), after all Docker, LoadLab, and SBOM builds completed, six sequential uncontended trials of `comfort-bench` ran on the integrated `1.1.0-rc.1` candidate (including `Pure Engine Boot` isolated from `/bin/ps` fork overhead alongside the legacy `Startup Latency` interval):
+
+| Metric | Research Target | `1.1.0-rc.1` Median | `1.1.0-rc.1` Range (6 trials) | Gate Status |
+| --- | ---: | ---: | ---: | --- |
+| `release-minimal` binary | `< 500 KiB` (`512,000 B`) | **487,856 B** (`476.4 KiB`) | Single deterministic build | **PASS** |
+| Idle RSS | `< 3 MiB` (`3,072 KiB`) | **2,512 KiB** (`2.45 MiB`) | `2,496–2,528 KiB` | **PASS** |
+| Startup interval (incl. `ps`) | `< 5 ms` (`5,000 µs`) | **1,818 µs** (`1.82 ms`) | `1,725–5,023 µs` | **PASS** |
+| Pure `ComfortEngine` boot | `< 5 ms` (`5,000 µs`) | **15 µs** (`0.015 ms`) | `14–76 µs` | **PASS** |
+| Simulated 250-player tick `p99` | `< 15 µs` | **5.77 µs** | `5.58–14.83 µs` | **PASS** |
+| `FrameCodec` 4-frame batching | — | **46.04 M frames/s** | `22.70–46.61 M frames/s` | Recorded |
+| SoA 10k-entity AOI query | — | **7.25 µs/query** | `6.94–11.65 µs/query` | Recorded |
+| `ShieldEngine` 50k-IP churn | `> 35 M checks/s` | **38.90 M checks/s** | `26.14–40.18 M/s` (warm 2–6: `37.90–40.18 M/s`) | **PASS** |
+| Mandatory external services | `0` | **0** | Embedded WAL / SQLite | **PASS** |
+
+Raw trial output: [2026-12-25-rc1-apple-m2.txt](../benchmarks/2026-12-25-rc1-apple-m2.txt). Socket-connected 5,000-session measurements are recorded separately in [PLATFORM_QUALIFICATION.md](PLATFORM_QUALIFICATION.md).

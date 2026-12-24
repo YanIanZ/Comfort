@@ -5,7 +5,7 @@
 It provides an authoritative simulation runtime, TCP and UDP transports, WAL/SQLite/PostgreSQL adapters, opt-in scripting, a TLS 1.3 HTTPS gateway and bounded traffic admission. The default deployment runs as a single native process.
 
 - **Repository**: `https://github.com/YanIanZ/Comfort`
-- **Version**: `1.1.0-alpha.3` (local development candidate). See the [1.1 qualification roadmap](docs/roadmap/COMFORT_1.1_ROADMAP.md).
+- **Version**: `1.1.0-rc.1` (local release candidate). See the [1.1 qualification roadmap](docs/roadmap/COMFORT_1.1_ROADMAP.md).
 - **License**: `Apache-2.0` ([`LICENSE`](LICENSE))
 
 ---
@@ -25,7 +25,8 @@ flowchart TD
     Facade -.->|"feature: http"| AdapterHttp["comfort-adapter-http<br/>Hyper + rustls HTTPS/WS & Loopback Admin"]
     Facade -.->|"feature: sqlite"| AdapterSqlite["comfort-adapter-sqlite<br/>Worker-Isolated WAL SQLite"]
     Facade -.->|"feature: postgres"| AdapterPg["comfort-adapter-postgres<br/>Async PostgreSQL & Ordered Locks"]
-    Facade -.->|"feature: lua / luau"| AdapterLua["comfort-adapter-lua<br/>Fuel & Memory Sandboxed Scripting"]
+    Facade -.->|"feature: lua / luau"| AdapterLua["comfort-adapter-lua<br/>Fuel, Memory & Subprocess Sandboxed Scripting"]
+    Facade -.->|"feature: wasm"| AdapterWasm["comfort-adapter-wasm<br/>wasmi Fuel & Linear-Memory WASM Sandbox"]
     Facade -.->|"feature: testkit"| Testkit["comfort-testkit<br/>ManualClock, DeterministicRng, SimulatedNetwork"]
 
     AdapterEnet --> Net
@@ -34,6 +35,7 @@ flowchart TD
     AdapterSqlite --> Storage
     AdapterPg --> Storage
     AdapterLua --> Engine
+    AdapterWasm --> AdapterLua
 
     Engine --> Net
     Engine --> Storage
@@ -102,14 +104,15 @@ cargo run --release -p comfort-benches
 |---|---|---|
 | `standard` | **Yes** | Enables `enet`, `http`, `sqlite`, and `lua` (`3.0 MiB` stripped gateway binary). |
 | `minimal` | No | Core, engine, TCP/UDP, WAL storage, and Shield (`476 KiB` stripped `release-minimal`). |
-| `extended` | No | `standard` + `postgres` (`tokio-postgres`) + `luau` (sandboxed Roblox Luau VM). |
+| `extended` | No | `standard` + `postgres` (`tokio-postgres`) + `luau` (sandboxed Roblox Luau VM) + `wasm` (`wasmi` WebAssembly plugin sandbox). |
 | `experimental` | No | Alias for `extended`. |
 | `enet` | Via `standard` | Comfort reliable/sequenced UDP with stateless anti-amplification cookies. The same crate exposes the separate `Enet13Host` API for the reference ENet subset. |
-| `http` | Via `standard` | `hyper` + `tokio-rustls` HTTPS and HTTP/2 gateway with WebSocket upgrades and a loopback admin API. |
+| `http` | Via `standard` | `hyper` + `tokio-rustls` HTTPS and HTTP/2 gateway with RFC 8555 ACME lifecycle, WebSocket upgrades (`wss://`), and a loopback admin API. |
 | `sqlite` | Via `standard` | Bundled `WAL`-mode SQLite persistence & atomic economy ledger. |
-| `postgres` | No | Async PostgreSQL persistence with ordered account locking. |
-| `lua` | Via `standard` | Pure-Rust fuel- and memory-bounded `ComfortScriptVm`. |
+| `postgres` | No | Async PostgreSQL persistence with verified TLS (`tokio-postgres-rustls`) and ordered account locking. |
+| `lua` | Via `standard` | Pure-Rust fuel- and memory-bounded `ComfortScriptVm`, bounded `PluginRegistry`, and out-of-process `SubprocessPluginSandbox`. |
 | `luau` | No | Capability-sandboxed Roblox Luau bytecode VM (`mlua`). |
+| `wasm` | No | Capability-sandboxed WebAssembly plugin runtime (`wasmi` 2.0, zero-WASI deny-by-default imports). |
 | `testkit` | No | Deterministic `ManualClock`, `DeterministicRng`, `SimulatedNetwork`, `FaultInjector`. |
 
 ---

@@ -42,5 +42,6 @@ bash tools/build-pages.sh
 ```
 
 The GitHub Pages upload directory is `dist/pages`, with the public API reference under
-`dist/pages/api/comfort`. The bundle includes `.nojekyll`. Publishing the bundle requires
-owner approval.
+`dist/pages/api/comfort`. The bundle includes `.nojekyll`, and `.github/workflows/pages.yml`
+validates and uploads the `comfort-pages-bundle` artifact in CI. Publishing the bundle
+to public GitHub Pages or publishing packages to `crates.io` requires explicit owner approval.

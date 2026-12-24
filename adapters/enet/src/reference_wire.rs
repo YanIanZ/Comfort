@@ -9,7 +9,7 @@
 //!
 //! Security note: Standard ENet 1.3's `CONNECT` -> `VERIFY_CONNECT` handshake allocates a peer
 //! slot before receiving the third-leg `ACKNOWLEDGE` and carries no cryptographic cookie. Pair
-//! [`Enet13Host`] with [`comfort_security::shield::ShieldEngine`] pre-auth IP/subnet rate limits
+//! [`Enet13Host`] with `comfort_security::shield::ShieldEngine` pre-auth IP/subnet rate limits
 //! when exposed to untrusted networks.
 
 use std::collections::{BTreeMap, HashMap};

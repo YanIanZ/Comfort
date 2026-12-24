@@ -40,7 +40,7 @@ cargo run --release -p comfort-benches
 | **`release-minimal` (`minimal`)** | `cargo build --profile release-minimal -p comfort-example-minimal-server` | **476 KiB** | Core, Engine, TCP/UDP, WAL Storage, Shield (`opt-level = "z"`, `lto = "fat"`) |
 | **`release` (`minimal`)** | `cargo build --release -p comfort-example-minimal-server` | **624 KiB** | Core, Engine, TCP/UDP, WAL Storage, Shield (`opt-level = 3`, `lto = "thin"`) |
 | **`release` (`standard`)** | `cargo build --release -p comfort-example-https-gateway` | **3.0 MiB** | Full `rustls` TLS 1.3/1.2, Hyper HTTP/1.1+H2, ACME, Argon2id, RBAC, Bundled SQLite, Admin Prometheus |
-| **`extended`** | `cargo test -p comfort --no-default-features --features extended` | Verified via `cargo test` | Adds `tokio-postgres` async adapter + sandboxed Roblox `Luau` VM |
+| **`extended`** | `cargo test -p comfort --no-default-features --features extended` | Verified via `cargo test` | Adds `tokio-postgres` TLS async adapter, sandboxed Roblox `Luau` VM, and `wasmi` WebAssembly plugin sandbox |
 
 > **Note**: Benchmark figures reflect local single-machine measurements on Apple M2 and do **not** constitute production internet capacity or volumetric DDoS guarantees.
 
@@ -85,8 +85,8 @@ the last tier. The last tier measured 10.18 ms tick p99, 1.34 ms SQLite checkpoi
 p99, 93,828 KiB peak sampled RSS, and 1,117,439 payload bytes per second. The result
 applies to the specified in-process loopback workload and ten-second tiers.
 
-A second run with 30 seconds per tier also passed all six tiers. At 5,000 simultaneous
-sessions the driver verified 737,387 replies with zero errors and admission
-rejections. That tier recorded 6.35 ms tick p99, 1.34 ms SQLite checkpoint p99,
-94,996 KiB peak sampled RSS, 79.7% peak sampled process CPU, and 1,172,175 payload
-bytes per second.
+A third run on the integrated `1.1.0-beta.2` stack ([raw output](../benchmarks/2026-12-25-loadlab-beta2-linux-arm64.txt))
+re-verified all six tiers with `DeploymentConfig`, shared transport frame-queue byte budgets,
+and the plugin registry integrated: at 5,000 simultaneous sessions, 237,421 replies completed
+with zero errors, drops, or rejections (`5.82 ms` tick p99, `0.31 ms` SQLite p99,
+`92,672 KiB` peak RSS, `74.5%` peak CPU, and `1,117,749` payload bytes/sec).

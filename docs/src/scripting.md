@@ -63,6 +63,10 @@ can execute:
 - Hooks are enabled or disabled as a unit via PluginStatus, and unregistering
   reclaims the hook budget.
 
-The optional WebAssembly engine is measured in
-[ADR 0006](../adr/0006-wasm-runtime-evaluation.md); wasmi is the default
-candidate for the lightweight profile with Wasmtime as an opt-in backend.
+### Sandboxed WebAssembly (`comfort-adapter-wasm`) & Out-of-Process Isolation
+
+Per [ADR 0006](../adr/0006-wasm-runtime-evaluation.md), `comfort-adapter-wasm` (`--features wasm`, included in `extended`) provides a `wasmi 2.0` WebAssembly sandbox (`WasmSandbox`) sharing `ScriptCapability`, `ScriptSandboxConfig`, and `PluginRegistry`:
+
+- **Zero-WASI deny-by-default imports**: Modules importing `wasi_snapshot_preview1` or any ungranted `comfort::*` capability fail validation with `ErrorKind::Forbidden` before instantiation.
+- **Fuel & linear memory ceilings**: `wasmi::Config::consume_fuel(true)` enforces `max_instructions` per call, while `StoreLimitsBuilder` restricts each guest store to 1 memory (`<= max_memory_bytes`, `trap_on_grow_failure(true)`), 1 table, and 1 instance, alongside `max_host_output_bytes` accounting.
+- **Out-of-process crash/hang isolation (`SubprocessPluginSandbox`)**: For untrusted external workers, `comfort_adapter_lua::subprocess::SubprocessPluginSandbox` runs guests in an environment-cleared child OS process with bounded `stdin`/`stdout`/`stderr` pipes, wall-clock `kill()` deadlines, and host-side capability re-verification so child crashes or hangs never affect `ComfortEngine`.

@@ -4,6 +4,12 @@ All notable changes to **Comfort Framework** and **Comfort Engine** are document
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.0-rc.1] - 2026-12-25
+
+- Complete `mdBook` chapters, strict `RUSTDOCFLAGS="-D warnings"` Rustdoc API reference (resolving `comfort` CLI/library doc target collision and broken intra-doc links), and `.github/workflows/pages.yml` GitHub Pages bundle validation workflow (`dist/pages`).
+- Verify `cargo package --workspace --locked` across all 13 publishable crates in topological order (`comfort-core` through `comfort-adapter-wasm` and `comfort`), confirming Apache-2.0 `LICENSE` and packaged integration fixtures in every `.crate` archive.
+- Verify two-pass byte-for-byte reproducible `1.1.0-rc.1` release binaries, CycloneDX 1.3 SBOMs (`97` components minimal / `138` components gateway), `SHA256SUMS.txt`, isolated Linux ARM64 `deploy/docker/Dockerfile` (`UID 10001`, `--network none`) smoke tests, and uncontended 6-trial Apple M2 benchmarks (`487,856 B` `release-minimal` binary, `2,512 KiB` median idle RSS, `1.82 ms` / `15 µs` pure engine startup, `5.77 µs` median tick `p99`, and `38.90M checks/sec` median Shield throughput).
+
 ## [1.1.0-beta.2] - 2026-12-25
 
 - Re-qualify `comfort-loadlab` across all six progressive concurrency tiers (`100`, `250`, `500`, `1,000`, `2,500`, and `5,000` simultaneous TCP sessions) on the integrated `DeploymentConfig` + shared transport queue-budget + WASM/plugin stack in isolated Linux ARM64 (`0` errors, `0` drops, `5.82 ms` tick `p99`, `92,672 KiB` peak RSS, `74.5%` CPU at `5,000` sessions).

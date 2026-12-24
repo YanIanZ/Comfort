@@ -1,0 +1,54 @@
+name: Documentation & GitHub Pages Bundle
+
+on:
+  pull_request:
+    paths:
+      - "docs/**"
+      - "crates/**"
+      - "adapters/**"
+      - "tools/build-pages.sh"
+      - "tools/docs-check.sh"
+      - ".github/workflows/pages.yml"
+  workflow_dispatch:
+    inputs:
+      publish_pages:
+        description: "Deploy built mdBook + Rustdoc bundle to GitHub Pages (owner-authorized only)"
+        required: false
+        default: false
+        type: boolean
+
+concurrency:
+  group: pages-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  build-docs-bundle:
+    name: Build mdBook & Rustdoc Pages Bundle
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
+      - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
+        with:
+          tool: mdbook@0.5.4
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          prefix-key: "pages-bundle"
+      - name: Validate Markdown links, SUMMARY coverage & Mermaid diagrams
+        run: python3 tools/docs-check.sh
+      - name: Assemble mdBook + Rustdoc GitHub Pages bundle
+        env:
+          RUSTDOCFLAGS: "-D warnings"
+        run: bash tools/build-pages.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: comfort-pages-bundle
+          path: dist/pages
+          if-no-files-found: error
