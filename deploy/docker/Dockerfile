@@ -11,7 +11,6 @@ COPY examples ./examples
 COPY benches ./benches
 COPY tools/comfort-cli ./tools/comfort-cli
 COPY tools/loadlab ./tools/loadlab
-COPY tests ./tests
 
 RUN cargo build --release --locked -p comfort-example-https-gateway \
     && cargo build --release --locked -p comfort-example-minimal-server

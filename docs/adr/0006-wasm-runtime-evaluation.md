@@ -1,6 +1,6 @@
 # ADR 0006 — Optional WebAssembly runtime evaluation
 
-Status: measured. Default candidate: wasmi 2.0.6; Wasmtime 40.0.4 retained as an opt-in backend for measured compute-heavy plugins. Final selection is gated on Comfort integration qualification of fuel, memory, forbidden imports and host-output accounting.
+Status: Accepted & Qualified (`1.1.0-beta.1`). Selected default runtime: `wasmi 2.0.6` (`comfort-adapter-wasm`, optional `wasm` feature excluded from `minimal`); `Wasmtime 40.0.4` retained as a future opt-in candidate for measured compute-heavy plugins. Qualified in `adapters/wasm` for instruction fuel exhaustion, linear memory growth traps (`StoreLimitsBuilder`), deny-by-default/zero-WASI imports, host-output byte accounting, and `PluginRegistry` hook isolation.
 
 Both engines offer fuel controls and per-store resource limits. Wasmi 2.0.6 is an
 interpreter with a crate MSRV of Rust 1.86. Wasmtime offers a compiler-backed embedding,

@@ -1,0 +1,17 @@
+[package]
+name = "comfort-adapter-wasm"
+description = "Capability-sandboxed WebAssembly (wasmi) plugin runtime with instruction fuel, linear memory ceilings, and deny-by-default imports for Comfort Framework"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+comfort-adapter-lua.workspace = true
+comfort-core.workspace = true
+comfort-engine.workspace = true
+wasmi.workspace = true

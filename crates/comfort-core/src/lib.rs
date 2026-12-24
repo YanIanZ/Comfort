@@ -7,6 +7,23 @@
 //! - Validated configuration with environment overrides ([`config`])
 //! - Secret-redacting bounded structured logger ([`logging`])
 //! - Instance-owned typed registry and topological module lifecycle ([`module`])
+//!
+//! ## Examples
+//!
+//! ```
+//! use comfort_core::{DeploymentConfig, TypedRegistry, WorldId};
+//!
+//! let deployment = DeploymentConfig::from_toml_str(
+//!     "server_name = \"edge-node\"\n[resource_budget]\nmax_worlds = 16\n",
+//! )?;
+//! assert_eq!(deployment.config.server_name, "edge-node");
+//! assert_eq!(WorldId::parse("spawn_hub")?.as_str(), "SPAWN_HUB");
+//!
+//! let mut reg = TypedRegistry::new();
+//! reg.insert(42_u64);
+//! assert_eq!(reg.get::<u64>(), Some(&42));
+//! # Ok::<(), comfort_core::ComfortError>(())
+//! ```
 
 pub mod config;
 pub mod error;

@@ -17,4 +17,5 @@ workspace = true
 
 [dependencies]
 comfort-core.workspace = true
+comfort-security.workspace = true
 toml.workspace = true

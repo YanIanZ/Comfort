@@ -8,9 +8,36 @@
 //!   TCP/UDP transport, WAL storage, and security primitives without the optional database, scripting, and HTTP adapters.
 //! - `standard` (*default*): Adds `enet` (reliable UDP + anti-amplification cookies), `http`
 //!   (`rustls` HTTPS gateway + loopback admin plane), `sqlite` (bundled WAL SQLite), and `lua`
-//!   (capability-sandboxed scripting).
-//! - `extended`: Adds `postgres` (`tokio-postgres`) and `luau` (sandboxed Roblox Luau VM).
+//!   (capability-sandboxed scripting + out-of-process subprocess isolation).
+//! - `extended`: Adds `postgres` (`tokio-postgres`), `luau` (sandboxed Roblox Luau VM), and `wasm`
+//!   (`wasmi` capability-sandboxed WebAssembly runtime).
 //! - `experimental`: Alias for `extended`.
+//!
+//! ## Quickstart Example
+//!
+//! ```
+//! use comfort::prelude::*;
+//!
+//! struct TickCounter(u64);
+//!
+//! impl Module for TickCounter {
+//!     fn name(&self) -> &'static str {
+//!         "tick-counter"
+//!     }
+//!     fn on_tick(&mut self, _tick: TickNumber, _reg: &mut TypedRegistry) -> ComfortResult<()> {
+//!         self.0 += 1;
+//!         Ok(())
+//!     }
+//! }
+//!
+//! let mut engine = ComfortEngine::new(ComfortConfig::default())?;
+//! engine.register_module(TickCounter(0))?;
+//! engine.state_mut().try_ensure_world(WorldId::parse("SPAWN")?)?;
+//! engine.start()?;
+//! engine.step_tick(0)?;
+//! engine.shutdown()?;
+//! # Ok::<(), ComfortError>(())
+//! ```
 
 pub use comfort_core as core;
 pub use comfort_engine as engine;
@@ -33,6 +60,8 @@ pub mod adapters {
     pub use comfort_adapter_postgres as postgres;
     #[cfg(feature = "sqlite")]
     pub use comfort_adapter_sqlite as sqlite;
+    #[cfg(feature = "wasm")]
+    pub use comfort_adapter_wasm as wasm;
 }
 
 /// Ergonomic imports for building multiplayer servers with Comfort SDK.

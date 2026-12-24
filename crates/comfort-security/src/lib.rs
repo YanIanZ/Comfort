@@ -13,6 +13,26 @@
 //! - [`auth`] (S5): Argon2id password hashing, CSPRNG + HMAC-SHA256 session tokens with rotation &
 //!   revocation, deny-by-default RBAC separating gameplay & admin privileges, and `SecretValue`.
 //! - [`metrics`] (S6): Bounded-cardinality lock-free Sentinel metrics and Prometheus text exporter.
+//!
+//! ## Examples
+//!
+//! ```
+//! use std::net::IpAddr;
+//! use comfort_core::{AccountId, ShieldConfig};
+//! use comfort_security::auth::{AuthGuardVault, Permission, Role};
+//! use comfort_security::shield::ShieldEngine;
+//!
+//! let shield = ShieldEngine::new(ShieldConfig::default(), 1_000);
+//! let peer: IpAddr = "203.0.113.10".parse().unwrap();
+//! shield.check_pre_auth(peer, 1, 1_000)?;
+//!
+//! let vault = AuthGuardVault::new(64);
+//! let token = vault.issue_session(AccountId::new(1).unwrap(), vec![Role::Player], 60_000, 1_000)?;
+//! let wire = std::str::from_utf8(token.expose_bytes()).unwrap();
+//! vault.authorize(wire, Permission::GameplayConnect, 1_500)?;
+//! assert!(vault.authorize(wire, Permission::AdminCertReload, 1_500).is_err());
+//! # Ok::<(), comfort_core::ComfortError>(())
+//! ```
 
 pub mod auth;
 pub mod firewall;

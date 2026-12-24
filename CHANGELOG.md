@@ -4,6 +4,13 @@ All notable changes to **Comfort Framework** and **Comfort Engine** are document
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.0-beta.1] - 2026-12-25
+
+- Add optional capability-sandboxed WebAssembly plugin runtime (`comfort-adapter-wasm` / `comfort::adapters::wasm`, powered by `wasmi 2.0.6` per ADR 0006) enforcing instruction fuel budgets, `StoreLimitsBuilder` linear memory/table/instance caps, zero-WASI deny-by-default imports, bounded host-output accounting, and `PluginRegistry` hook integration while keeping `minimal` free of WASM dependencies.
+- Add out-of-process subprocess plugin fault isolation (`comfort-adapter-lua::subprocess::SubprocessPluginSandbox`) isolating child crashes, hangs (wall-clock `kill()` deadline), stdout floods, and capability spoofing from the authoritative `ComfortEngine` process.
+- Expand `comfort-cli` (`comfort`) with `comfort doctor`, `comfort firewall-plan`, `DeploymentConfig`-aware `comfort config check`, and runnable `--template minimal|sandbox|https-gateway` project scaffolding verified end-to-end by automated execution tests.
+- Add runnable Rustdoc examples (`cargo test --workspace --all-features --doc`) across `comfort`, `comfort-core`, `comfort-engine`, `comfort-security`, `comfort-storage`, `comfort-adapter-lua`, and `comfort-adapter-wasm`.
+
 ## [1.1.0-alpha.3] - 2026-12-25
 
 - Add bounded on-disk WAL ceilings (`WalStorage::open_wal_with_max_bytes`), crash-safe atomic WAL compaction (`WalStorage::compact`), and mid-record `ENOSPC` torn-write recovery tests preserving double-entry balance conservation and idempotency receipts.

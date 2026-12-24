@@ -14,7 +14,7 @@ workspace = true
 default = ["standard"]
 minimal = []
 standard = ["enet", "http", "sqlite", "lua"]
-extended = ["standard", "postgres", "luau"]
+extended = ["standard", "postgres", "luau", "wasm"]
 experimental = ["extended"]
 
 enet = ["dep:comfort-adapter-enet"]
@@ -23,6 +23,7 @@ sqlite = ["dep:comfort-adapter-sqlite"]
 postgres = ["dep:comfort-adapter-postgres"]
 lua = ["dep:comfort-adapter-lua"]
 luau = ["lua", "comfort-adapter-lua/luau"]
+wasm = ["lua", "dep:comfort-adapter-wasm"]
 testkit = ["dep:comfort-testkit"]
 
 [dependencies]
@@ -37,6 +38,7 @@ comfort-adapter-http = { workspace = true, optional = true }
 comfort-adapter-lua = { workspace = true, optional = true }
 comfort-adapter-postgres = { workspace = true, optional = true }
 comfort-adapter-sqlite = { workspace = true, optional = true }
+comfort-adapter-wasm = { workspace = true, optional = true }
 comfort-testkit = { workspace = true, optional = true }
 
 [dev-dependencies]

@@ -18,8 +18,8 @@ impl Module for HeartbeatModule {
 }
 
 fn main() -> ComfortResult<()> {
-    let config = ComfortConfig::load_from_path("comfort.toml")?;
-    let mut engine = ComfortEngine::new(config)?;
+    let deployment = DeploymentConfig::load_from_path("comfort.toml")?;
+    let mut engine = ComfortEngine::from_deployment(deployment)?;
     engine.register_module(HeartbeatModule { ticks: 0 })?;
     engine.start()?;
     engine.step_tick(0)?;

@@ -9,6 +9,25 @@
 //! - [`inventory`]: [`ItemRegistry`] and atomic conservation-safe [`Inventory`] operations.
 //! - [`gameplay`]: Typed [`CommandRouter`] with RBAC, validated declarative [`DialogSpec`] DSL,
 //!   bounded [`EventBus`], [`QuestTracker`], and tick-scheduled [`ScheduledActivity`].
+//!
+//! ## Examples
+//!
+//! ```
+//! use comfort_core::{ComfortConfig, SessionId, WorldId};
+//! use comfort_engine::ComfortEngine;
+//!
+//! let mut engine = ComfortEngine::new(ComfortConfig::default())?;
+//! let world = WorldId::parse("ARENA_01")?;
+//! let player = engine
+//!     .state_mut()
+//!     .spawn_player(SessionId::new(1).unwrap(), world, 4.0, 4.0)?;
+//! let (bounds, collided) = engine.state_mut().move_player(player, 1.5, 0.5)?;
+//! assert!(!collided);
+//! assert!(bounds.x > 4.0);
+//! let report = engine.step_tick(50)?;
+//! assert_eq!(report.tick.0, 0);
+//! # Ok::<(), comfort_core::ComfortError>(())
+//! ```
 
 pub mod gameplay;
 pub mod inventory;

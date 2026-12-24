@@ -11,16 +11,36 @@
 //!   in strict sandbox mode (`sandbox(true)`), enforcing `set_memory_limit`, VM interrupt fuel
 //!   counting (`max_instructions`), and capability-filtered host bindings with zero filesystem,
 //!   network, or OS process access.
+//!
+//! ## Examples
+//!
+//! ```
+//! use std::collections::HashMap;
+//! use comfort_adapter_lua::{ComfortScriptVm, ScriptCapability, ScriptSandboxConfig};
+//!
+//! let mut cfg = ScriptSandboxConfig::default();
+//! cfg.capabilities.insert(ScriptCapability::EmitEvents);
+//! let vm = ComfortScriptVm::new(cfg);
+//!
+//! let mut inputs = HashMap::new();
+//! inputs.insert("streak".to_owned(), 3);
+//! let out = vm.execute("set score 10\nmul score streak\nemit bonus ready", &inputs)?;
+//! assert_eq!(out.vars.get("score"), Some(&30));
+//! assert_eq!(out.emitted_events.len(), 1);
+//! # Ok::<(), comfort_core::ComfortError>(())
+//! ```
 
 use std::collections::{HashMap, HashSet};
 
 use comfort_core::{ComfortError, ComfortResult};
 use comfort_engine::GameEvent;
+use serde::{Deserialize, Serialize};
 
 pub mod plugin;
+pub mod subprocess;
 
 /// Explicit capabilities that an operator must grant before a script can invoke host actions.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum ScriptCapability {
     /// Read and mutate script-scoped state variables.
     StateVars,
