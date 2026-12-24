@@ -43,3 +43,50 @@ cargo run --release -p comfort-benches
 | **`extended`** | `cargo test -p comfort --no-default-features --features extended` | Verified via `cargo test` | Adds `tokio-postgres` async adapter + sandboxed Roblox `Luau` VM |
 
 > **Note**: Benchmark figures reflect local single-machine measurements on Apple M2 and do **not** constitute production internet capacity or volumetric DDoS guarantees.
+
+## LoadLab loopback qualification
+
+```sh
+cargo run --release --locked -p comfort-loadlab -- 100 15
+```
+
+The two arguments set the highest concurrency tier and the seconds allowed per tier.
+The driver advances through 100, 250, 500, 1,000, 2,500 and 5,000 clients until it
+reaches the requested tier or stops at a failed threshold. It creates an ephemeral
+TCP listener on IPv4 loopback. Each connected client sends paced movement and heartbeat
+frames and checks exact replies. The Comfort engine drives the player state. An
+in-memory SQLite checkpoint runs once per second through the storage adapter.
+
+Output includes peak connected sessions, replies, errors, client and server payload
+throughput, tick p99, SQLite checkpoint p99, and CPU/RSS samples from `ps`. Both
+roles share a process, so CPU and memory samples cover the entire experiment. SQLite
+measurements cover a worker-backed in-memory operation. The tick timer covers the
+engine and event drain. The 40 ms p99 thresholds, 384 MiB RSS limit, 400% process CPU
+limit and 750 ms client I/O deadlines are laboratory acceptance settings.
+
+Use only an isolated host for qualification. Use `--loopback-sources` inside an isolated Linux network namespace to distribute at most eight clients per address in the loopback range while retaining the normal per-IP quota. The default single-address scenario exercises that quota. Peak concurrent sessions must reach the
+tier, and dropped or invalid responses stop escalation. Host limits must accommodate
+two sockets per client. Use independent hosts, database disk I/O, the intended security
+front door, network impairments and longer runs for production-capacity decisions.
+
+Use the reproduction container for the multiflow scenario:
+
+```sh
+docker build --platform linux/arm64 -f tools/loadlab/Dockerfile \
+  -t comfort-loadlab-qualification:local .
+docker run --rm --network none --platform linux/arm64 \
+  --ulimit nofile=16384:16384 --memory 768m --cpus 4 \
+  comfort-loadlab-qualification:local 5000 10 --loopback-sources
+```
+
+The 10-second Linux ARM64 tier run reached 5,000 simultaneous TCP sessions, with
+237,399 verified replies, zero client errors, and zero admission rejections in
+the last tier. The last tier measured 10.18 ms tick p99, 1.34 ms SQLite checkpoint
+p99, 93,828 KiB peak sampled RSS, and 1,117,439 payload bytes per second. The result
+applies to the specified in-process loopback workload and ten-second tiers.
+
+A second run with 30 seconds per tier also passed all six tiers. At 5,000 simultaneous
+sessions the driver verified 737,387 replies with zero errors and admission
+rejections. That tier recorded 6.35 ms tick p99, 1.34 ms SQLite checkpoint p99,
+94,996 KiB peak sampled RSS, 79.7% peak sampled process CPU, and 1,172,175 payload
+bytes per second.

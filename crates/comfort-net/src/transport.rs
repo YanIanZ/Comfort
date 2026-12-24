@@ -402,14 +402,19 @@ impl FramedTcpClient {
     /// Connects to a Comfort TCP listener.
     pub async fn connect(addr: SocketAddr, max_frame_bytes: usize) -> ComfortResult<Self> {
         let stream = TcpStream::connect(addr).await?;
+        Ok(Self::from_stream(stream, max_frame_bytes))
+    }
+
+    /// Wraps a connected Tokio stream, preserving its local and peer addresses.
+    pub fn from_stream(stream: TcpStream, max_frame_bytes: usize) -> Self {
         let _ = stream.set_nodelay(true);
-        Ok(Self {
+        Self {
             stream,
             codec: FrameCodec::new(max_frame_bytes),
             read_buf: bytes::BytesMut::with_capacity(4096),
             write_buf: bytes::BytesMut::with_capacity(4096),
             pending: SmallVec::new().into_iter(),
-        })
+        }
     }
 
     /// Sends a single [`WireFrame`].
