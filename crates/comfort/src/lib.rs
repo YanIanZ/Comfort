@@ -38,9 +38,9 @@ pub mod adapters {
 /// Ergonomic imports for building multiplayer servers with Comfort SDK.
 pub mod prelude {
     pub use comfort_core::{
-        AccountId, ActivityId, ComfortConfig, ComfortError, ComfortResult, ErrorKind,
-        IdempotencyKey, ItemId, LogLevel, Module, PlayerId, QuestId, SessionId, SlugId, TickNumber,
-        TypedRegistry, VersionToken, WorldId,
+        AccountId, ActivityId, ComfortConfig, ComfortError, ComfortResult, DeploymentConfig,
+        ErrorKind, GatewayLimits, IdempotencyKey, ItemId, LogLevel, Module, PlayerId, QuestId,
+        SessionId, SlugId, TickNumber, TypedRegistry, VersionToken, WorldId,
     };
     pub use comfort_engine::{
         Aabb2D, ActivityPhase, ComfortEngine, CommandContext, CommandRouter, DialogSpec,

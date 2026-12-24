@@ -89,3 +89,16 @@ buffer in the queue. The budget is reclaimed when a frame is dequeued or its ses
 removed. At capacity, transport backpressure counters record rejected frames. The same
 allowance is used in the configuration admission estimate. Socket buffers, frames already
 delivered to the application, and other process memory have separate lifetimes.
+
+### Loading custom deployment limits
+
+Applications that use custom values in `[resource_budget]` or override
+`gateway.max_response_body_bytes` or `gateway.max_websocket_connections` should
+load the file with `DeploymentConfig::load_from_path`. Pass that configuration
+to `ComfortEngine::from_deployment`. When starting a gateway, pass its
+`gateway_limits` to `spawn_gateway_with_limits`.
+
+Existing Rust applications can keep constructing `ComfortConfig` and
+`GatewayConfig` with their original fields. The standard constructors use the
+default resource limits. The legacy TOML loader reports an error when a file
+sets custom deployment limits that require the deployment loader.

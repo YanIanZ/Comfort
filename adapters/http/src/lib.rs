@@ -23,7 +23,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use base64::Engine as _;
 use bytes::{Buf, BufMut, Bytes, BytesMut};
-use comfort_core::{ComfortError, ComfortResult, ErrorKind, GatewayConfig};
+use comfort_core::{ComfortError, ComfortResult, ErrorKind, GatewayConfig, GatewayLimits};
 use comfort_net::ShutdownController;
 use comfort_security::auth::{AuthGuardVault, Permission};
 use comfort_security::firewall::AppFirewallFallback;
@@ -342,6 +342,18 @@ pub async fn spawn_gateway_with_ws(
     ws_handler: Option<Arc<dyn GatewayWebSocketHandler>>,
     shutdown: ShutdownController,
 ) -> ComfortResult<RunningGateway> {
+    spawn_gateway_with_limits(ctx, handler, ws_handler, GatewayLimits::default(), shutdown).await
+}
+
+/// Spawns the gateway with explicit response and WebSocket admission limits.
+pub async fn spawn_gateway_with_limits(
+    ctx: GatewaySecurityContext,
+    handler: Arc<dyn GatewayHandler>,
+    ws_handler: Option<Arc<dyn GatewayWebSocketHandler>>,
+    limits: GatewayLimits,
+    shutdown: ShutdownController,
+) -> ComfortResult<RunningGateway> {
+    limits.validate()?;
     if !ctx.config.admin_bind.ip().is_loopback() && !ctx.config.allow_non_loopback_admin {
         return Err(ComfortError::config(
             "refusing to bind admin API to non-loopback interface without allow_non_loopback_admin",
@@ -379,7 +391,7 @@ pub async fn spawn_gateway_with_ws(
     let mut pub_shutdown = shutdown.clone();
     let pub_permits = Arc::new(Semaphore::new(concurrency));
     let request_permits = Arc::new(Semaphore::new(concurrency));
-    let ws_permits = Arc::new(Semaphore::new(ctx.config.max_websocket_connections.max(1)));
+    let ws_permits = Arc::new(Semaphore::new(limits.max_websocket_connections));
     let handshake_permits = Arc::new(Semaphore::new(concurrency.min(MAX_TLS_HANDSHAKES)));
     let max_streams = u32::try_from(concurrency)
         .unwrap_or(u32::MAX)
@@ -459,6 +471,7 @@ pub async fn spawn_gateway_with_ws(
                                         p,
                                         cors,
                                         &requests,
+                                        limits,
                                     )
                                     .await,
                                 )
@@ -550,6 +563,7 @@ async fn process_public_request(
     proxy_policy: Arc<TrustedProxyPolicy>,
     cors_policy: Arc<CorsPolicy>,
     requests: &Semaphore,
+    limits: GatewayLimits,
 ) -> Response<BoxBody> {
     ctx.metrics.inc_http_request();
     let Ok(_permit) = requests.try_acquire() else {
@@ -747,7 +761,7 @@ async fn process_public_request(
 
     match tokio::time::timeout(req_timeout, handler.handle(gw_req)).await {
         Ok(Ok(resp)) => {
-            if resp.body.len() > ctx.config.max_response_body_bytes {
+            if resp.body.len() > limits.max_response_body_bytes {
                 ctx.metrics.record_error(ErrorKind::LimitExceeded);
                 return build_error_response(
                     StatusCode::BAD_GATEWAY,

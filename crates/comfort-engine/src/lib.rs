@@ -28,6 +28,26 @@ pub use world::{
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn explicit_deployment_limits_bound_world_and_player_admission() {
+        use comfort_core::DeploymentConfig;
+
+        let config = DeploymentConfig::from_toml_str(
+            "[resource_budget]\nmax_worlds = 1\nmax_players_per_world = 1",
+        )
+        .unwrap();
+        let mut server = ComfortEngine::from_deployment(config).unwrap();
+        let state = server.state_mut();
+        let first = WorldId::parse("FIRST").unwrap();
+        let second = WorldId::parse("SECOND").unwrap();
+        let session = SessionId::new(1).unwrap();
+        state
+            .spawn_player(session, first.clone(), 2.0, 2.0)
+            .unwrap();
+        assert!(state.spawn_player(session, first, 2.0, 2.0).is_err());
+        assert!(state.try_ensure_world(second).is_err());
+    }
+
     use std::collections::HashMap;
 
     use comfort_core::{

@@ -6,8 +6,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use comfort_core::{
-    BoundedLogger, ComfortConfig, ComfortError, ComfortResult, LogLevel, Module, ModuleManager,
-    PlayerId, SessionId, TickNumber, TypedRegistry, WorldId,
+    BoundedLogger, ComfortConfig, ComfortError, ComfortResult, DeploymentConfig, LogLevel, Module,
+    ModuleManager, PlayerId, ResourceBudgetConfig, SessionId, TickNumber, TypedRegistry, WorldId,
 };
 use comfort_net::{SessionEnvelope, ShutdownController, TransportHub};
 use comfort_security::metrics::SentinelMetrics;
@@ -75,6 +75,7 @@ pub struct EngineState {
     /// Active scheduled world/server activities.
     pub activities: Vec<ScheduledActivity>,
     next_player_raw: u64,
+    resource_budget: ResourceBudgetConfig,
 }
 
 impl EngineState {
@@ -89,11 +90,11 @@ impl EngineState {
     /// Ensures world `world_id` is loaded while enforcing `resource_budget.max_worlds`.
     pub fn try_ensure_world(&mut self, world_id: WorldId) -> ComfortResult<&mut WorldInstance> {
         if !self.worlds.contains_key(&world_id)
-            && self.worlds.len() >= self.config.resource_budget.max_worlds
+            && self.worlds.len() >= self.resource_budget.max_worlds
         {
             return Err(ComfortError::limit_exceeded(format!(
                 "deployment max_worlds budget ({}) reached",
-                self.config.resource_budget.max_worlds
+                self.resource_budget.max_worlds
             )));
         }
         Ok(self.ensure_world(world_id))
@@ -107,7 +108,7 @@ impl EngineState {
         x: f32,
         y: f32,
     ) -> ComfortResult<PlayerId> {
-        let max_per_world = self.config.resource_budget.max_players_per_world;
+        let max_per_world = self.resource_budget.max_players_per_world;
         let current_in_world = self
             .players
             .values()
@@ -299,7 +300,13 @@ impl std::fmt::Debug for ComfortEngine {
 impl ComfortEngine {
     /// Constructs and validates a new [`ComfortEngine`] instance.
     pub fn new(config: ComfortConfig) -> ComfortResult<Self> {
-        config.validate()?;
+        Self::from_deployment(config.into())
+    }
+
+    /// Constructs an engine with explicit deployment resource limits.
+    pub fn from_deployment(deployment: DeploymentConfig) -> ComfortResult<Self> {
+        deployment.validate()?;
+        let config = deployment.config;
         let logger = Arc::new(BoundedLogger::new(
             config.engine.log_buffer_capacity,
             LogLevel::Info,
@@ -323,6 +330,7 @@ impl ComfortEngine {
                 quests: QuestTracker::new(),
                 activities: Vec::new(),
                 next_player_raw: 1,
+                resource_budget: deployment.resource_budget,
             },
             modules: ModuleManager::new(),
             transport,

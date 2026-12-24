@@ -25,8 +25,6 @@ pub struct ComfortConfig {
     pub world: WorldConfig,
     /// Persistence backend configuration.
     pub storage: StorageConfig,
-    /// Deployment-wide memory, session, and password-hashing resource budgets.
-    pub resource_budget: ResourceBudgetConfig,
 }
 
 impl Default for ComfortConfig {
@@ -39,7 +37,6 @@ impl Default for ComfortConfig {
             shield: ShieldConfig::default(),
             world: WorldConfig::default(),
             storage: StorageConfig::default(),
-            resource_budget: ResourceBudgetConfig::default(),
         }
     }
 }
@@ -47,20 +44,20 @@ impl Default for ComfortConfig {
 impl ComfortConfig {
     /// Parses a TOML configuration string and validates all invariants.
     pub fn from_toml_str(raw: &str) -> ComfortResult<Self> {
-        let cfg: Self =
-            toml::from_str(raw).map_err(|e| ComfortError::config(format!("invalid TOML: {e}")))?;
-        cfg.validate()?;
-        Ok(cfg)
+        let deployment = DeploymentConfig::from_toml_str(raw)?;
+        if deployment.resource_budget != ResourceBudgetConfig::default()
+            || deployment.gateway_limits != GatewayLimits::default()
+        {
+            return Err(ComfortError::config(
+                "custom deployment limits require DeploymentConfig::from_toml_str or DeploymentConfig::load_from_path",
+            ));
+        }
+        Ok(deployment.config)
     }
 
     /// Loads a TOML configuration file from disk, applies `COMFORT_*` environment overrides, and validates.
     pub fn load_from_path(path: impl AsRef<Path>) -> ComfortResult<Self> {
-        let content = std::fs::read_to_string(path.as_ref()).map_err(|e| {
-            ComfortError::config(format!(
-                "failed to read config {}: {e}",
-                path.as_ref().display()
-            ))
-        })?;
+        let content = read_config(path.as_ref())?;
         let mut cfg = Self::from_toml_str(&content)?;
         cfg.apply_env_overrides()?;
         cfg.validate()?;
@@ -99,6 +96,14 @@ impl ComfortConfig {
 
     /// Validates all safety bounds, capacities, deadlines, and security invariants.
     pub fn validate(&self) -> ComfortResult<()> {
+        self.validate_with_limits(&ResourceBudgetConfig::default(), GatewayLimits::default())
+    }
+
+    fn validate_with_limits(
+        &self,
+        resource_budget: &ResourceBudgetConfig,
+        gateway_limits: GatewayLimits,
+    ) -> ComfortResult<()> {
         if self.server_name.trim().is_empty() || self.server_name.len() > 64 {
             return Err(ComfortError::config(
                 "server_name must be 1..=64 characters",
@@ -132,20 +137,7 @@ impl ComfortConfig {
                 "gateway.max_body_bytes must be 1..=16777216",
             ));
         }
-        if self.gateway.max_response_body_bytes == 0
-            || self.gateway.max_response_body_bytes > 16 * 1024 * 1024
-        {
-            return Err(ComfortError::config(
-                "gateway.max_response_body_bytes must be 1..=16777216",
-            ));
-        }
-        if self.gateway.max_websocket_connections == 0
-            || self.gateway.max_websocket_connections > 65_536
-        {
-            return Err(ComfortError::config(
-                "gateway.max_websocket_connections must be 1..=65536",
-            ));
-        }
+        gateway_limits.validate()?;
         if self.gateway.max_header_bytes < 1024 || self.gateway.max_header_bytes > 65_536 {
             return Err(ComfortError::config(
                 "gateway.max_header_bytes must be 1024..=65536",
@@ -171,12 +163,12 @@ impl ComfortConfig {
         if self.world.chunk_size == 0 || self.world.chunk_size > 128 {
             return Err(ComfortError::config("world.chunk_size must be 1..=128"));
         }
-        self.resource_budget.validate()?;
-        let estimated_mib = self.estimated_worst_case_memory_mib();
-        if estimated_mib > self.resource_budget.max_deployment_memory_mib {
+        resource_budget.validate()?;
+        let estimated_mib = self.estimate_admission_memory_mib(resource_budget, gateway_limits);
+        if estimated_mib > resource_budget.max_deployment_memory_mib {
             return Err(ComfortError::config(format!(
                 "configured worst-case admission buffers ({estimated_mib} MiB) exceed resource_budget.max_deployment_memory_mib ({} MiB)",
-                self.resource_budget.max_deployment_memory_mib
+                resource_budget.max_deployment_memory_mib
             )));
         }
         Ok(())
@@ -185,18 +177,27 @@ impl ComfortConfig {
     /// Estimates configured request, WebSocket, password hashing and transport frame allowances
     /// in MiB. This estimate covers selected admission buffers.
     pub fn estimated_worst_case_memory_mib(&self) -> usize {
+        self.estimate_admission_memory_mib(
+            &ResourceBudgetConfig::default(),
+            GatewayLimits::default(),
+        )
+    }
+
+    fn estimate_admission_memory_mib(
+        &self,
+        resource_budget: &ResourceBudgetConfig,
+        gateway_limits: GatewayLimits,
+    ) -> usize {
         let http_bytes = self.gateway.max_concurrent_requests.saturating_mul(
             self.gateway
                 .max_body_bytes
                 .saturating_add(self.gateway.max_header_bytes),
         );
-        let ws_bytes = self
-            .gateway
+        let ws_bytes = gateway_limits
             .max_websocket_connections
             .saturating_mul(self.gateway.max_ws_frame_bytes);
         let transport_bytes = self.transport.queued_frame_budget_bytes();
-        let password_bytes = self
-            .resource_budget
+        let password_bytes = resource_budget
             .max_concurrent_password_ops
             .saturating_mul(19_456 * 1024);
         let total_bytes = http_bytes
@@ -204,6 +205,124 @@ impl ComfortConfig {
             .saturating_add(transport_bytes)
             .saturating_add(password_bytes);
         total_bytes.div_ceil(1024 * 1024)
+    }
+}
+
+fn read_config(path: &Path) -> ComfortResult<String> {
+    std::fs::read_to_string(path).map_err(|err| {
+        ComfortError::config(format!("failed to read config {}: {err}", path.display()))
+    })
+}
+
+/// A server configuration together with the additional resource and gateway limits.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct DeploymentConfig {
+    /// Base server configuration, available to existing application integrations.
+    pub config: ComfortConfig,
+    /// Limits for deployment resources including worlds and hashing.
+    pub resource_budget: ResourceBudgetConfig,
+    /// Limits for buffered responses and simultaneous WebSocket upgrades.
+    pub gateway_limits: GatewayLimits,
+}
+
+impl From<ComfortConfig> for DeploymentConfig {
+    fn from(config: ComfortConfig) -> Self {
+        Self {
+            config,
+            ..Self::default()
+        }
+    }
+}
+
+impl DeploymentConfig {
+    /// Parses and validates a deployment file with optional resource and gateway limits.
+    ///
+    /// ```
+    /// use comfort_core::DeploymentConfig;
+    /// let cfg = DeploymentConfig::from_toml_str("[resource_budget]\nmax_worlds = 8")?;
+    /// assert_eq!(cfg.resource_budget.max_worlds, 8);
+    /// # Ok::<(), comfort_core::ComfortError>(())
+    /// ```
+    pub fn from_toml_str(raw: &str) -> ComfortResult<Self> {
+        fn invalid_toml(err: toml::de::Error) -> ComfortError {
+            ComfortError::config(format!("invalid TOML: {err}"))
+        }
+
+        let mut root: toml::Table = toml::from_str(raw).map_err(invalid_toml)?;
+        let resource_budget = root
+            .remove("resource_budget")
+            .unwrap_or_else(|| toml::Value::Table(toml::Table::new()))
+            .try_into()
+            .map_err(invalid_toml)?;
+        let mut gateway_limits = toml::Table::new();
+        if let Some(gateway) = root.get_mut("gateway").and_then(toml::Value::as_table_mut) {
+            for key in ["max_response_body_bytes", "max_websocket_connections"] {
+                if let Some(value) = gateway.remove(key) {
+                    gateway_limits.insert(key.to_owned(), value);
+                }
+            }
+        }
+        let deployment = Self {
+            config: toml::Value::Table(root).try_into().map_err(invalid_toml)?,
+            resource_budget,
+            gateway_limits: toml::Value::Table(gateway_limits)
+                .try_into()
+                .map_err(invalid_toml)?,
+        };
+        deployment.validate()?;
+        Ok(deployment)
+    }
+
+    /// Loads and validates a deployment configuration after applying `COMFORT_*` overrides.
+    pub fn load_from_path(path: impl AsRef<Path>) -> ComfortResult<Self> {
+        let mut deployment = Self::from_toml_str(&read_config(path.as_ref())?)?;
+        deployment.config.apply_env_overrides()?;
+        deployment.validate()?;
+        Ok(deployment)
+    }
+
+    /// Validates the base configuration and explicitly chosen limits together.
+    pub fn validate(&self) -> ComfortResult<()> {
+        self.config
+            .validate_with_limits(&self.resource_budget, self.gateway_limits)
+    }
+}
+
+/// Additional configured limits for HTTP response buffering and WebSocket upgrades.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+#[serde(default)]
+pub struct GatewayLimits {
+    /// Maximum buffered HTTP response body size in bytes.
+    pub max_response_body_bytes: usize,
+    /// Maximum simultaneous upgraded WebSocket connections.
+    pub max_websocket_connections: usize,
+}
+
+impl Default for GatewayLimits {
+    fn default() -> Self {
+        Self {
+            max_response_body_bytes: 1_048_576,
+            max_websocket_connections: 512,
+        }
+    }
+}
+
+impl GatewayLimits {
+    /// Validates response and upgrade limits before starting a listener.
+    pub fn validate(&self) -> ComfortResult<()> {
+        if self.max_response_body_bytes == 0 || self.max_response_body_bytes > 16 * 1024 * 1024 {
+            return Err(ComfortError::config(
+                "gateway.max_response_body_bytes must be 1..=16777216",
+            ));
+        }
+        if self.max_websocket_connections == 0 || self.max_websocket_connections > 65_536 {
+            return Err(ComfortError::config(
+                "gateway.max_websocket_connections must be 1..=65536",
+            ));
+        }
+        Ok(())
     }
 }
 
@@ -295,12 +414,8 @@ pub struct GatewayConfig {
     pub max_headers: usize,
     /// Maximum HTTP request body size in bytes.
     pub max_body_bytes: usize,
-    /// Maximum buffered HTTP response body size in bytes.
-    pub max_response_body_bytes: usize,
     /// Maximum WebSocket frame payload size in bytes.
     pub max_ws_frame_bytes: usize,
-    /// Maximum simultaneous upgraded WebSocket connections.
-    pub max_websocket_connections: usize,
     /// Upper limit for public connections and, independently, in-flight requests.
     pub max_concurrent_requests: usize,
     /// TLS handshake deadline in milliseconds.
@@ -332,9 +447,7 @@ impl Default for GatewayConfig {
             max_header_bytes: 16_384,
             max_headers: 64,
             max_body_bytes: 262_144,
-            max_response_body_bytes: 1_048_576,
             max_ws_frame_bytes: 65_536,
-            max_websocket_connections: 512,
             max_concurrent_requests: 1024,
             handshake_timeout_ms: 5_000,
             request_timeout_ms: 10_000,

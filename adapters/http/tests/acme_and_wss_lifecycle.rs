@@ -17,10 +17,10 @@ use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine as _;
 use bytes::{BufMut, Bytes, BytesMut};
 use comfort_adapter_http::{
-    spawn_gateway_with_ws, AcmeAccountKey, AcmeChallengeKind, AcmeClient, AcmeClientConfig,
+    spawn_gateway_with_limits, AcmeAccountKey, AcmeChallengeKind, AcmeClient, AcmeClientConfig,
     BoundedWsCodec, GatewayRequest, GatewayResponse, GatewaySecurityContext, WsOpcode, WsSession,
 };
-use comfort_core::{ComfortConfig, ComfortResult, GatewayConfig, ShieldConfig};
+use comfort_core::{ComfortConfig, ComfortResult, GatewayConfig, GatewayLimits, ShieldConfig};
 use comfort_net::ShutdownController;
 use comfort_security::auth::AuthGuardVault;
 use comfort_security::firewall::AppFirewallFallback;
@@ -806,9 +806,7 @@ async fn full_acme_http01_tls_alpn01_sni_renewal_https_h2_and_wss_qualification(
         gateway: GatewayConfig {
             public_bind: "127.0.0.1:0".parse().expect("bind"),
             admin_bind: "127.0.0.1:0".parse().expect("admin"),
-            max_response_body_bytes: 256,
             max_ws_frame_bytes: 1024,
-            max_websocket_connections: 4,
             enable_hsts: true,
             ..GatewayConfig::default()
         },
@@ -820,7 +818,10 @@ async fn full_acme_http01_tls_alpn01_sni_renewal_https_h2_and_wss_qualification(
     metrics.set_ready(true);
     let shutdown = ShutdownController::new();
 
-    let running = spawn_gateway_with_ws(
+    let mut limits = GatewayLimits::default();
+    limits.max_response_body_bytes = 256;
+    limits.max_websocket_connections = 4;
+    let running = spawn_gateway_with_limits(
         GatewaySecurityContext {
             config: cfg.gateway.clone(),
             tls: Some(Arc::clone(&tls_mgr)),
@@ -857,6 +858,7 @@ async fn full_acme_http01_tls_alpn01_sni_renewal_https_h2_and_wss_qualification(
             }
             ComfortResult::Ok(())
         })),
+        limits,
         shutdown.clone(),
     )
     .await
