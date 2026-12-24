@@ -1,0 +1,8 @@
+# Code Owners for Comfort Framework
+# All pull requests affecting runtime, security, adapters, CI, or deployment notify @YanIanZ.
+
+*                       @YanIanZ
+/crates/comfort-security/ @YanIanZ
+/adapters/http/         @YanIanZ
+/.github/               @YanIanZ
+/deny.toml              @YanIanZ

@@ -5,6 +5,10 @@ on:
     branches: [main]
   pull_request:
 
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   contents: read
 
@@ -14,38 +18,51 @@ env:
 
 jobs:
   lint-and-docs:
-    name: Format, Clippy, Rustdoc & Secret Scan
+    name: Lint, Docs, Mermaid & Secret Gate
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
           components: rustfmt, clippy
-      - uses: Swatinem/rust-cache@9d47c6ad4b02e050fd481d890b2ea34778fd09d6 # v2.7.8
+      - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
+        with:
+          tool: mdbook
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          prefix-key: "lint-docs"
       - name: Secret and provenance scan
         run: bash tools/secret-scan.sh
-      - name: Check formatting
+      - name: Markdown links, SUMMARY coverage & Mermaid syntax check
+        run: python3 tools/docs-check.sh
+      - name: Build mdBook documentation site
+        run: mdbook build docs
+      - name: Check Rust formatting
         run: cargo fmt --all -- --check
-      - name: Clippy all targets and features
-        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Clippy workspace (default features)
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Clippy extended profile (PostgreSQL + Luau)
+        run: cargo clippy -p comfort --no-default-features --features extended --all-targets --locked -- -D warnings
       - name: Build rustdoc without warnings
         env:
           RUSTDOCFLAGS: "-D warnings"
-        run: cargo doc --workspace --no-deps
+        run: cargo doc --workspace --no-deps --locked
 
   feature-matrix:
-    name: Feature Profiles (${{ matrix.profile }})
+    name: Feature Profile (${{ matrix.profile }})
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
         profile: [minimal, standard, extended, experimental]
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@9d47c6ad4b02e050fd481d890b2ea34778fd09d6 # v2.7.8
-      - name: Check profile ${{ matrix.profile }}
-        run: cargo test -p comfort --no-default-features --features "${{ matrix.profile }}" --lib
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          prefix-key: "feature-${{ matrix.profile }}"
+      - name: Test profile ${{ matrix.profile }}
+        run: cargo test -p comfort --no-default-features --features "${{ matrix.profile }}" --lib --locked
 
   cross-platform-test:
     name: Test Suite (${{ matrix.os }})
@@ -56,16 +73,99 @@ jobs:
         os:
           - ubuntu-latest
           - ubuntu-24.04-arm
-          - macos-14
+          - macos-latest
           - windows-latest
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@9d47c6ad4b02e050fd481d890b2ea34778fd09d6 # v2.7.8
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          prefix-key: "test-${{ matrix.os }}"
       - name: Workspace unit, integration, security & fuzz-corpus tests
         run: cargo test --workspace --all-targets --locked
+      - name: Sandboxed Roblox Luau VM tests
+        run: cargo test -p comfort-adapter-lua --features luau --locked
       - name: Smoke-test runnable examples
         run: |
           cargo run --locked -p comfort-example-minimal-server -- --smoke-test
           cargo run --locked -p comfort-example-sandbox-game
           cargo run --locked -p comfort-example-https-gateway -- --smoke-test
+
+  fuzz-and-budget:
+    name: Fuzz Targets, Benchmarks & Binary Size Budget
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          prefix-key: "fuzz-budget"
+      - name: Verify cargo-fuzz targets compile cleanly
+        env:
+          RUSTFLAGS: ""
+        run: cargo check --manifest-path fuzz/Cargo.toml
+      - name: Enforce release-minimal binary size budget (< 1.5 MiB)
+        run: |
+          cargo build --profile release-minimal --locked -p comfort-example-minimal-server
+          BIN_BYTES=$(wc -c < target/release-minimal/comfort-example-minimal-server)
+          echo "release-minimal binary size: ${BIN_BYTES} bytes"
+          if [ "${BIN_BYTES}" -gt 1572864 ]; then
+            echo "Binary size ${BIN_BYTES} exceeds 1.5 MiB budget!" >&2
+            exit 1
+          fi
+      - name: Execute release benchmark smoke suite
+        run: cargo run --release --locked -p comfort-benches
+
+  postgres-integration:
+    name: Live PostgreSQL 16 Adapter Integration
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: comfort
+          POSTGRES_PASSWORD: comfort_ci_ephemeral_pw
+          POSTGRES_DB: comfort_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          prefix-key: "postgres-live"
+      - name: Run live PostgreSQL migration, CAS & idempotent transfer test
+        env:
+          COMFORT_TEST_POSTGRES_URL: "postgres://comfort:comfort_ci_ephemeral_pw@127.0.0.1:5432/comfort_test"
+        run: cargo test -p comfort-adapter-postgres --locked -- --nocapture
+
+  ci-gate:
+    name: Comfort Quality Gate
+    runs-on: ubuntu-latest
+    if: always()
+    needs:
+      - lint-and-docs
+      - feature-matrix
+      - cross-platform-test
+      - fuzz-and-budget
+      - postgres-integration
+    steps:
+      - name: Verify all required CI jobs passed
+        run: |
+          for res in \
+            "${{ needs.lint-and-docs.result }}" \
+            "${{ needs.feature-matrix.result }}" \
+            "${{ needs.cross-platform-test.result }}" \
+            "${{ needs.fuzz-and-budget.result }}" \
+            "${{ needs.postgres-integration.result }}"; do
+            if [ "$res" != "success" ]; then
+              echo "Upstream CI job failed or was cancelled: $res" >&2
+              exit 1
+            fi
+          done
+          echo "All Comfort Quality Gate checks PASSED."

@@ -640,4 +640,78 @@ mod tests {
         assert!(ok.validate().is_ok());
         assert!(POSTGRES_SCHEMA_SQL.contains("CHECK (balance >= 0)"));
     }
+
+    #[tokio::test]
+    async fn postgres_live_roundtrip_when_env_configured() {
+        let Ok(url) = std::env::var("COMFORT_TEST_POSTGRES_URL") else {
+            return;
+        };
+        let store = PostgresStorage::connect_and_migrate(PostgresConfig {
+            connection_url: url,
+            max_concurrency: 16,
+            query_timeout_ms: 5_000,
+        })
+        .await
+        .expect("connect and migrate live postgres");
+
+        let v1 = store
+            .put_cas(
+                StorageActor::System,
+                "ci_worlds",
+                "HUB_01",
+                Bytes::from_static(b"chunk-v1"),
+                None,
+            )
+            .await
+            .expect("put_cas");
+        let (loaded, ver) = store
+            .get("ci_worlds", "HUB_01")
+            .await
+            .expect("get")
+            .expect("present");
+        assert_eq!(&loaded[..], b"chunk-v1");
+        assert_eq!(ver, v1);
+
+        let a = AccountId::new(7001).expect("a");
+        let b = AccountId::new(7002).expect("b");
+        let run_nonce = now_ms();
+        store
+            .credit(
+                StorageActor::System,
+                a,
+                500,
+                IdempotencyKey::parse(format!("pg-credit-{run_nonce}")).expect("k"),
+                "ci_seed",
+            )
+            .await
+            .expect("credit");
+
+        let tx_key = IdempotencyKey::parse(format!("pg-transfer-{run_nonce}")).expect("k");
+        let r1 = store
+            .transfer(
+                StorageActor::Player { account_id: a },
+                a,
+                b,
+                200,
+                tx_key.clone(),
+                "ci_trade",
+            )
+            .await
+            .expect("transfer");
+        assert!(!r1.replayed);
+
+        let r2 = store
+            .transfer(
+                StorageActor::Player { account_id: a },
+                a,
+                b,
+                200,
+                tx_key,
+                "ci_trade",
+            )
+            .await
+            .expect("idempotent replay");
+        assert!(r2.replayed);
+        assert!(store.balance(b).await.expect("bal b") >= 200);
+    }
 }

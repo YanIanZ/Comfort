@@ -2,20 +2,35 @@
 
 Comfort strictly separates foundational types, transport framing, persistence, security, and simulation orchestration into an acyclic Cargo workspace:
 
-```text
-comfort (public SDK facade)
- ├── comfort-engine (tick runtime, world/chunk/AOI, inventory, commands, dialogs, quests)
- │    ├── comfort-net (BufferPool, FrameCodec, ConnectionTable, quantum fair scheduler, TCP/UDP)
- │    ├── comfort-storage (KeyValueStore, EconomyLedger, RBAC actors, SHA-256 WAL recovery)
- │    ├── comfort-security (rustls hot-reload, ACME, CIDR proxy sanitizer, Shield, nftables, Argon2id, Sentinel)
- │    └── comfort-core (typed IDs, validated config, structured errors, bounded logger, ModuleManager)
- ├── adapters/
- │    ├── comfort-adapter-enet     (stateless HMAC cookie anti-amplification + reliable/sequenced UDP)
- │    ├── comfort-adapter-http     (Hyper 1.x + rustls HTTPS/WS gateway + loopback admin server)
- │    ├── comfort-adapter-sqlite   (worker-isolated WAL SQLite persistence & atomic ledger)
- │    ├── comfort-adapter-postgres (async tokio-postgres with deterministic deadlock-free lock ordering)
- │    └── comfort-adapter-lua      (fuel/memory-capped ComfortScriptVm + optional sandboxed Roblox Luau)
- └── comfort-testkit (ManualClock, DeterministicRng, SimulatedNetwork, FaultInjector)
+```mermaid
+flowchart TD
+    Facade["comfort (Public SDK Facade)"] --> Engine["comfort-engine"]
+    Facade --> Net["comfort-net"]
+    Facade --> Storage["comfort-storage"]
+    Facade --> Security["comfort-security"]
+    Facade -.-> Enet["comfort-adapter-enet"]
+    Facade -.-> Http["comfort-adapter-http"]
+    Facade -.-> Sqlite["comfort-adapter-sqlite"]
+    Facade -.-> Postgres["comfort-adapter-postgres"]
+    Facade -.-> Lua["comfort-adapter-lua"]
+    Facade -.-> Testkit["comfort-testkit"]
+
+    Enet --> Net
+    Http --> Security
+    Http --> Net
+    Sqlite --> Storage
+    Postgres --> Storage
+    Lua --> Engine
+
+    Engine --> Net
+    Engine --> Storage
+    Engine --> Security
+
+    Net --> Core["comfort-core"]
+    Storage --> Core
+    Security --> Core
+    Engine --> Core
+    Testkit --> Core
 ```
 
 ## Architecture Decision Records (`docs/adr/`)

@@ -12,39 +12,50 @@ It delivers an authoritative simulation runtime, pre-validated TCP/UDP/ENet netw
 
 ## Architecture Overview
 
-```text
-+-------------------------------------------------------------------+
-|               Downstream Multiplayer Game / Server                |
-+---------------------------------+---------------------------------+
-                                  |  use comfort::prelude::*;
-+---------------------------------v---------------------------------+
-|                     comfort (Public SDK Facade)                   |
-+---------+---------------+-----------------+---------------+-------+
-          |               |                 |               |
-+---------v------+ +------v--------+ +------v--------+ +----v--------------+
-| comfort-engine | |  comfort-net  | |comfort-storage| | comfort-security  |
-| - Tick loop    | | - BufferPool  | | - KV CAS      | | - rustls 1.3/1.2  |
-| - Worlds/AOI   | | - FrameCodec  | | - Economy     | | - ACME HTTP/ALPN  |
-| - Swept AABB   | | - PacketBatch | |   Ledger      | | - CIDR Proxy Guard|
-| - Inventory    | | - Fair Quantum| | - SHA-256 WAL | | - Shield LRU+TTL  |
-| - Commands/DSL | | - TCP / UDP   | | - Audit Trail | | - Argon2id & RBAC |
-+---------+------+ +------+--------+ +------+--------+ | - Sentinel Prom   |
-          |               |                 |          +----+--------------+
-          +---------------+--------+--------+               |
-                                   |                        |
-                          +--------v--------+               |
-                          |  comfort-core   |<--------------+
-                          |  IDs, Config,   |
-                          |  Errors, Logger |
-                          |  ModuleManager  |
-                          +-----------------+
+```mermaid
+flowchart TD
+    Game["Downstream Multiplayer Game / Server"] -->|"use comfort::prelude::*"| Facade["comfort (Public SDK Facade)"]
 
-Optional Feature-Gated Adapters:
- - comfort-adapter-enet     : Stateless HMAC cookie anti-amplification + reliable/sequenced UDP
- - comfort-adapter-http     : Hyper 1.x + rustls HTTPS/WS gateway + loopback admin server
- - comfort-adapter-sqlite   : Worker-isolated bundled WAL SQLite persistence & atomic ledger
- - comfort-adapter-postgres : Async tokio-postgres with deadlock-ordered row locking
- - comfort-adapter-lua      : Fuel/memory-capped ComfortScriptVm + optional Roblox Luau VM
+    Facade --> Engine["comfort-engine<br/>Tick Loop, Worlds, AOI, Collision, Commands, Dialogs"]
+    Facade --> Net["comfort-net<br/>BufferPool, FrameCodec, Batching, Quantum Fairness, TCP/UDP"]
+    Facade --> Storage["comfort-storage<br/>CAS KeyValueStore, Idempotent EconomyLedger, SHA-256 WAL"]
+    Facade --> Security["comfort-security<br/>rustls Hot-Reload, ACME, CIDR Proxy, Shield, Argon2id, RBAC, Sentinel"]
+
+    Facade -.->|"feature: enet"| AdapterEnet["comfort-adapter-enet<br/>Stateless HMAC Cookies & Reliable UDP"]
+    Facade -.->|"feature: http"| AdapterHttp["comfort-adapter-http<br/>Hyper + rustls HTTPS/WS & Loopback Admin"]
+    Facade -.->|"feature: sqlite"| AdapterSqlite["comfort-adapter-sqlite<br/>Worker-Isolated WAL SQLite"]
+    Facade -.->|"feature: postgres"| AdapterPg["comfort-adapter-postgres<br/>Async PostgreSQL & Ordered Locks"]
+    Facade -.->|"feature: lua / luau"| AdapterLua["comfort-adapter-lua<br/>Fuel & Memory Sandboxed Scripting"]
+    Facade -.->|"feature: testkit"| Testkit["comfort-testkit<br/>ManualClock, DeterministicRng, SimulatedNetwork"]
+
+    AdapterEnet --> Net
+    AdapterHttp --> Security
+    AdapterHttp --> Net
+    AdapterSqlite --> Storage
+    AdapterPg --> Storage
+    AdapterLua --> Engine
+
+    Engine --> Net
+    Engine --> Storage
+    Engine --> Security
+
+    Net --> Core["comfort-core<br/>Typed IDs, Validated Config, Structured Errors, BoundedLogger, ModuleManager"]
+    Storage --> Core
+    Security --> Core
+    Engine --> Core
+    Testkit --> Core
+```
+
+### Defense-in-Depth Admission & Tick Pipeline
+
+```mermaid
+flowchart LR
+    Client["Untrusted Client<br/>(TCP / UDP / HTTPS / WS)"] --> FW["Firewall Fallback &<br/>Concurrency Semaphore"]
+    FW --> PreVal["Zero-Prealloc Header Guard<br/>& UDP HMAC Cookie / Proxy CIDR"]
+    PreVal --> Shield["Comfort Shield<br/>Bounded LRU+TTL & Hysteresis"]
+    Shield --> Queue["Bounded Session Queue &<br/>Quantum Fair Scheduler"]
+    Queue --> Tick["ComfortEngine::step_tick<br/>Authoritative Worlds & Modules"]
+    Tick --> Persist["Async Persistence<br/>WAL / SQLite / PostgreSQL"]
 ```
 
 See [`ARCHITECTURE.md`](ARCHITECTURE.md) and [`docs/adr/`](docs/adr/) for full design rationale.

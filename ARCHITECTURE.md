@@ -28,17 +28,25 @@ This document defines the component boundaries, invariants, threading model, and
 
 ## Data Flow & Admission Pipeline
 
-```text
-Socket Accept / Datagram Recv
-  -> AppFirewallFallback temporary block check
-  -> Header pre-validation (magic, version, length <= max_frame_bytes BEFORE body alloc)
-  -> [UDP] Stateless HMAC cookie verification (zero pre-auth amplification)
-  -> [HTTP] TrustedProxyPolicy right-to-left CIDR X-Forwarded-For sanitization
-  -> ShieldEngine bounded LRU+TTL rate limit & hysteresis overload check
-  -> ConnectionTable per-session bounded queue
-  -> Quantum round-robin poll_fair_inbound (prevents noisy-neighbor starvation)
-  -> ComfortEngine::step_tick authoritative simulation & Module::on_tick
-  -> Async WAL / SQLite / PostgreSQL persistence (optimistic CAS + IdempotencyKey)
+```mermaid
+sequenceDiagram
+    participant C as "Untrusted Client"
+    participant G as "Transport / HTTPS Gateway"
+    participant S as "ShieldEngine (LRU+TTL)"
+    participant Q as "ConnectionTable (Quantum Fair)"
+    participant E as "ComfortEngine (Authoritative Tick)"
+    participant D as "Storage (WAL / SQLite / Postgres)"
+
+    C->>G: Inbound Datagram / TLS Stream
+    G->>G: Check AppFirewallFallback & Pre-Validate 8B Header / UDP Cookie / Proxy CIDR
+    G->>S: check_pre_auth / check_authenticated_session
+    S-->>G: Admitted (or 429 / 503 Pre-Auth Shed)
+    G->>Q: push_inbound (Bounded Queue)
+    E->>Q: poll_fair_inbound (Round-Robin Quantum)
+    Q-->>E: Fair SessionEnvelope Batch
+    E->>E: World Collision, Spatial AOI, Commands, Dialogs, Sandboxed Scripts
+    E->>D: Async CAS / Idempotent EconomyLedger (No Locks Across Await)
+    D-->>E: VersionToken / LedgerReceipt + Audit Record
 ```
 
 ## Architecture Decision Records
