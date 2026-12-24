@@ -10,8 +10,6 @@
 !examples/**
 !benches/
 !benches/**
-!tests/
-!tests/**
 !deploy/
 !deploy/docker/
 !deploy/docker/Dockerfile

@@ -209,7 +209,7 @@ async fn c7_second_consumer_arena_matchmaker_over_enet_and_sqlite() {
 
 #[test]
 fn c3_deterministic_world_fixture_loads_and_collides_identically() {
-    let raw = include_str!("../fixtures/spawn_world.json");
+    let raw = include_str!("fixtures/spawn_world.json");
     let v: serde_json::Value = serde_json::from_str(raw).expect("valid fixture json");
     let wid = WorldId::parse(v["world_id"].as_str().expect("wid")).expect("parse wid");
 
