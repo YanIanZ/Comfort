@@ -2,8 +2,8 @@
 
 ## Toolchain Prerequisites
 
-- **Rust**: `1.82` or newer (`stable` pinned via `rust-toolchain.toml`, including `rustfmt` and `clippy`).
-- **C Toolchain** (*optional*): `clang`, `gcc`, or MSVC build tools are required **only** when compiling optional C-backed features (`sqlite` via bundled `libsqlite3` or `luau` via Roblox Luau VM). The `minimal` pure-Rust profile requires no external C libraries or OpenSSL (`rustls` uses `ring` / pure Rust).
+- **Rust**: `1.89` or newer (`stable` selected via `rust-toolchain.toml`, including `rustfmt` and `clippy`).
+- **Native toolchain**: Install your platform C compiler and linker for `ring`. Bundled SQLite also uses C, and optional Luau uses C++. TLS uses the rustls ring backend.
 - **Documentation Site** (*optional*): [`mdBook`](https://rust-lang.github.io/mdBook/) (`cargo install mdbook`) to render `docs/` as static HTML.
 
 ## Supported Platforms

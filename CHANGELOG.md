@@ -4,6 +4,14 @@ All notable changes to **Comfort Framework** and **Comfort Engine** are document
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.0-alpha.1] - 2026-12-24
+
+- Fixed the mdBook build and added bounded CI parser fuzzing and explicit documentation tests.
+- Updated bundled SQLite for RUSTSEC-2026-0459 and removed the unmaintained PEM parser. The workspace now requires Rust 1.89.
+- Made session rotation atomic, bounded account revocation by the live session table, and removed internal vault data from Debug output.
+- Repair an incomplete WAL tail before resuming writes, preserve complete corrupt records, and enforce a single writer.
+- Added development release checks for reproducible binaries, per-binary CycloneDX reports, SHA-256 checksums and tag-scoped provenance.
+
 ## [1.0.0] - 2026-12-24
 
 ### Qualified

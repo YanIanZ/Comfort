@@ -1,4 +1,4 @@
-# TCP, UDP & ENet Transport
+# TCP and UDP Transport
 
 ## Pre-Validated Wire Framing (`comfort_net::FrameCodec`)
 
@@ -17,9 +17,11 @@ Every generic TCP/UDP Comfort wire packet carries an 8-byte header:
 2. Bounded per-session inbound and outbound queues (`session_queue_capacity`), incrementing `inbound_backpressure_drops` / `outbound_backpressure_drops` when full rather than growing memory unboundedly.
 3. **Quantum Fair Scheduling (`poll_fair_inbound`)**: Drains at most `fair_quantum_frames` per session per rotation so a flooding connection cannot starve normal players.
 
-## Memory-Safe Reliable UDP (`comfort-adapter-enet`)
+## Comfort reliable UDP (`comfort-adapter-enet`)
 
 `comfort_adapter_enet::EnetEndpoint` implements a pure-Rust (`#[forbid(unsafe_code)]`) reliable/sequenced UDP transport:
 - **Anti-Amplification Cookie Handshake**: `ClientHello` (`>= 48` bytes) -> stateless HMAC-SHA256 `CookieChallenge` (`43` bytes) -> `ConnectConfirm` -> `ConnectAck`.
 - **`DeliveryMode::ReliableOrdered`**: Sequence numbers, 32-packet sliding selective-ACK bitmask, bounded unacknowledged window (`max_unacked_per_channel`), and RTO retransmission (`tick_maintenance`).
 - **`DeliveryMode::UnreliableSequenced`**: Drops late out-of-order movement packets without head-of-line blocking.
+
+The existing adapter uses a Comfort-specific wire protocol. Standard ENet clients require a separate interoperable adapter. TLS configured for the HTTP gateway covers only the gateway connection.

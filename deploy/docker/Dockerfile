@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1.7
 # Multi-stage reproducible minimal container image for Comfort Server
 
-FROM rust:1.85-bookworm AS builder
+FROM rust:1.89-bookworm AS builder
 WORKDIR /src
 
 COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
@@ -11,7 +11,8 @@ COPY examples ./examples
 COPY benches ./benches
 COPY tests ./tests
 
-RUN cargo build --release --locked -p comfort-example-https-gateway -p comfort-example-minimal-server
+RUN cargo build --release --locked -p comfort-example-https-gateway \
+    && cargo build --release --locked -p comfort-example-minimal-server
 
 FROM debian:bookworm-slim AS runtime
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl \
