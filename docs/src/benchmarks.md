@@ -84,3 +84,9 @@ The 10-second Linux ARM64 tier run reached 5,000 simultaneous TCP sessions, with
 the last tier. The last tier measured 10.18 ms tick p99, 1.34 ms SQLite checkpoint
 p99, 93,828 KiB peak sampled RSS, and 1,117,439 payload bytes per second. The result
 applies to the specified in-process loopback workload and ten-second tiers.
+
+A second run with 30 seconds per tier also passed all six tiers. At 5,000 simultaneous
+sessions the driver verified 737,387 replies with zero errors and admission
+rejections. That tier recorded 6.35 ms tick p99, 1.34 ms SQLite checkpoint p99,
+94,996 KiB peak sampled RSS, 79.7% peak sampled process CPU, and 1,172,175 payload
+bytes per second.
