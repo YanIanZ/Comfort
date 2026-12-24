@@ -25,3 +25,5 @@ Every generic TCP/UDP Comfort wire packet carries an 8-byte header:
 - **`DeliveryMode::UnreliableSequenced`**: Drops late out-of-order movement packets without head-of-line blocking.
 
 The existing adapter uses a Comfort-specific wire protocol. Standard ENet clients require a separate interoperable adapter. TLS configured for the HTTP gateway covers only the gateway connection.
+
+The loopback probe uses reference ENet via the local C toolchain and `pkg-config`. Run `cargo test -p comfort-adapter-enet --test reference_enet -- --ignored --nocapture` with libenet installed. The Comfort endpoint rejects the reference CONNECT datagram and accepts a Comfort hello on the same path. [Reference ENet](https://github.com/lsalzman/enet).

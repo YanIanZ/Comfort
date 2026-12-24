@@ -4,6 +4,15 @@ All notable changes to **Comfort Framework** and **Comfort Engine** are document
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.0-alpha.2] - 2026-12-24
+
+- Default the gateway to TLS 1.3. Deployments with TLS 1.2 clients can explicitly set `gateway.allow_tls12 = true`.
+- Add bounded SNI certificate slots with validation, in-process rotation and earliest-expiry monitoring. Bound the PEM and ACME challenge inputs.
+- Limit public TLS handshakes, active HTTPS requests and per-connection HTTP/2 streams. Drain active HTTP connections within a deadline during shutdown.
+- Bound the Comfort reliable UDP output queue and combine pending acknowledgements per channel. Preserve the frames beyond the first packet when batching TCP and UDP sends.
+- Generate nftables allowlist rules for IPv4 and IPv6. An isolated Linux namespace verified dry run, apply, reapply and rollback.
+- Add an opt-in reference ENet probe. The Comfort UDP wire protocol rejected a real ENet 1.3.18 CONNECT datagram.
+
 ## [1.1.0-alpha.1] - 2026-12-24
 
 - Fixed the mdBook build and added bounded CI parser fuzzing and explicit documentation tests.

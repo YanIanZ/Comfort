@@ -227,7 +227,7 @@ checksum = "0c9ea0ac24bc397ab3c98583a3c9ba74fa56b09a4449bbe172b9b1ddb016027a"
 
 [[package]]
 name = "comfort"
-version = "1.1.0-alpha.1"
+version = "1.1.0-alpha.2"
 dependencies = [
  "bytes",
  "comfort-adapter-enet",
@@ -253,7 +253,7 @@ dependencies = [
 
 [[package]]
 name = "comfort-adapter-enet"
-version = "1.1.0-alpha.1"
+version = "1.1.0-alpha.2"
 dependencies = [
  "bytes",
  "comfort-core",
@@ -268,7 +268,7 @@ dependencies = [
 
 [[package]]
 name = "comfort-adapter-http"
-version = "1.1.0-alpha.1"
+version = "1.1.0-alpha.2"
 dependencies = [
  "base64 0.22.1",
  "bytes",
@@ -290,7 +290,7 @@ dependencies = [
 
 [[package]]
 name = "comfort-adapter-lua"
-version = "1.1.0-alpha.1"
+version = "1.1.0-alpha.2"
 dependencies = [
  "comfort-core",
  "comfort-engine",
@@ -299,7 +299,7 @@ dependencies = [
 
 [[package]]
 name = "comfort-adapter-postgres"
-version = "1.1.0-alpha.1"
+version = "1.1.0-alpha.2"
 dependencies = [
  "bytes",
  "comfort-core",
@@ -312,7 +312,7 @@ dependencies = [
 
 [[package]]
 name = "comfort-adapter-sqlite"
-version = "1.1.0-alpha.1"
+version = "1.1.0-alpha.2"
 dependencies = [
  "bytes",
  "comfort-core",
@@ -325,7 +325,7 @@ dependencies = [
 
 [[package]]
 name = "comfort-benches"
-version = "1.1.0-alpha.1"
+version = "1.1.0-alpha.2"
 dependencies = [
  "bytes",
  "comfort",
@@ -334,7 +334,7 @@ dependencies = [
 
 [[package]]
 name = "comfort-core"
-version = "1.1.0-alpha.1"
+version = "1.1.0-alpha.2"
 dependencies = [
  "bytes",
  "serde",
@@ -346,7 +346,7 @@ dependencies = [
 
 [[package]]
 name = "comfort-engine"
-version = "1.1.0-alpha.1"
+version = "1.1.0-alpha.2"
 dependencies = [
  "bytes",
  "comfort-core",
@@ -363,7 +363,7 @@ dependencies = [
 
 [[package]]
 name = "comfort-example-https-gateway"
-version = "1.1.0-alpha.1"
+version = "1.1.0-alpha.2"
 dependencies = [
  "bytes",
  "comfort",
@@ -379,7 +379,7 @@ dependencies = [
 
 [[package]]
 name = "comfort-example-minimal-server"
-version = "1.1.0-alpha.1"
+version = "1.1.0-alpha.2"
 dependencies = [
  "bytes",
  "comfort",
@@ -388,7 +388,7 @@ dependencies = [
 
 [[package]]
 name = "comfort-example-sandbox-game"
-version = "1.1.0-alpha.1"
+version = "1.1.0-alpha.2"
 dependencies = [
  "comfort",
  "tokio",
@@ -396,7 +396,7 @@ dependencies = [
 
 [[package]]
 name = "comfort-net"
-version = "1.1.0-alpha.1"
+version = "1.1.0-alpha.2"
 dependencies = [
  "bytes",
  "comfort-core",
@@ -407,7 +407,7 @@ dependencies = [
 
 [[package]]
 name = "comfort-security"
-version = "1.1.0-alpha.1"
+version = "1.1.0-alpha.2"
 dependencies = [
  "argon2",
  "base64 0.22.1",
@@ -430,7 +430,7 @@ dependencies = [
 
 [[package]]
 name = "comfort-storage"
-version = "1.1.0-alpha.1"
+version = "1.1.0-alpha.2"
 dependencies = [
  "base64 0.22.1",
  "bytes",
@@ -444,7 +444,7 @@ dependencies = [
 
 [[package]]
 name = "comfort-testkit"
-version = "1.1.0-alpha.1"
+version = "1.1.0-alpha.2"
 dependencies = [
  "bytes",
  "comfort-core",

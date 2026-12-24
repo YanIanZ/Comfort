@@ -3,8 +3,8 @@
 ## Request Bounds & Deadlines (`comfort-adapter-http`)
 
 Every public gateway connection enforces:
-- **Concurrency Limit**: `Semaphore::new(max_concurrent_requests)` sheds excess sockets immediately (`503`) before spawning unbounded tasks.
-- **Deadlines**: `handshake_timeout_ms` on TLS negotiation, `request_timeout_ms` on body collection & handler execution, and `idle_timeout_ms` on keep-alive connections.
+- **Concurrency limits**. The public socket count and active request count each use `max_concurrent_requests`. Excess sockets are closed and excess requests receive HTTP 503. TLS negotiation also has a limit of 64 concurrent handshakes, and each public connection supports up to 32 concurrent HTTP/2 streams.
+- **Deadlines**. `handshake_timeout_ms` bounds TLS negotiation. `request_timeout_ms` bounds body collection, handler execution and shutdown drain. `idle_timeout_ms` currently caps the ordinary connection lifetime.
 - **Header & Body Caps**: Rejects requests exceeding `max_headers` or `max_header_bytes` (`431`) and wraps bodies in `http_body_util::Limited::new(incoming, max_body_bytes)` (`413 Payload Too Large`).
 - **Safe CORS**: `CorsPolicy::new` rejects wildcard `"*"` origins at config validation time and echoes `Access-Control-Allow-Origin` + `Vary: Origin` only for explicitly listed origins.
 

@@ -5,7 +5,7 @@
 It provides an authoritative simulation runtime, TCP and UDP transports, WAL/SQLite/PostgreSQL adapters, opt-in scripting, a TLS 1.3 HTTPS gateway and bounded traffic admission. The default deployment runs as a single native process.
 
 - **Repository**: `https://github.com/YanIanZ/Comfort`
-- **Version**: `1.1.0-alpha.1` (development). See the [1.1 qualification roadmap](docs/roadmap/COMFORT_1.1_ROADMAP.md).
+- **Version**: `1.1.0-alpha.2` (development). See the [1.1 qualification roadmap](docs/roadmap/COMFORT_1.1_ROADMAP.md).
 - **License**: `Apache-2.0` ([`LICENSE`](LICENSE))
 
 ---

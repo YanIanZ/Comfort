@@ -3,7 +3,7 @@
 ## `rustls` Configuration (`TlsCertManager`)
 
 Comfort uses `rustls` (`ring` cryptographic backend) with zero OpenSSL dependency:
-- **Protocol Versions**: TLS 1.3 preferred; TLS 1.2 enabled only when `gateway.allow_tls12 = true`.
+- **Protocol Versions**. TLS 1.3 is the default. Enable compatibility with TLS 1.2 clients by setting `gateway.allow_tls12 = true`.
 - **Client Verification**: `build_secure_client_config` loads Mozilla `webpki-roots` (plus optional custom CA PEMs for staging tests) with mandatory SAN/hostname verification. Insecure certificate-verification bypasses do not exist in the codebase.
 
 ## Atomic Zero-Downtime Certificate Reload
@@ -12,7 +12,11 @@ Comfort uses `rustls` (`ring` cryptographic backend) with zero OpenSSL dependenc
 1. `reload_from_pem_files(cert_path, key_path)` parses the new PEM chain and private key, verifies X.509 DER structure (`x509-parser`), and calls `CertifiedKey::keys_match()`.
 2. If the new key is corrupt or mismatched, the reload returns `Err(ErrorKind::Tls)` and **leaves the currently active certificate untouched**.
 3. On validation success, the active `Arc<CertifiedKey>` swaps atomically and increments `reload_generation` without dropping active connections.
-4. Remaining leaf validity seconds are exported via `comfort_tls_expiry_remaining_seconds` on `/metrics` and classified via `CertExpiryStatus` (`Healthy`, `Warning` <30d, `Critical` <7d, `ExpiredOrNotYetValid`).
+4. Remaining validity until the earliest configured certificate expiry is exported via `comfort_tls_expiry_remaining_seconds` on `/metrics` and classified via `CertExpiryStatus` (`Healthy`, `Warning` <30d, `Critical` <7d, `ExpiredOrNotYetValid`).
+
+Register named certificates through `TlsCertManager::set_domain_certificate`. The manager validates each leaf against its DNS name and supports up to 128 named slots. The original certificate serves as the fallback. Calling the same method again replaces that domain's certificate for future TLS connections.
+
+Keep PEM files in a directory writable by the server operator or the certificate renewal process. File-backed TLS uses regular files with limits of 256 KiB for the certificate chain and 32 KiB for the private key. The PEM file reader clears its buffers when they are released.
 
 ## ACME HTTP-01 & TLS-ALPN-01 Support (`AcmeChallengeStore`)
 
