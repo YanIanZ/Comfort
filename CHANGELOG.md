@@ -4,6 +4,11 @@ All notable changes to **Comfort Framework** and **Comfort Engine** are document
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.0-beta.2] - 2026-12-25
+
+- Re-qualify `comfort-loadlab` across all six progressive concurrency tiers (`100`, `250`, `500`, `1,000`, `2,500`, and `5,000` simultaneous TCP sessions) on the integrated `DeploymentConfig` + shared transport queue-budget + WASM/plugin stack in isolated Linux ARM64 (`0` errors, `0` drops, `5.82 ms` tick `p99`, `92,672 KiB` peak RSS, `74.5%` CPU at `5,000` sessions).
+- Verify native runtime execution across macOS ARM64 (`aarch64-apple-darwin`, including live PostgreSQL `16.13` TLS + `pg_terminate_backend` reconnect and C `libenet 1.3.18` wire interop) and isolated Linux ARM64 (`aarch64-unknown-linux-gnu` on `rustc 1.89.0`, including dual-stack `nftables` apply/reapply/rollback) and record verified vs pending/unverified targets in `docs/audits/PLATFORM_QUALIFICATION.md`.
+
 ## [1.1.0-beta.1] - 2026-12-25
 
 - Add optional capability-sandboxed WebAssembly plugin runtime (`comfort-adapter-wasm` / `comfort::adapters::wasm`, powered by `wasmi 2.0.6` per ADR 0006) enforcing instruction fuel budgets, `StoreLimitsBuilder` linear memory/table/instance caps, zero-WASI deny-by-default imports, bounded host-output accounting, and `PluginRegistry` hook integration while keeping `minimal` free of WASM dependencies.

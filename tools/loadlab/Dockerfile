@@ -7,6 +7,7 @@ COPY crates ./crates
 COPY adapters ./adapters
 COPY examples ./examples
 COPY benches ./benches
+COPY tools/comfort-cli ./tools/comfort-cli
 COPY tools/loadlab ./tools/loadlab
 RUN --mount=type=cache,target=/usr/local/cargo/registry cargo build --locked --release -p comfort-loadlab
 
