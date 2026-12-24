@@ -6,6 +6,11 @@ suffix=${2:-}
 build_dir=target/release-qualification
 export CARGO_BUILD_BUILD_DIR="$build_dir/intermediates"
 
+if [[ "$target" == x86_64-pc-windows-msvc ]]; then
+    # MSVC otherwise places the link time in the PE header.
+    export CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS="-C link-arg=/Brepro"
+fi
+
 mkdir -p dist
 for build in first repeat; do
     # Keep compiler input paths identical while discarding all earlier outputs.
