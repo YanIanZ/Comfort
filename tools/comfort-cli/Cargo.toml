@@ -1,0 +1,20 @@
+[package]
+name = "comfort-cli"
+description = "Project scaffolding and configuration validation for Comfort Framework"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[[bin]]
+name = "comfort"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+comfort-core.workspace = true
+toml.workspace = true

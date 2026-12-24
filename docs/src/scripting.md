@@ -39,3 +39,15 @@ Comfort provides two sandboxed execution backends sharing `ScriptSandboxConfig` 
 
 1. **`ComfortScriptVm`** (*enabled in `standard`*): Pure-Rust deterministic DSL requiring zero C compiler. Infinite loops terminate cleanly with `ErrorKind::Script` once `max_instructions` fuel is exhausted.
 2. **`luau_vm::LuauSandbox`** (*enabled via `--features luau` / `extended`*): Embeds Roblox Luau (`mlua`) with `lua.sandbox(true)`, hard allocator memory limits, VM instruction interrupts, and zero filesystem, network, or OS execution globals.
+
+## Plugin trust and resource accounting
+
+Native Rust modules run in the host process as trusted code and follow the
+[engine lifecycle](engine.md). ComfortScript and Luau run through their guest
+adapters. Luau bounds inputs before populating the VM and limits the host's
+collected event output as well as guest allocations. Its compiler has a bounded
+temporary allowance, and the retained guest memory and emitted event data are
+checked against the configured execution budget when the invocation returns.
+
+The optional WebAssembly engine remains under evaluation in
+[ADR 0006](../adr/0006-wasm-runtime-evaluation.md).
