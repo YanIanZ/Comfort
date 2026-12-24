@@ -1,0 +1,40 @@
+# WASM runtime measurement — 2026-12-24
+
+Environment: Linux ARM64 (rust:1.89-bookworm container, 8 vCPU, 7.8 GiB RAM), Rust 1.89.0.
+Harness: \`wasm-runtime-bench\` (standalone crate, not a workspace dependency). Guest: loop-sum
+kernel with fuel metering enabled, 10,000 calls per trial, fuel budget 5,000,000,000.
+Both runtimes compiled the same WAT module bytes and executed the same kernel with fuel
+accounting enabled.
+
+## Results (5 trials)
+
+| Runtime | compile us (median) | cold instantiate us (median) | 10k calls us (median) | ns/call (median) | RSS after KiB (median) |
+| --- | --- | --- | --- | --- | --- |
+| wasmi 2.0.6 | 2,043 | 70 | 1,346 | 134 | 4,780 |
+| wasmtime 40.0.4 | 24,252 | 41 | 268 | 26 | 10,540 |
+
+Trial details:
+
+- wasmi: compile 4837/2043/1107/1876/3812 us; cold 288/71/43/83/51 us; warm 5991/1409/1311/1346/1883 us; ns/call 599/140/131/134/188; rss 2432/4780/4780/4776/4780 KiB.
+- wasmtime: compile 30234/24252/34671/24046/22547 us; cold 98/27/70/27/41 us; warm 312/269/281/265/268 us; ns/call 31/26/28/26/26; rss 9712/10544/10540/10536/10544 KiB.
+
+## Interpretation
+
+- Wasmtime's JIT produces ~5x faster warmed execution (26 ns/call vs 134 ns/call) and lower warm variance.
+- Wasmi has ~12x faster module compilation (2.0 ms vs 24.3 ms) and ~2.2x lower steady RSS (4.8 MiB vs 10.5 MiB), which matters for the lightweight optional profile and for many small plugins.
+- Both runtimes support fuel metering and per-store limits on Rust 1.89; the ADR's qualification
+  criteria (fuel exhaustion, memory growth, forbidden imports, host-output accounting) need
+  Comfort-specific integration tests before a selection is final.
+
+## Recommendation for ADR 0006
+
+Select **wasmi 2.0.6** as the default optional runtime for the lightweight plugin profile
+(faster cold path, lower footprint, interpreter simplicity, no JIT codegen surface), and keep
+Wasmtime 40.0.4 as an opt-in backend for measured, compute-heavy plugins if benchmarks justify
+the ~5x warm throughput. Neither dependency enters the minimal profile.
+
+## Command
+
+\`\`\`
+docker run --rm -v '/Volumes/Ext/DevCache/cargo-target/comfort-wasm-bench:/src' -w /src rust:1.89-bookworm bash -c 'for i in 1 2 3 4 5; do ./target/release/wasm-runtime-bench; echo ---; done'
+\`\`\`

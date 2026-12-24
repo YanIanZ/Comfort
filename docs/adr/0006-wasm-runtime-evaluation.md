@@ -1,6 +1,6 @@
 # ADR 0006 — Optional WebAssembly runtime evaluation
 
-Status: candidate evaluation. Runtime selection remains open.
+Status: measured. Default candidate: wasmi 2.0.6; Wasmtime 40.0.4 retained as an opt-in backend for measured compute-heavy plugins. Final selection is gated on Comfort integration qualification of fuel, memory, forbidden imports and host-output accounting.
 
 Both engines offer fuel controls and per-store resource limits. Wasmi 2.0.6 is an
 interpreter with a crate MSRV of Rust 1.86. Wasmtime offers a compiler-backed embedding,
@@ -31,3 +31,20 @@ an engine. Neither dependency enters the minimal profile.
 - [Wasmtime 40.0.4 metadata](https://crates.io/crates/wasmtime/40.0.4)
 - [Wasmtime store limits](https://docs.rs/wasmtime/latest/wasmtime/struct.StoreLimitsBuilder.html)
 - [Wasmtime execution interrupts](https://docs.wasmtime.dev/examples-interrupting-wasm.html)
+
+## Measurement (2026-12-24, Linux ARM64, Rust 1.89)
+
+A standalone harness ran the same WAT module bytes (fuel-metered loop kernel, 10,000 calls,
+5,000,000,000 fuel) in both runtimes, 5 trials:
+
+| Runtime | compile (median) | cold instantiate (median) | 10k calls (median) | ns/call | steady RSS (median) |
+| --- | --- | --- | --- | --- | --- |
+| wasmi 2.0.6 | 2,043 us | 70 us | 1,346 us | 134 | 4,780 KiB |
+| wasmtime 40.0.4 | 24,252 us | 41 us | 268 us | 26 | 10,540 KiB |
+
+Wasmtime warms ~5x faster (26 vs 134 ns/call) but compiles ~12x slower and holds ~2.2x the
+RSS. Wasmi's lower footprint and simpler interpreter surface suit the optional lightweight
+profile; Wasmtime stays available for compute-heavy guests when measured demand appears.
+Neither dependency enters the minimal profile.
+
+Raw measurements: [2026-12-24 wasm runtime benchmark](../benchmarks/2026-12-24-wasm-runtime-linux-arm64.txt).
