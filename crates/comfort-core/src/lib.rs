@@ -1,0 +1,186 @@
+#![forbid(unsafe_code)]
+//! # `comfort-core`
+//!
+//! Foundational zero-I/O building blocks for **Comfort Framework** and **Comfort Engine**:
+//! - Strongly typed identifiers ([`ids`])
+//! - Structured machine-readable errors ([`error`])
+//! - Validated configuration with environment overrides ([`config`])
+//! - Secret-redacting bounded structured logger ([`logging`])
+//! - Instance-owned typed registry and topological module lifecycle ([`module`])
+
+pub mod config;
+pub mod error;
+pub mod ids;
+pub mod logging;
+pub mod module;
+
+pub use config::{
+    ComfortConfig, EngineConfig, GatewayConfig, ShieldConfig, StorageConfig, TransportConfig,
+    WorldConfig,
+};
+pub use error::{ComfortError, ComfortResult, ErrorKind};
+pub use ids::{
+    AccountId, ActivityId, IdempotencyKey, ItemId, PlayerId, QuestId, SessionId, SlugId,
+    TickNumber, VersionToken, WorldId,
+};
+pub use logging::{BoundedLogger, LogLevel, LogRecord};
+pub use module::{Module, ModuleManager, ModuleState, TypedRegistry};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn config_rejects_public_admin_bind_by_default() {
+        let mut cfg = ComfortConfig::default();
+        cfg.gateway.admin_bind = "0.0.0.0:9100".parse().expect("valid addr");
+        let err = cfg.validate().expect_err("must reject public admin bind");
+        assert_eq!(err.kind(), ErrorKind::Config);
+
+        cfg.gateway.allow_non_loopback_admin = true;
+        cfg.validate().expect("explicit opt-in succeeds");
+    }
+
+    #[test]
+    fn config_rejects_inverted_hysteresis() {
+        let mut cfg = ComfortConfig::default();
+        cfg.shield.overload_enter_utilization_pct = 75;
+        cfg.shield.overload_exit_utilization_pct = 75;
+        assert!(cfg.validate().is_err());
+    }
+
+    #[test]
+    fn ids_enforce_bounds_and_normalization() {
+        assert!(PlayerId::new(0).is_none());
+        assert_eq!(PlayerId::new(42).expect("nonzero").to_string(), "plyr:42");
+
+        let wid = WorldId::parse("spawn_hub-01").expect("valid world id");
+        assert_eq!(wid.as_str(), "SPAWN_HUB-01");
+        assert!(WorldId::parse("bad world!").is_err());
+
+        assert!(IdempotencyKey::parse("tx:2026:abc-123").is_ok());
+        assert!(IdempotencyKey::parse("bad\"quote").is_err());
+    }
+
+    #[test]
+    fn logger_redacts_secrets_and_suppresses_floods() {
+        let logger = BoundedLogger::new(32, LogLevel::Info, 10);
+        assert!(logger.log(
+            1_000,
+            LogLevel::Info,
+            "auth",
+            "login attempt",
+            &[
+                ("user", "alice"),
+                ("password", "super-secret"),
+                ("api_token", "xyz")
+            ],
+        ));
+        let snap = logger.snapshot();
+        assert_eq!(snap.len(), 1);
+        assert_eq!(snap[0].fields[0], ("user".to_owned(), "alice".to_owned()));
+        assert_eq!(
+            snap[0].fields[1],
+            ("password".to_owned(), "[REDACTED]".to_owned())
+        );
+        assert_eq!(
+            snap[0].fields[2],
+            ("api_token".to_owned(), "[REDACTED]".to_owned())
+        );
+
+        for _ in 0..25 {
+            logger.log(1_000, LogLevel::Info, "net", "packet drop", &[]);
+        }
+        assert!(logger.suppressed_total() > 0);
+        // Error logs still pierce flood suppression:
+        assert!(logger.log(1_000, LogLevel::Error, "tls", "cert expired", &[]));
+    }
+
+    #[test]
+    fn module_manager_orders_dependencies_and_detects_cycles() {
+        struct TraceLog(Vec<String>);
+
+        struct ModA;
+        impl Module for ModA {
+            fn name(&self) -> &'static str {
+                "a"
+            }
+            fn on_start(&mut self, reg: &mut TypedRegistry) -> ComfortResult<()> {
+                reg.get_mut::<TraceLog>()
+                    .expect("trace")
+                    .0
+                    .push("start:a".into());
+                Ok(())
+            }
+            fn on_stop(&mut self, reg: &mut TypedRegistry) -> ComfortResult<()> {
+                reg.get_mut::<TraceLog>()
+                    .expect("trace")
+                    .0
+                    .push("stop:a".into());
+                Ok(())
+            }
+        }
+
+        struct ModB;
+        impl Module for ModB {
+            fn name(&self) -> &'static str {
+                "b"
+            }
+            fn dependencies(&self) -> &'static [&'static str] {
+                &["a"]
+            }
+            fn on_start(&mut self, reg: &mut TypedRegistry) -> ComfortResult<()> {
+                reg.get_mut::<TraceLog>()
+                    .expect("trace")
+                    .0
+                    .push("start:b".into());
+                Ok(())
+            }
+            fn on_stop(&mut self, reg: &mut TypedRegistry) -> ComfortResult<()> {
+                reg.get_mut::<TraceLog>()
+                    .expect("trace")
+                    .0
+                    .push("stop:b".into());
+                Ok(())
+            }
+        }
+
+        let mut reg = TypedRegistry::new();
+        reg.insert(TraceLog(Vec::new()));
+
+        let mut mgr = ModuleManager::new();
+        // Register B before A to verify topological sort:
+        mgr.register(ModB).expect("register b");
+        mgr.register(ModA).expect("register a");
+        mgr.init_and_start(&mut reg).expect("start");
+        mgr.tick_all(TickNumber(1), &mut reg).expect("tick");
+        mgr.stop_all(&mut reg).expect("stop");
+
+        let events = &reg.get::<TraceLog>().expect("trace").0;
+        assert_eq!(events, &["start:a", "start:b", "stop:b", "stop:a"]);
+
+        // Cycle detection:
+        struct Cyc1;
+        impl Module for Cyc1 {
+            fn name(&self) -> &'static str {
+                "c1"
+            }
+            fn dependencies(&self) -> &'static [&'static str] {
+                &["c2"]
+            }
+        }
+        struct Cyc2;
+        impl Module for Cyc2 {
+            fn name(&self) -> &'static str {
+                "c2"
+            }
+            fn dependencies(&self) -> &'static [&'static str] {
+                &["c1"]
+            }
+        }
+        let mut bad = ModuleManager::new();
+        bad.register(Cyc1).expect("c1");
+        bad.register(Cyc2).expect("c2");
+        assert!(bad.resolve_order().is_err());
+    }
+}

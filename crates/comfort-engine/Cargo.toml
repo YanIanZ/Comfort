@@ -1,0 +1,26 @@
+[package]
+name = "comfort-engine"
+description = "Authoritative tick runtime, chunked world state, spatial interest grid, AABB collision, inventory, typed commands, dialog DSL, events, and quests for Comfort Framework"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+bytes.workspace = true
+comfort-core.workspace = true
+comfort-net.workspace = true
+comfort-security.workspace = true
+comfort-storage.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+smallvec.workspace = true
+slotmap.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+comfort-testkit.workspace = true

@@ -1,0 +1,20 @@
+[package]
+name = "comfort-net"
+description = "Bounded buffer pools, zero-prealloc frame codecs, fair session scheduling, and generic TCP/UDP transports for Comfort Framework"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+bytes.workspace = true
+comfort-core.workspace = true
+smallvec.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+comfort-testkit.workspace = true

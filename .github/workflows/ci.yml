@@ -1,0 +1,71 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: "-D warnings"
+
+jobs:
+  lint-and-docs:
+    name: Format, Clippy, Rustdoc & Secret Scan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@9d47c6ad4b02e050fd481d890b2ea34778fd09d6 # v2.7.8
+      - name: Secret and provenance scan
+        run: bash tools/secret-scan.sh
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+      - name: Clippy all targets and features
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Build rustdoc without warnings
+        env:
+          RUSTDOCFLAGS: "-D warnings"
+        run: cargo doc --workspace --no-deps
+
+  feature-matrix:
+    name: Feature Profiles (${{ matrix.profile }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [minimal, standard, extended, experimental]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@9d47c6ad4b02e050fd481d890b2ea34778fd09d6 # v2.7.8
+      - name: Check profile ${{ matrix.profile }}
+        run: cargo test -p comfort --no-default-features --features "${{ matrix.profile }}" --lib
+
+  cross-platform-test:
+    name: Test Suite (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - ubuntu-latest
+          - ubuntu-24.04-arm
+          - macos-14
+          - windows-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@9d47c6ad4b02e050fd481d890b2ea34778fd09d6 # v2.7.8
+      - name: Workspace unit, integration, security & fuzz-corpus tests
+        run: cargo test --workspace --all-targets --locked
+      - name: Smoke-test runnable examples
+        run: |
+          cargo run --locked -p comfort-example-minimal-server -- --smoke-test
+          cargo run --locked -p comfort-example-sandbox-game
+          cargo run --locked -p comfort-example-https-gateway -- --smoke-test

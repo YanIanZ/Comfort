@@ -1,0 +1,23 @@
+[package]
+name = "comfort-storage"
+description = "Lock-free-across-await storage interfaces, idempotent economy ledger, authorization audit, and SHA-256 WAL crash recovery for Comfort Framework"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+base64.workspace = true
+bytes.workspace = true
+comfort-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+comfort-testkit.workspace = true

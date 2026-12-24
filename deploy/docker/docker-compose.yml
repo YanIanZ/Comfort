@@ -1,0 +1,27 @@
+services:
+  comfort-server:
+    build:
+      context: ../..
+      dockerfile: deploy/docker/Dockerfile
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    ports:
+      - "8443:8443/tcp"
+      - "17091:17091/tcp"
+      - "17091:17091/udp"
+      # Admin port bound strictly to host loopback only:
+      - "127.0.0.1:9100:9100/tcp"
+    environment:
+      COMFORT_SERVER_NAME: "comfort-docker-node"
+      COMFORT_HTTPS_BIND: "0.0.0.0:8443"
+      COMFORT_ADMIN_BIND: "127.0.0.1:9100"
+    volumes:
+      - comfort_data:/var/lib/comfort
+    tmpfs:
+      - /tmp:size=32m,noexec,nosuid
+
+volumes:
+  comfort_data:

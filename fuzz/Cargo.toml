@@ -1,0 +1,30 @@
+[package]
+name = "comfort-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+bytes = "1.7"
+comfort-adapter-enet = { path = "../adapters/enet" }
+comfort-adapter-http = { path = "../adapters/http" }
+comfort-net = { path = "../crates/comfort-net" }
+comfort-security = { path = "../crates/comfort-security" }
+libfuzzer-sys = "0.4"
+
+[[bin]]
+name = "fuzz_frame_codec"
+path = "fuzz_targets/fuzz_frame_codec.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_enet_datagram"
+path = "fuzz_targets/fuzz_enet_datagram.rs"
+test = false
+doc = false
+bench = false

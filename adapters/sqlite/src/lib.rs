@@ -1,0 +1,746 @@
+#![forbid(unsafe_code)]
+//! # `comfort-adapter-sqlite`
+//!
+//! Embedded SQLite (`WAL` mode, `BEGIN IMMEDIATE` transactions) adapter implementing
+//! [`KeyValueStore`] and [`EconomyLedger`] on a dedicated bounded worker thread.
+
+use std::path::Path;
+use std::thread;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use bytes::Bytes;
+use comfort_core::{AccountId, ComfortError, ComfortResult, IdempotencyKey, VersionToken};
+use comfort_storage::{
+    BoxFuture, EconomyLedger, KeyValueStore, LedgerReceipt, StorageActor, StorageAuditEntry,
+};
+use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
+use sha2::{Digest, Sha256};
+use tokio::sync::{mpsc, oneshot};
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+        .unwrap_or(0)
+}
+
+fn short_hash(s: &str) -> String {
+    let digest = Sha256::digest(s.as_bytes());
+    let mut out = String::with_capacity(16);
+    for b in &digest[..8] {
+        use std::fmt::Write as _;
+        let _ = write!(out, "{b:02x}");
+    }
+    out
+}
+
+enum SqliteCmd {
+    KvGet {
+        namespace: String,
+        key: String,
+        reply: oneshot::Sender<ComfortResult<Option<(Bytes, VersionToken)>>>,
+    },
+    KvPutCas {
+        actor: StorageActor,
+        namespace: String,
+        key: String,
+        value: Bytes,
+        expected: Option<VersionToken>,
+        reply: oneshot::Sender<ComfortResult<VersionToken>>,
+    },
+    KvDelete {
+        actor: StorageActor,
+        namespace: String,
+        key: String,
+        reply: oneshot::Sender<ComfortResult<bool>>,
+    },
+    KvList {
+        namespace: String,
+        prefix: String,
+        limit: usize,
+        reply: oneshot::Sender<ComfortResult<Vec<String>>>,
+    },
+    Balance {
+        account: AccountId,
+        reply: oneshot::Sender<ComfortResult<u64>>,
+    },
+    EconomyMutate {
+        actor: StorageActor,
+        kind: &'static str,
+        from: Option<AccountId>,
+        to: Option<AccountId>,
+        amount: u64,
+        idem: IdempotencyKey,
+        reason: String,
+        reply: oneshot::Sender<ComfortResult<LedgerReceipt>>,
+    },
+    RecentAudits {
+        limit: usize,
+        reply: oneshot::Sender<ComfortResult<Vec<StorageAuditEntry>>>,
+    },
+}
+
+/// Bounded worker-backed SQLite storage engine.
+#[derive(Clone, Debug)]
+pub struct SqliteStorage {
+    tx: mpsc::Sender<SqliteCmd>,
+}
+
+impl SqliteStorage {
+    /// Opens an on-disk SQLite database in `WAL` mode with bounded request queue capacity.
+    pub fn open(path: impl AsRef<Path>, queue_capacity: usize) -> ComfortResult<Self> {
+        let mut conn = Connection::open(path.as_ref())
+            .map_err(|e| ComfortError::storage(format!("sqlite open failed: {e}")))?;
+        Self::init_connection(&mut conn)?;
+        Ok(Self::spawn_worker(conn, queue_capacity))
+    }
+
+    /// Opens an ephemeral in-memory SQLite database.
+    pub fn open_in_memory(queue_capacity: usize) -> ComfortResult<Self> {
+        let mut conn = Connection::open_in_memory()
+            .map_err(|e| ComfortError::storage(format!("sqlite memory open failed: {e}")))?;
+        Self::init_connection(&mut conn)?;
+        Ok(Self::spawn_worker(conn, queue_capacity))
+    }
+
+    fn init_connection(conn: &mut Connection) -> ComfortResult<()> {
+        conn.execute_batch(
+            "PRAGMA journal_mode = WAL;
+             PRAGMA synchronous = NORMAL;
+             PRAGMA foreign_keys = ON;
+             PRAGMA busy_timeout = 5000;
+
+             CREATE TABLE IF NOT EXISTS comfort_kv (
+                 namespace TEXT NOT NULL,
+                 k TEXT NOT NULL,
+                 v BLOB NOT NULL,
+                 version INTEGER NOT NULL,
+                 PRIMARY KEY (namespace, k)
+             );
+
+             CREATE TABLE IF NOT EXISTS comfort_balances (
+                 account_id INTEGER PRIMARY KEY,
+                 balance INTEGER NOT NULL CHECK (balance >= 0)
+             );
+
+             CREATE TABLE IF NOT EXISTS comfort_receipts (
+                 idempotency_key TEXT PRIMARY KEY,
+                 tx_seq INTEGER NOT NULL,
+                 receipt_json TEXT NOT NULL
+             );
+
+             CREATE TABLE IF NOT EXISTS comfort_audits (
+                 id INTEGER PRIMARY KEY AUTOINCREMENT,
+                 entry_json TEXT NOT NULL
+             );",
+        )
+        .map_err(|e| ComfortError::storage(format!("sqlite schema init failed: {e}")))?;
+        Ok(())
+    }
+
+    fn spawn_worker(mut conn: Connection, queue_capacity: usize) -> Self {
+        let (tx, mut rx) = mpsc::channel::<SqliteCmd>(queue_capacity.max(16));
+        thread::Builder::new()
+            .name("comfort-sqlite-worker".into())
+            .spawn(move || {
+                while let Some(cmd) = rx.blocking_recv() {
+                    Self::handle_cmd(&mut conn, cmd);
+                }
+            })
+            .expect("spawn sqlite worker thread");
+        Self { tx }
+    }
+
+    fn handle_cmd(conn: &mut Connection, cmd: SqliteCmd) {
+        match cmd {
+            SqliteCmd::KvGet {
+                namespace,
+                key,
+                reply,
+            } => {
+                let res = conn
+                    .query_row(
+                        "SELECT v, version FROM comfort_kv WHERE namespace = ?1 AND k = ?2",
+                        params![namespace, key],
+                        |row| {
+                            let bytes: Vec<u8> = row.get(0)?;
+                            let ver: i64 = row.get(1)?;
+                            Ok((
+                                Bytes::from(bytes),
+                                VersionToken(u64::try_from(ver).unwrap_or(0)),
+                            ))
+                        },
+                    )
+                    .optional()
+                    .map_err(|e| ComfortError::storage(format!("sqlite get failed: {e}")));
+                let _ = reply.send(res);
+            }
+            SqliteCmd::KvPutCas {
+                actor,
+                namespace,
+                key,
+                value,
+                expected,
+                reply,
+            } => {
+                let res = (|| {
+                    let tx = conn
+                        .transaction_with_behavior(TransactionBehavior::Immediate)
+                        .map_err(|e| ComfortError::storage(e.to_string()))?;
+                    let cur: Option<i64> = tx
+                        .query_row(
+                            "SELECT version FROM comfort_kv WHERE namespace = ?1 AND k = ?2",
+                            params![namespace, key],
+                            |r| r.get(0),
+                        )
+                        .optional()
+                        .map_err(|e| ComfortError::storage(e.to_string()))?;
+                    let cur_ver =
+                        VersionToken(cur.and_then(|v| u64::try_from(v).ok()).unwrap_or(0));
+                    if let Some(exp) = expected {
+                        if cur_ver != exp {
+                            return Err(ComfortError::conflict("SQLite CAS version mismatch"));
+                        }
+                    }
+                    let next_ver = cur_ver.increment();
+                    tx.execute(
+                        "INSERT INTO comfort_kv (namespace, k, v, version) VALUES (?1, ?2, ?3, ?4)
+                         ON CONFLICT(namespace, k) DO UPDATE SET v = excluded.v, version = excluded.version",
+                        params![
+                            namespace,
+                            key,
+                            value.as_ref(),
+                            i64::try_from(next_ver.0).unwrap_or(i64::MAX)
+                        ],
+                    )
+                    .map_err(|e| ComfortError::storage(e.to_string()))?;
+
+                    let audit = StorageAuditEntry {
+                        timestamp_ms: now_ms(),
+                        actor,
+                        action: "kv.put".into(),
+                        resource: format!("{namespace}:{key}"),
+                        idempotency_key: None,
+                        digest_hex: short_hash(&namespace),
+                    };
+                    let audit_json = serde_json::to_string(&audit)
+                        .map_err(|e| ComfortError::storage(e.to_string()))?;
+                    tx.execute(
+                        "INSERT INTO comfort_audits (entry_json) VALUES (?1)",
+                        params![audit_json],
+                    )
+                    .map_err(|e| ComfortError::storage(e.to_string()))?;
+                    tx.commit()
+                        .map_err(|e| ComfortError::storage(e.to_string()))?;
+                    Ok(next_ver)
+                })();
+                let _ = reply.send(res);
+            }
+            SqliteCmd::KvDelete {
+                actor,
+                namespace,
+                key,
+                reply,
+            } => {
+                let res = (|| {
+                    let tx = conn
+                        .transaction_with_behavior(TransactionBehavior::Immediate)
+                        .map_err(|e| ComfortError::storage(e.to_string()))?;
+                    let affected = tx
+                        .execute(
+                            "DELETE FROM comfort_kv WHERE namespace = ?1 AND k = ?2",
+                            params![namespace, key],
+                        )
+                        .map_err(|e| ComfortError::storage(e.to_string()))?;
+                    if affected > 0 {
+                        let audit = StorageAuditEntry {
+                            timestamp_ms: now_ms(),
+                            actor,
+                            action: "kv.delete".into(),
+                            resource: format!("{namespace}:{key}"),
+                            idempotency_key: None,
+                            digest_hex: "deleted".into(),
+                        };
+                        let audit_json = serde_json::to_string(&audit)
+                            .map_err(|e| ComfortError::storage(e.to_string()))?;
+                        tx.execute(
+                            "INSERT INTO comfort_audits (entry_json) VALUES (?1)",
+                            params![audit_json],
+                        )
+                        .map_err(|e| ComfortError::storage(e.to_string()))?;
+                    }
+                    tx.commit()
+                        .map_err(|e| ComfortError::storage(e.to_string()))?;
+                    Ok(affected > 0)
+                })();
+                let _ = reply.send(res);
+            }
+            SqliteCmd::KvList {
+                namespace,
+                prefix,
+                limit,
+                reply,
+            } => {
+                let res = (|| {
+                    let mut stmt = conn
+                        .prepare(
+                            "SELECT k FROM comfort_kv WHERE namespace = ?1 AND k >= ?2 ORDER BY k ASC LIMIT ?3",
+                        )
+                        .map_err(|e| ComfortError::storage(e.to_string()))?;
+                    let rows = stmt
+                        .query_map(
+                            params![
+                                namespace,
+                                prefix,
+                                i64::try_from(limit.clamp(1, 10_000)).unwrap_or(1000)
+                            ],
+                            |r| r.get::<_, String>(0),
+                        )
+                        .map_err(|e| ComfortError::storage(e.to_string()))?;
+                    let mut out = Vec::new();
+                    for r in rows {
+                        let k = r.map_err(|e| ComfortError::storage(e.to_string()))?;
+                        if k.starts_with(&prefix) {
+                            out.push(k);
+                        } else {
+                            break;
+                        }
+                    }
+                    Ok(out)
+                })();
+                let _ = reply.send(res);
+            }
+            SqliteCmd::Balance { account, reply } => {
+                let res = conn
+                    .query_row(
+                        "SELECT balance FROM comfort_balances WHERE account_id = ?1",
+                        params![i64::try_from(account.get()).unwrap_or(i64::MAX)],
+                        |r| r.get::<_, i64>(0),
+                    )
+                    .optional()
+                    .map(|opt| opt.and_then(|v| u64::try_from(v).ok()).unwrap_or(0))
+                    .map_err(|e| ComfortError::storage(e.to_string()));
+                let _ = reply.send(res);
+            }
+            SqliteCmd::EconomyMutate {
+                actor,
+                kind,
+                from,
+                to,
+                amount,
+                idem,
+                reason,
+                reply,
+            } => {
+                let res = Self::exec_economy_tx(conn, actor, kind, from, to, amount, idem, &reason);
+                let _ = reply.send(res);
+            }
+            SqliteCmd::RecentAudits { limit, reply } => {
+                let res = (|| {
+                    let mut stmt = conn
+                        .prepare("SELECT entry_json FROM comfort_audits ORDER BY id DESC LIMIT ?1")
+                        .map_err(|e| ComfortError::storage(e.to_string()))?;
+                    let rows = stmt
+                        .query_map(
+                            params![i64::try_from(limit.min(1000)).unwrap_or(100)],
+                            |r| r.get::<_, String>(0),
+                        )
+                        .map_err(|e| ComfortError::storage(e.to_string()))?;
+                    let mut out = Vec::new();
+                    for r in rows {
+                        let s = r.map_err(|e| ComfortError::storage(e.to_string()))?;
+                        let entry: StorageAuditEntry = serde_json::from_str(&s)
+                            .map_err(|e| ComfortError::storage(e.to_string()))?;
+                        out.push(entry);
+                    }
+                    Ok(out)
+                })();
+                let _ = reply.send(res);
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn exec_economy_tx(
+        conn: &mut Connection,
+        actor: StorageActor,
+        kind: &'static str,
+        from: Option<AccountId>,
+        to: Option<AccountId>,
+        amount: u64,
+        idem: IdempotencyKey,
+        reason: &str,
+    ) -> ComfortResult<LedgerReceipt> {
+        if amount == 0 || amount > i64::MAX as u64 {
+            return Err(ComfortError::validation("invalid economy amount"));
+        }
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| ComfortError::storage(e.to_string()))?;
+
+        if let Some(existing_json) = tx
+            .query_row(
+                "SELECT receipt_json FROM comfort_receipts WHERE idempotency_key = ?1",
+                params![idem.as_str()],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()
+            .map_err(|e| ComfortError::storage(e.to_string()))?
+        {
+            let mut receipt: LedgerReceipt = serde_json::from_str(&existing_json)
+                .map_err(|e| ComfortError::storage(e.to_string()))?;
+            receipt.replayed = true;
+            return Ok(receipt);
+        }
+
+        let mut from_after = None;
+        if let Some(src) = from {
+            let src_id = i64::try_from(src.get())
+                .map_err(|_| ComfortError::validation("account ID exceeds SQLite i64"))?;
+            let cur: u64 = tx
+                .query_row(
+                    "SELECT balance FROM comfort_balances WHERE account_id = ?1",
+                    params![src_id],
+                    |r| r.get::<_, i64>(0),
+                )
+                .optional()
+                .map_err(|e| ComfortError::storage(e.to_string()))?
+                .and_then(|v| u64::try_from(v).ok())
+                .unwrap_or(0);
+            let next = cur
+                .checked_sub(amount)
+                .ok_or_else(|| ComfortError::conflict("insufficient funds"))?;
+            tx.execute(
+                "INSERT INTO comfort_balances (account_id, balance) VALUES (?1, ?2)
+                 ON CONFLICT(account_id) DO UPDATE SET balance = excluded.balance",
+                params![src_id, i64::try_from(next).unwrap_or(0)],
+            )
+            .map_err(|e| ComfortError::storage(e.to_string()))?;
+            from_after = Some(next);
+        }
+
+        let mut to_after = None;
+        if let Some(dst) = to {
+            let dst_id = i64::try_from(dst.get())
+                .map_err(|_| ComfortError::validation("account ID exceeds SQLite i64"))?;
+            let cur: u64 = tx
+                .query_row(
+                    "SELECT balance FROM comfort_balances WHERE account_id = ?1",
+                    params![dst_id],
+                    |r| r.get::<_, i64>(0),
+                )
+                .optional()
+                .map_err(|e| ComfortError::storage(e.to_string()))?
+                .and_then(|v| u64::try_from(v).ok())
+                .unwrap_or(0);
+            let next = cur
+                .checked_add(amount)
+                .filter(|&v| v <= i64::MAX as u64)
+                .ok_or_else(|| ComfortError::limit_exceeded("balance overflow"))?;
+            tx.execute(
+                "INSERT INTO comfort_balances (account_id, balance) VALUES (?1, ?2)
+                 ON CONFLICT(account_id) DO UPDATE SET balance = excluded.balance",
+                params![dst_id, i64::try_from(next).unwrap_or(0)],
+            )
+            .map_err(|e| ComfortError::storage(e.to_string()))?;
+            to_after = Some(next);
+        }
+
+        let seq: i64 = tx
+            .query_row(
+                "SELECT COALESCE(MAX(tx_seq), 0) + 1 FROM comfort_receipts",
+                [],
+                |r| r.get(0),
+            )
+            .map_err(|e| ComfortError::storage(e.to_string()))?;
+        let ts = now_ms();
+        let receipt = LedgerReceipt {
+            tx_seq: u64::try_from(seq).unwrap_or(1),
+            idempotency_key: idem.clone(),
+            kind: kind.to_owned(),
+            from_account: from,
+            to_account: to,
+            amount,
+            from_balance_after: from_after,
+            to_balance_after: to_after,
+            timestamp_ms: ts,
+            replayed: false,
+        };
+        let receipt_json =
+            serde_json::to_string(&receipt).map_err(|e| ComfortError::storage(e.to_string()))?;
+        tx.execute(
+            "INSERT INTO comfort_receipts (idempotency_key, tx_seq, receipt_json) VALUES (?1, ?2, ?3)",
+            params![idem.as_str(), seq, receipt_json],
+        )
+        .map_err(|e| ComfortError::storage(e.to_string()))?;
+
+        let audit = StorageAuditEntry {
+            timestamp_ms: ts,
+            actor,
+            action: format!("economy.{kind}"),
+            resource: format!("from={from:?},to={to:?}"),
+            idempotency_key: Some(idem.to_string()),
+            digest_hex: short_hash(reason),
+        };
+        let audit_json =
+            serde_json::to_string(&audit).map_err(|e| ComfortError::storage(e.to_string()))?;
+        tx.execute(
+            "INSERT INTO comfort_audits (entry_json) VALUES (?1)",
+            params![audit_json],
+        )
+        .map_err(|e| ComfortError::storage(e.to_string()))?;
+        tx.commit()
+            .map_err(|e| ComfortError::storage(e.to_string()))?;
+        Ok(receipt)
+    }
+
+    async fn dispatch<R>(
+        &self,
+        make: impl FnOnce(oneshot::Sender<ComfortResult<R>>) -> SqliteCmd,
+    ) -> ComfortResult<R> {
+        let (reply_tx, reply_rx) = oneshot::channel();
+        self.tx
+            .send(make(reply_tx))
+            .await
+            .map_err(|_| ComfortError::shutdown("SQLite worker stopped"))?;
+        reply_rx
+            .await
+            .map_err(|_| ComfortError::shutdown("SQLite worker dropped response"))?
+    }
+}
+
+impl KeyValueStore for SqliteStorage {
+    fn get<'a>(
+        &'a self,
+        namespace: &'a str,
+        key: &'a str,
+    ) -> BoxFuture<'a, ComfortResult<Option<(Bytes, VersionToken)>>> {
+        Box::pin(async move {
+            let ns = namespace.to_owned();
+            let k = key.to_owned();
+            self.dispatch(|reply| SqliteCmd::KvGet {
+                namespace: ns,
+                key: k,
+                reply,
+            })
+            .await
+        })
+    }
+
+    fn put_cas<'a>(
+        &'a self,
+        actor: StorageActor,
+        namespace: &'a str,
+        key: &'a str,
+        value: Bytes,
+        expected_version: Option<VersionToken>,
+    ) -> BoxFuture<'a, ComfortResult<VersionToken>> {
+        Box::pin(async move {
+            let ns = namespace.to_owned();
+            let k = key.to_owned();
+            self.dispatch(|reply| SqliteCmd::KvPutCas {
+                actor,
+                namespace: ns,
+                key: k,
+                value,
+                expected: expected_version,
+                reply,
+            })
+            .await
+        })
+    }
+
+    fn delete<'a>(
+        &'a self,
+        actor: StorageActor,
+        namespace: &'a str,
+        key: &'a str,
+    ) -> BoxFuture<'a, ComfortResult<bool>> {
+        Box::pin(async move {
+            let ns = namespace.to_owned();
+            let k = key.to_owned();
+            self.dispatch(|reply| SqliteCmd::KvDelete {
+                actor,
+                namespace: ns,
+                key: k,
+                reply,
+            })
+            .await
+        })
+    }
+
+    fn list_keys<'a>(
+        &'a self,
+        namespace: &'a str,
+        prefix: &'a str,
+        limit: usize,
+    ) -> BoxFuture<'a, ComfortResult<Vec<String>>> {
+        Box::pin(async move {
+            let ns = namespace.to_owned();
+            let p = prefix.to_owned();
+            self.dispatch(|reply| SqliteCmd::KvList {
+                namespace: ns,
+                prefix: p,
+                limit,
+                reply,
+            })
+            .await
+        })
+    }
+}
+
+impl EconomyLedger for SqliteStorage {
+    fn balance(&self, account: AccountId) -> BoxFuture<'_, ComfortResult<u64>> {
+        Box::pin(async move {
+            self.dispatch(|reply| SqliteCmd::Balance { account, reply })
+                .await
+        })
+    }
+
+    fn credit<'a>(
+        &'a self,
+        actor: StorageActor,
+        to_account: AccountId,
+        amount: u64,
+        idempotency_key: IdempotencyKey,
+        reason: &'a str,
+    ) -> BoxFuture<'a, ComfortResult<LedgerReceipt>> {
+        Box::pin(async move {
+            actor.authorize_credit()?;
+            let r = reason.to_owned();
+            self.dispatch(|reply| SqliteCmd::EconomyMutate {
+                actor,
+                kind: "credit",
+                from: None,
+                to: Some(to_account),
+                amount,
+                idem: idempotency_key,
+                reason: r,
+                reply,
+            })
+            .await
+        })
+    }
+
+    fn debit<'a>(
+        &'a self,
+        actor: StorageActor,
+        from_account: AccountId,
+        amount: u64,
+        idempotency_key: IdempotencyKey,
+        reason: &'a str,
+    ) -> BoxFuture<'a, ComfortResult<LedgerReceipt>> {
+        Box::pin(async move {
+            actor.authorize_debit(from_account)?;
+            let r = reason.to_owned();
+            self.dispatch(|reply| SqliteCmd::EconomyMutate {
+                actor,
+                kind: "debit",
+                from: Some(from_account),
+                to: None,
+                amount,
+                idem: idempotency_key,
+                reason: r,
+                reply,
+            })
+            .await
+        })
+    }
+
+    fn transfer<'a>(
+        &'a self,
+        actor: StorageActor,
+        from_account: AccountId,
+        to_account: AccountId,
+        amount: u64,
+        idempotency_key: IdempotencyKey,
+        reason: &'a str,
+    ) -> BoxFuture<'a, ComfortResult<LedgerReceipt>> {
+        Box::pin(async move {
+            actor.authorize_debit(from_account)?;
+            if from_account == to_account {
+                return Err(ComfortError::validation("self-transfer not allowed"));
+            }
+            let r = reason.to_owned();
+            self.dispatch(|reply| SqliteCmd::EconomyMutate {
+                actor,
+                kind: "transfer",
+                from: Some(from_account),
+                to: Some(to_account),
+                amount,
+                idem: idempotency_key,
+                reason: r,
+                reply,
+            })
+            .await
+        })
+    }
+
+    fn recent_audits(&self, limit: usize) -> BoxFuture<'_, ComfortResult<Vec<StorageAuditEntry>>> {
+        Box::pin(async move {
+            self.dispatch(|reply| SqliteCmd::RecentAudits { limit, reply })
+                .await
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn sqlite_cas_and_atomic_transfer_preserve_invariants() {
+        let db = SqliteStorage::open_in_memory(64).expect("open sqlite");
+        let v1 = db
+            .put_cas(
+                StorageActor::System,
+                "players",
+                "acct:1",
+                Bytes::from_static(b"{\"hp\":100}"),
+                Some(VersionToken::INITIAL),
+            )
+            .await
+            .expect("insert");
+        assert_eq!(v1, VersionToken(1));
+
+        let a1 = AccountId::new(10).expect("a1");
+        let a2 = AccountId::new(20).expect("a2");
+        db.credit(
+            StorageActor::System,
+            a1,
+            1500,
+            IdempotencyKey::parse("sql-seed-1").expect("k"),
+            "bootstrap",
+        )
+        .await
+        .expect("credit");
+
+        let tx1 = db
+            .transfer(
+                StorageActor::Player { account_id: a1 },
+                a1,
+                a2,
+                500,
+                IdempotencyKey::parse("sql-tx-1").expect("k"),
+                "trade",
+            )
+            .await
+            .expect("transfer");
+        assert!(!tx1.replayed);
+
+        let tx1_retry = db
+            .transfer(
+                StorageActor::Player { account_id: a1 },
+                a1,
+                a2,
+                500,
+                IdempotencyKey::parse("sql-tx-1").expect("k"),
+                "trade",
+            )
+            .await
+            .expect("retry");
+        assert!(tx1_retry.replayed);
+        assert_eq!(db.balance(a1).await.expect("b1"), 1000);
+        assert_eq!(db.balance(a2).await.expect("b2"), 500);
+    }
+}

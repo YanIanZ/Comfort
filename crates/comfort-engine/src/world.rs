@@ -1,0 +1,464 @@
+//! Chunked 2D/grid world model, O(1) spatial hash interest manager, axis-swept AABB tile collision,
+//! deterministic snapshot serialization, and Structure-of-Arrays (SoA) batch AOI kernel.
+
+use std::collections::HashMap;
+
+use comfort_core::{
+    ComfortError, ComfortResult, ItemId, PlayerId, VersionToken, WorldConfig, WorldId,
+};
+use serde::{Deserialize, Serialize};
+use smallvec::SmallVec;
+
+/// Bitflags describing physical and interactive properties of a [`TileCell`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[repr(transparent)]
+pub struct TileFlags(pub u16);
+
+impl TileFlags {
+    /// Empty / air passable flag set.
+    pub const NONE: Self = Self(0);
+    /// Blocks player movement AABB.
+    pub const SOLID: Self = Self(1 << 0);
+    /// One-way top platform.
+    pub const PLATFORM: Self = Self(1 << 1);
+    /// Triggers interaction event on punch/activate.
+    pub const INTERACTABLE: Self = Self(1 << 2);
+    /// Protected by world/area lock.
+    pub const PROTECTED: Self = Self(1 << 3);
+
+    /// Checks whether all bits in `other` are set.
+    pub const fn contains(self, other: Self) -> bool {
+        (self.0 & other.0) == other.0
+    }
+}
+
+/// Compact 8-byte authoritative world tile cell.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TileCell {
+    /// Foreground block item ID (`0` = empty air).
+    pub fg_raw: u32,
+    /// Background wall item ID (`0` = none).
+    pub bg_raw: u16,
+    /// Collision and protection flags.
+    pub flags: TileFlags,
+}
+
+impl TileCell {
+    /// Empty air tile.
+    pub const AIR: Self = Self {
+        fg_raw: 0,
+        bg_raw: 0,
+        flags: TileFlags::NONE,
+    };
+
+    /// Constructs a solid foreground tile for `item`.
+    pub const fn solid(item: ItemId) -> Self {
+        Self {
+            fg_raw: item.get() as u32,
+            bg_raw: 0,
+            flags: TileFlags::SOLID,
+        }
+    }
+
+    /// Returns `true` if the tile blocks solid AABB collision.
+    pub const fn is_solid(self) -> bool {
+        self.flags.contains(TileFlags::SOLID)
+    }
+}
+
+/// Square chunk of tiles (`chunk_size * chunk_size`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Chunk {
+    /// Chunk X coordinate.
+    pub cx: u16,
+    /// Chunk Y coordinate.
+    pub cy: u16,
+    /// Edge dimension in tiles.
+    pub size: u16,
+    /// Monotonic dirty counter incremented on tile mutation for delta replication.
+    pub revision: u64,
+    tiles: Vec<TileCell>,
+}
+
+impl Chunk {
+    /// Allocates a new air-filled chunk.
+    pub fn new(cx: u16, cy: u16, size: u16) -> Self {
+        let len = usize::from(size) * usize::from(size);
+        Self {
+            cx,
+            cy,
+            size,
+            revision: 1,
+            tiles: vec![TileCell::AIR; len],
+        }
+    }
+
+    /// Reads local tile `(lx, ly)` within `0..size`.
+    pub fn get(&self, lx: u16, ly: u16) -> Option<TileCell> {
+        if lx >= self.size || ly >= self.size {
+            return None;
+        }
+        let idx = usize::from(ly) * usize::from(self.size) + usize::from(lx);
+        self.tiles.get(idx).copied()
+    }
+
+    /// Mutates local tile `(lx, ly)` and bumps `revision`.
+    pub fn set(&mut self, lx: u16, ly: u16, cell: TileCell) -> ComfortResult<()> {
+        if lx >= self.size || ly >= self.size {
+            return Err(ComfortError::validation("local chunk tile out of bounds"));
+        }
+        let idx = usize::from(ly) * usize::from(self.size) + usize::from(lx);
+        self.tiles[idx] = cell;
+        self.revision = self.revision.saturating_add(1);
+        Ok(())
+    }
+}
+
+/// Axis-aligned 2D bounding box in world tile coordinates (`1.0` = one tile width).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Aabb2D {
+    /// Left X coordinate.
+    pub x: f32,
+    /// Top Y coordinate.
+    pub y: f32,
+    /// Box width (`> 0`).
+    pub width: f32,
+    /// Box height (`> 0`).
+    pub height: f32,
+}
+
+impl Aabb2D {
+    /// Creates a validated player/entity bounding box.
+    pub fn new(x: f32, y: f32, width: f32, height: f32) -> ComfortResult<Self> {
+        if !x.is_finite()
+            || !y.is_finite()
+            || !width.is_finite()
+            || !height.is_finite()
+            || width <= 0.0
+            || height <= 0.0
+        {
+            return Err(ComfortError::validation("invalid non-finite or zero AABB"));
+        }
+        Ok(Self {
+            x,
+            y,
+            width,
+            height,
+        })
+    }
+}
+
+/// Chunk-bucketed spatial interest manager storing `SmallVec<[PlayerId; 8]>` per active chunk cell.
+#[derive(Clone, Debug, Default)]
+pub struct SpatialInterestGrid {
+    chunk_size: u16,
+    radius_chunks: i32,
+    cells: HashMap<(i32, i32), SmallVec<[PlayerId; 8]>>,
+    player_cell: HashMap<PlayerId, (i32, i32)>,
+}
+
+impl SpatialInterestGrid {
+    /// Creates a spatial interest index for `chunk_size` and `interest_radius_chunks`.
+    pub fn new(chunk_size: u16, interest_radius_chunks: u16) -> Self {
+        Self {
+            chunk_size: chunk_size.max(1),
+            radius_chunks: i32::from(interest_radius_chunks),
+            cells: HashMap::new(),
+            player_cell: HashMap::new(),
+        }
+    }
+
+    fn tile_to_cell(&self, tile_x: f32, tile_y: f32) -> (i32, i32) {
+        let cs = f32::from(self.chunk_size);
+        ((tile_x / cs).floor() as i32, (tile_y / cs).floor() as i32)
+    }
+
+    /// Inserts or updates a player's world position in O(1) amortized time.
+    pub fn upsert_player(&mut self, player_id: PlayerId, tile_x: f32, tile_y: f32) {
+        let new_cell = self.tile_to_cell(tile_x, tile_y);
+        if let Some(&old_cell) = self.player_cell.get(&player_id) {
+            if old_cell == new_cell {
+                return;
+            }
+            if let Some(vec) = self.cells.get_mut(&old_cell) {
+                vec.retain(|id| *id != player_id);
+                if vec.is_empty() {
+                    self.cells.remove(&old_cell);
+                }
+            }
+        }
+        self.player_cell.insert(player_id, new_cell);
+        let bucket = self.cells.entry(new_cell).or_default();
+        if !bucket.contains(&player_id) {
+            bucket.push(player_id);
+        }
+    }
+
+    /// Removes a player from the spatial grid.
+    pub fn remove_player(&mut self, player_id: PlayerId) {
+        if let Some(old_cell) = self.player_cell.remove(&player_id) {
+            if let Some(vec) = self.cells.get_mut(&old_cell) {
+                vec.retain(|id| *id != player_id);
+                if vec.is_empty() {
+                    self.cells.remove(&old_cell);
+                }
+            }
+        }
+    }
+
+    /// Queries all players within `interest_radius_chunks` of `(tile_x, tile_y)` in deterministic ascending ID order.
+    pub fn query_observers(&self, tile_x: f32, tile_y: f32) -> Vec<PlayerId> {
+        let (cx, cy) = self.tile_to_cell(tile_x, tile_y);
+        let r = self.radius_chunks;
+        let mut out = Vec::new();
+        for dy in -r..=r {
+            for dx in -r..=r {
+                if let Some(bucket) = self.cells.get(&(cx + dx, cy + dy)) {
+                    out.extend(bucket.iter().copied());
+                }
+            }
+        }
+        out.sort_unstable();
+        out
+    }
+}
+
+/// Authoritative chunked world instance with collision solver, spatial interest, and snapshot persistence.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct WorldInstance {
+    /// Normalized world ID.
+    pub id: WorldId,
+    /// Chunk dimension in tiles.
+    pub chunk_size: u16,
+    /// Width in chunks.
+    pub width_chunks: u16,
+    /// Height in chunks.
+    pub height_chunks: u16,
+    /// Optimistic persistence version token.
+    pub version: VersionToken,
+    chunks: Vec<Chunk>,
+    #[serde(skip)]
+    interest: SpatialInterestGrid,
+}
+
+impl WorldInstance {
+    /// Builds a new world from [`WorldConfig`] with a solid bedrock floor row at the bottom.
+    pub fn new(id: WorldId, cfg: &WorldConfig) -> Self {
+        let cs = cfg.chunk_size.max(1);
+        let wc = cfg.default_width_chunks.max(1);
+        let hc = cfg.default_height_chunks.max(1);
+        let mut chunks = Vec::with_capacity(usize::from(wc) * usize::from(hc));
+        for cy in 0..hc {
+            for cx in 0..wc {
+                chunks.push(Chunk::new(cx, cy, cs));
+            }
+        }
+        let mut world = Self {
+            id,
+            chunk_size: cs,
+            width_chunks: wc,
+            height_chunks: hc,
+            version: VersionToken(1),
+            chunks,
+            interest: SpatialInterestGrid::new(cs, cfg.interest_radius_chunks),
+        };
+        // Populate bottom floor row with solid bedrock (ItemId 1):
+        let bedrock = TileCell::solid(ItemId::from_raw_unchecked(1));
+        let floor_y = world.height_tiles().saturating_sub(1);
+        for x in 0..world.width_tiles() {
+            let _ = world.set_tile(x, floor_y, bedrock);
+        }
+        world
+    }
+
+    /// Rebuilds transient spatial interest parameters after deserializing a snapshot.
+    pub fn rebuild_interest_config(&mut self, interest_radius_chunks: u16) {
+        self.interest = SpatialInterestGrid::new(self.chunk_size, interest_radius_chunks);
+    }
+
+    /// Total world width in tiles.
+    pub const fn width_tiles(&self) -> u32 {
+        (self.width_chunks as u32) * (self.chunk_size as u32)
+    }
+
+    /// Total world height in tiles.
+    pub const fn height_tiles(&self) -> u32 {
+        (self.height_chunks as u32) * (self.chunk_size as u32)
+    }
+
+    /// Reads tile `(tx, ty)`. Out-of-bounds coordinates return `None`.
+    pub fn get_tile(&self, tx: u32, ty: u32) -> Option<TileCell> {
+        if tx >= self.width_tiles() || ty >= self.height_tiles() {
+            return None;
+        }
+        let cs = u32::from(self.chunk_size);
+        let cx = (tx / cs) as usize;
+        let cy = (ty / cs) as usize;
+        let lx = (tx % cs) as u16;
+        let ly = (ty % cs) as u16;
+        let idx = cy * usize::from(self.width_chunks) + cx;
+        self.chunks.get(idx)?.get(lx, ly)
+    }
+
+    /// Writes tile `(tx, ty)`.
+    pub fn set_tile(&mut self, tx: u32, ty: u32, cell: TileCell) -> ComfortResult<()> {
+        if tx >= self.width_tiles() || ty >= self.height_tiles() {
+            return Err(ComfortError::validation(
+                "tile coordinates outside world bounds",
+            ));
+        }
+        let cs = u32::from(self.chunk_size);
+        let cx = (tx / cs) as usize;
+        let cy = (ty / cs) as usize;
+        let lx = (tx % cs) as u16;
+        let ly = (ty % cs) as u16;
+        let idx = cy * usize::from(self.width_chunks) + cx;
+        self.chunks[idx].set(lx, ly, cell)
+    }
+
+    /// Mutable borrow of the world's [`SpatialInterestGrid`].
+    pub fn interest_mut(&mut self) -> &mut SpatialInterestGrid {
+        &mut self.interest
+    }
+
+    /// Immutable borrow of the world's [`SpatialInterestGrid`].
+    pub fn interest(&self) -> &SpatialInterestGrid {
+        &self.interest
+    }
+
+    /// Checks whether `box_aabb` overlaps any solid tile or world boundary.
+    pub fn intersects_solid(&self, box_aabb: Aabb2D) -> bool {
+        if box_aabb.x < 0.0
+            || box_aabb.y < 0.0
+            || (box_aabb.x + box_aabb.width) > self.width_tiles() as f32
+            || (box_aabb.y + box_aabb.height) > self.height_tiles() as f32
+        {
+            return true;
+        }
+        let min_tx = box_aabb.x.floor() as u32;
+        let max_tx = ((box_aabb.x + box_aabb.width - 0.0001).max(0.0)).floor() as u32;
+        let min_ty = box_aabb.y.floor() as u32;
+        let max_ty = ((box_aabb.y + box_aabb.height - 0.0001).max(0.0)).floor() as u32;
+
+        for ty in min_ty..=max_ty {
+            for tx in min_tx..=max_tx {
+                if self
+                    .get_tile(tx, ty)
+                    .map(TileCell::is_solid)
+                    .unwrap_or(true)
+                {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    /// Sweeps `body` by `(dx, dy)` in bounded sub-steps (`<= 0.25` tiles/step) along X then Y,
+    /// clamping velocity limits and resolving solid tile collisions deterministically.
+    pub fn move_and_collide(
+        &self,
+        mut body: Aabb2D,
+        dx: f32,
+        dy: f32,
+    ) -> ComfortResult<(Aabb2D, bool)> {
+        if !dx.is_finite() || !dy.is_finite() || dx.abs() > 16.0 || dy.abs() > 16.0 {
+            return Err(ComfortError::validation(
+                "movement delta exceeds per-tick speed sanity bound (16 tiles)",
+            ));
+        }
+        let mut collided = false;
+        let steps = ((dx.abs().max(dy.abs()) / 0.25).ceil() as usize).clamp(1, 64);
+        let step_x = dx / (steps as f32);
+        let step_y = dy / (steps as f32);
+
+        for _ in 0..steps {
+            if step_x != 0.0 {
+                let candidate_x = Aabb2D {
+                    x: body.x + step_x,
+                    ..body
+                };
+                if self.intersects_solid(candidate_x) {
+                    collided = true;
+                } else {
+                    body = candidate_x;
+                }
+            }
+            if step_y != 0.0 {
+                let candidate_y = Aabb2D {
+                    y: body.y + step_y,
+                    ..body
+                };
+                if self.intersects_solid(candidate_y) {
+                    collided = true;
+                } else {
+                    body = candidate_y;
+                }
+            }
+        }
+        Ok((body, collided))
+    }
+
+    /// Serializes the entire world deterministically to JSON snapshot bytes.
+    pub fn to_snapshot_bytes(&self) -> ComfortResult<Vec<u8>> {
+        serde_json::to_vec(self)
+            .map_err(|e| ComfortError::storage(format!("world snapshot encode failed: {e}")))
+    }
+
+    /// Restores a world instance from snapshot bytes.
+    pub fn from_snapshot_bytes(bytes: &[u8], interest_radius_chunks: u16) -> ComfortResult<Self> {
+        let mut world: Self = serde_json::from_slice(bytes)
+            .map_err(|e| ComfortError::storage(format!("world snapshot decode failed: {e}")))?;
+        world.rebuild_interest_config(interest_radius_chunks);
+        Ok(world)
+    }
+}
+
+/// Structure-of-Arrays (SoA) batch radial distance filter (P2/P4 vectorizable hotspot kernel with
+/// guaranteed bit-exact scalar reference implementation).
+pub fn filter_entities_within_radius_soa(
+    xs: &[f32],
+    ys: &[f32],
+    origin_x: f32,
+    origin_y: f32,
+    radius: f32,
+) -> Vec<usize> {
+    let n = xs.len().min(ys.len());
+    let r2 = radius * radius;
+    let mut matches = Vec::new();
+
+    // Process 4-wide chunks cleanly so LLVM auto-vectorizes to NEON/AVX2 while staying 100% safe Rust:
+    let chunks4 = n / 4;
+    for c in 0..chunks4 {
+        let base = c * 4;
+        let dx0 = xs[base] - origin_x;
+        let dy0 = ys[base] - origin_y;
+        let dx1 = xs[base + 1] - origin_x;
+        let dy1 = ys[base + 1] - origin_y;
+        let dx2 = xs[base + 2] - origin_x;
+        let dy2 = ys[base + 2] - origin_y;
+        let dx3 = xs[base + 3] - origin_x;
+        let dy3 = ys[base + 3] - origin_y;
+
+        if dx0 * dx0 + dy0 * dy0 <= r2 {
+            matches.push(base);
+        }
+        if dx1 * dx1 + dy1 * dy1 <= r2 {
+            matches.push(base + 1);
+        }
+        if dx2 * dx2 + dy2 * dy2 <= r2 {
+            matches.push(base + 2);
+        }
+        if dx3 * dx3 + dy3 * dy3 <= r2 {
+            matches.push(base + 3);
+        }
+    }
+    for i in (chunks4 * 4)..n {
+        let dx = xs[i] - origin_x;
+        let dy = ys[i] - origin_y;
+        if dx * dx + dy * dy <= r2 {
+            matches.push(i);
+        }
+    }
+    matches
+}

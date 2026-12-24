@@ -1,0 +1,24 @@
+name: Security & Supply Chain Audit
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "0 4 * * 1"
+
+permissions:
+  contents: read
+
+jobs:
+  cargo-deny-and-audit:
+    name: License, Advisory & Dependency Policy
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: EmbarkStudios/cargo-deny-action@f9347c9fb6a8ceb9fd0ad4fd2ff1ffce72e45266 # v2.0.5
+        with:
+          arguments: check advisories bans licenses sources
+      - uses: rustsec/audit-check@6972736d7c4f5be7fde7cefd3bae1be7ef2be7c0 # v2.0.0
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}

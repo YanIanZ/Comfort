@@ -1,0 +1,12 @@
+{
+  "fixture_name": "spawn_hub_v1",
+  "world_id": "SPAWN_HUB",
+  "chunk_size": 8,
+  "width_chunks": 2,
+  "height_chunks": 2,
+  "solid_platforms": [
+    { "tx": 3, "ty": 10, "item_id": 2 },
+    { "tx": 4, "ty": 10, "item_id": 2 },
+    { "tx": 5, "ty": 10, "item_id": 2 }
+  ]
+}

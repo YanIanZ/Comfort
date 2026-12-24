@@ -1,0 +1,20 @@
+[package]
+name = "comfort-benches"
+description = "Reproducible P0-P6 benchmark harness measuring startup, RSS, tick p50/p95/p99, transport codecs, spatial AOI kernels, Shield, and storage latency"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "comfort-bench"
+path = "src/main.rs"
+
+[dependencies]
+bytes.workspace = true
+comfort = { workspace = true, features = ["standard", "testkit"] }
+tokio.workspace = true

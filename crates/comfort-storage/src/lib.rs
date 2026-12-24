@@ -1,0 +1,955 @@
+#![forbid(unsafe_code)]
+//! # `comfort-storage`
+//!
+//! Persistence contracts, optimistic concurrency control, idempotent double-entry economy ledger,
+//! actor authorization, audit logging, and SHA-256 checksummed Write-Ahead Log (WAL) crash recovery.
+
+use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::fs::{File, OpenOptions};
+use std::future::Future;
+use std::io::{BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
+use std::pin::Pin;
+use std::sync::Mutex;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use base64::Engine as _;
+use bytes::Bytes;
+use comfort_core::{AccountId, ComfortError, ComfortResult, IdempotencyKey, VersionToken};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+/// Boxed `Send` future type enabling dynamic dispatch (`Arc<dyn KeyValueStore>`) without proc-macros.
+pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+fn now_unix_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+        .unwrap_or(0)
+}
+
+/// Authenticated principal executing a storage or economy operation.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum StorageActor {
+    /// Trusted internal engine authority (quest rewards, system settlement).
+    System,
+    /// Authenticated operator/administrator with explicit audit subject.
+    Admin {
+        /// Redacted/pseudonymous operator ID.
+        subject: String,
+    },
+    /// Authenticated player acting on their own resources.
+    Player {
+        /// Player's persistent account ID.
+        account_id: AccountId,
+    },
+}
+
+impl StorageActor {
+    /// Verifies permission to mint (`credit`) currency into an account.
+    pub fn authorize_credit(&self) -> ComfortResult<()> {
+        match self {
+            Self::System | Self::Admin { .. } => Ok(()),
+            Self::Player { .. } => Err(ComfortError::forbidden(
+                "player actors are forbidden from minting currency",
+            )),
+        }
+    }
+
+    /// Verifies permission to debit or transfer out of `source_account`.
+    pub fn authorize_debit(&self, source_account: AccountId) -> ComfortResult<()> {
+        match self {
+            Self::System | Self::Admin { .. } => Ok(()),
+            Self::Player { account_id } if *account_id == source_account => Ok(()),
+            Self::Player { .. } => Err(ComfortError::forbidden(
+                "player actor cannot debit another player's account",
+            )),
+        }
+    }
+}
+
+/// Immutable receipt returned by an executed (or idempotently replayed) economy mutation.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LedgerReceipt {
+    /// Monotonic ledger sequence ID.
+    pub tx_seq: u64,
+    /// Caller's idempotency key.
+    pub idempotency_key: IdempotencyKey,
+    /// Operation type (`credit`, `debit`, `transfer`).
+    pub kind: String,
+    /// Optional debited source account.
+    pub from_account: Option<AccountId>,
+    /// Optional credited destination account.
+    pub to_account: Option<AccountId>,
+    /// Positive integer amount transferred/mutated.
+    pub amount: u64,
+    /// Post-transaction balance of `from_account`, if applicable.
+    pub from_balance_after: Option<u64>,
+    /// Post-transaction balance of `to_account`, if applicable.
+    pub to_balance_after: Option<u64>,
+    /// UNIX timestamp in milliseconds.
+    pub timestamp_ms: u64,
+    /// True when returned from idempotency cache on a duplicate request.
+    pub replayed: bool,
+}
+
+/// Immutable audit record emitted for sensitive storage and economy mutations.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StorageAuditEntry {
+    /// Timestamp (ms).
+    pub timestamp_ms: u64,
+    /// Executing actor.
+    pub actor: StorageActor,
+    /// Operation slug (`economy.credit`, `economy.debit`, `economy.transfer`, `kv.put`, `kv.delete`).
+    pub action: String,
+    /// Resource identifier (`acct:42`, `world:SPAWN`, etc.).
+    pub resource: String,
+    /// Associated idempotency key if applicable.
+    pub idempotency_key: Option<String>,
+    /// Integrity digest (SHA-256 hex prefix) over receipt/payload.
+    pub digest_hex: String,
+}
+
+/// Object-safe async key-value store with optimistic concurrency (`VersionToken`).
+pub trait KeyValueStore: Send + Sync {
+    /// Fetches `(payload, version)` for `(namespace, key)`.
+    fn get<'a>(
+        &'a self,
+        namespace: &'a str,
+        key: &'a str,
+    ) -> BoxFuture<'a, ComfortResult<Option<(Bytes, VersionToken)>>>;
+
+    /// Inserts or updates `(namespace, key)` using Compare-And-Swap (`expected_version`).
+    fn put_cas<'a>(
+        &'a self,
+        actor: StorageActor,
+        namespace: &'a str,
+        key: &'a str,
+        value: Bytes,
+        expected_version: Option<VersionToken>,
+    ) -> BoxFuture<'a, ComfortResult<VersionToken>>;
+
+    /// Deletes `(namespace, key)`, returning `true` if a record existed.
+    fn delete<'a>(
+        &'a self,
+        actor: StorageActor,
+        namespace: &'a str,
+        key: &'a str,
+    ) -> BoxFuture<'a, ComfortResult<bool>>;
+
+    /// Lists up to `limit` keys in `namespace` matching `prefix` in lexicographical order.
+    fn list_keys<'a>(
+        &'a self,
+        namespace: &'a str,
+        prefix: &'a str,
+        limit: usize,
+    ) -> BoxFuture<'a, ComfortResult<Vec<String>>>;
+}
+
+/// Object-safe async double-entry/atomic economy ledger with idempotency and authorization guards.
+pub trait EconomyLedger: Send + Sync {
+    /// Queries the current integer balance of `account`.
+    fn balance(&self, account: AccountId) -> BoxFuture<'_, ComfortResult<u64>>;
+
+    /// Credits (mints) `amount` (`> 0`) into `to_account`. Requires `System` or `Admin` actor.
+    fn credit<'a>(
+        &'a self,
+        actor: StorageActor,
+        to_account: AccountId,
+        amount: u64,
+        idempotency_key: IdempotencyKey,
+        reason: &'a str,
+    ) -> BoxFuture<'a, ComfortResult<LedgerReceipt>>;
+
+    /// Debits (burns/spends) `amount` (`> 0`) from `from_account`, failing on insufficient funds.
+    fn debit<'a>(
+        &'a self,
+        actor: StorageActor,
+        from_account: AccountId,
+        amount: u64,
+        idempotency_key: IdempotencyKey,
+        reason: &'a str,
+    ) -> BoxFuture<'a, ComfortResult<LedgerReceipt>>;
+
+    /// Atomically transfers `amount` (`> 0`) from `from_account` to `to_account`.
+    fn transfer<'a>(
+        &'a self,
+        actor: StorageActor,
+        from_account: AccountId,
+        to_account: AccountId,
+        amount: u64,
+        idempotency_key: IdempotencyKey,
+        reason: &'a str,
+    ) -> BoxFuture<'a, ComfortResult<LedgerReceipt>>;
+
+    /// Returns recent storage/economy audit entries (up to `limit`).
+    fn recent_audits(&self, limit: usize) -> BoxFuture<'_, ComfortResult<Vec<StorageAuditEntry>>>;
+}
+
+fn validate_namespace_key(namespace: &str, key: &str) -> ComfortResult<()> {
+    if namespace.is_empty() || namespace.len() > 64 {
+        return Err(ComfortError::validation("namespace length must be 1..=64"));
+    }
+    if key.is_empty() || key.len() > 256 {
+        return Err(ComfortError::validation("key length must be 1..=256"));
+    }
+    Ok(())
+}
+
+fn short_sha256_hex(data: &[u8]) -> String {
+    let digest = Sha256::digest(data);
+    let mut out = String::with_capacity(16);
+    for b in &digest[..8] {
+        use std::fmt::Write as _;
+        let _ = write!(out, "{b:02x}");
+    }
+    out
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+enum WalRecordPayload {
+    KvPut {
+        actor: StorageActor,
+        namespace: String,
+        key: String,
+        value_b64: String,
+        version: VersionToken,
+    },
+    KvDelete {
+        actor: StorageActor,
+        namespace: String,
+        key: String,
+    },
+    EconomyTx {
+        actor: StorageActor,
+        receipt: LedgerReceipt,
+        reason: String,
+    },
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct WalEnvelope {
+    seq: u64,
+    sha256: String,
+    payload_json: String,
+}
+
+#[derive(Debug, Default)]
+struct CoreState {
+    kv: BTreeMap<(String, String), (Bytes, VersionToken)>,
+    balances: HashMap<AccountId, u64>,
+    receipts: HashMap<IdempotencyKey, LedgerReceipt>,
+    receipt_order: VecDeque<IdempotencyKey>,
+    audits: VecDeque<StorageAuditEntry>,
+    next_tx_seq: u64,
+    next_wal_seq: u64,
+    wal_file: Option<File>,
+}
+
+const MAX_CACHED_RECEIPTS: usize = 32_768;
+const MAX_CACHED_AUDITS: usize = 8_192;
+
+impl CoreState {
+    fn record_audit(&mut self, entry: StorageAuditEntry) {
+        if self.audits.len() >= MAX_CACHED_AUDITS {
+            self.audits.pop_front();
+        }
+        self.audits.push_back(entry);
+    }
+
+    fn record_receipt(&mut self, receipt: LedgerReceipt) {
+        if self.receipts.len() >= MAX_CACHED_RECEIPTS {
+            if let Some(oldest) = self.receipt_order.pop_front() {
+                self.receipts.remove(&oldest);
+            }
+        }
+        self.receipt_order
+            .push_back(receipt.idempotency_key.clone());
+        self.receipts
+            .insert(receipt.idempotency_key.clone(), receipt);
+    }
+
+    fn append_wal(&mut self, payload: &WalRecordPayload) -> ComfortResult<()> {
+        let Some(file) = self.wal_file.as_mut() else {
+            return Ok(());
+        };
+        let payload_json = serde_json::to_string(payload)
+            .map_err(|e| ComfortError::storage(format!("WAL serialize failed: {e}")))?;
+        let digest = Sha256::digest(payload_json.as_bytes());
+        let mut sha_hex = String::with_capacity(64);
+        for b in digest {
+            use std::fmt::Write as _;
+            let _ = write!(sha_hex, "{b:02x}");
+        }
+        self.next_wal_seq += 1;
+        let env = WalEnvelope {
+            seq: self.next_wal_seq,
+            sha256: sha_hex,
+            payload_json,
+        };
+        let mut line = serde_json::to_vec(&env)
+            .map_err(|e| ComfortError::storage(format!("WAL envelope encode failed: {e}")))?;
+        line.push(b'\n');
+        file.write_all(&line)
+            .and_then(|()| file.sync_data())
+            .map_err(|e| ComfortError::storage(format!("WAL fsync failed: {e}")))?;
+        Ok(())
+    }
+
+    fn apply_replayed_payload(&mut self, payload: WalRecordPayload) -> ComfortResult<()> {
+        match payload {
+            WalRecordPayload::KvPut {
+                actor,
+                namespace,
+                key,
+                value_b64,
+                version,
+            } => {
+                let raw = base64::engine::general_purpose::STANDARD
+                    .decode(value_b64)
+                    .map_err(|e| ComfortError::storage(format!("corrupt WAL base64: {e}")))?;
+                let digest = short_sha256_hex(&raw);
+                self.kv.insert(
+                    (namespace.clone(), key.clone()),
+                    (Bytes::from(raw), version),
+                );
+                self.record_audit(StorageAuditEntry {
+                    timestamp_ms: 0,
+                    actor,
+                    action: "kv.put".into(),
+                    resource: format!("{namespace}:{key}"),
+                    idempotency_key: None,
+                    digest_hex: digest,
+                });
+            }
+            WalRecordPayload::KvDelete {
+                actor,
+                namespace,
+                key,
+            } => {
+                self.kv.remove(&(namespace.clone(), key.clone()));
+                self.record_audit(StorageAuditEntry {
+                    timestamp_ms: 0,
+                    actor,
+                    action: "kv.delete".into(),
+                    resource: format!("{namespace}:{key}"),
+                    idempotency_key: None,
+                    digest_hex: "deleted".into(),
+                });
+            }
+            WalRecordPayload::EconomyTx {
+                actor,
+                receipt,
+                reason,
+            } => {
+                if let (Some(from), Some(bal)) = (receipt.from_account, receipt.from_balance_after)
+                {
+                    self.balances.insert(from, bal);
+                }
+                if let (Some(to), Some(bal)) = (receipt.to_account, receipt.to_balance_after) {
+                    self.balances.insert(to, bal);
+                }
+                self.next_tx_seq = self.next_tx_seq.max(receipt.tx_seq);
+                let digest = short_sha256_hex(reason.as_bytes());
+                self.record_audit(StorageAuditEntry {
+                    timestamp_ms: receipt.timestamp_ms,
+                    actor,
+                    action: format!("economy.{}", receipt.kind),
+                    resource: format!(
+                        "from={:?},to={:?}",
+                        receipt.from_account, receipt.to_account
+                    ),
+                    idempotency_key: Some(receipt.idempotency_key.to_string()),
+                    digest_hex: digest,
+                });
+                self.record_receipt(receipt);
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Built-in durable SHA-256 Write-Ahead Log (`WalStorage`) and zero-setup in-memory storage engine.
+#[derive(Debug)]
+pub struct WalStorage {
+    path: Option<PathBuf>,
+    recovered_records: usize,
+    discarded_corrupt_tail: usize,
+    state: Mutex<CoreState>,
+}
+
+impl WalStorage {
+    /// Creates an ephemeral in-memory storage instance.
+    pub fn in_memory() -> Self {
+        Self {
+            path: None,
+            recovered_records: 0,
+            discarded_corrupt_tail: 0,
+            state: Mutex::new(CoreState::default()),
+        }
+    }
+
+    /// Opens or creates a crash-recoverable SHA-256 checksummed WAL file on disk.
+    pub fn open_wal(path: impl AsRef<Path>) -> ComfortResult<Self> {
+        let wal_path = path.as_ref().to_path_buf();
+        if let Some(parent) = wal_path.parent() {
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent).map_err(|e| {
+                    ComfortError::storage(format!("failed creating WAL parent dir: {e}"))
+                })?;
+            }
+        }
+
+        let mut core = CoreState::default();
+        let mut recovered = 0usize;
+        let mut discarded_tail = 0usize;
+
+        if wal_path.exists() {
+            let reader_file = File::open(&wal_path)
+                .map_err(|e| ComfortError::storage(format!("failed opening WAL: {e}")))?;
+            let reader = BufReader::new(reader_file);
+            let lines: Vec<String> = reader
+                .lines()
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|e| ComfortError::storage(format!("failed reading WAL lines: {e}")))?;
+
+            for (idx, line) in lines.iter().enumerate() {
+                if line.trim().is_empty() {
+                    continue;
+                }
+                let is_last = idx + 1 == lines.len();
+                let parsed_env: Result<WalEnvelope, _> = serde_json::from_str(line);
+                let Ok(env) = parsed_env else {
+                    if is_last {
+                        discarded_tail += 1;
+                        break;
+                    }
+                    return Err(ComfortError::storage(format!(
+                        "corrupt WAL record in middle of log at line {}",
+                        idx + 1
+                    )));
+                };
+
+                let digest = Sha256::digest(env.payload_json.as_bytes());
+                let mut actual_hex = String::with_capacity(64);
+                for b in digest {
+                    use std::fmt::Write as _;
+                    let _ = write!(actual_hex, "{b:02x}");
+                }
+                if actual_hex != env.sha256 {
+                    if is_last {
+                        discarded_tail += 1;
+                        break;
+                    }
+                    return Err(ComfortError::storage(format!(
+                        "WAL SHA-256 mismatch at seq {}",
+                        env.seq
+                    )));
+                }
+
+                let payload: WalRecordPayload = serde_json::from_str(&env.payload_json)
+                    .map_err(|e| ComfortError::storage(format!("invalid WAL payload: {e}")))?;
+                core.next_wal_seq = core.next_wal_seq.max(env.seq);
+                core.apply_replayed_payload(payload)?;
+                recovered += 1;
+            }
+        }
+
+        let append_file = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&wal_path)
+            .map_err(|e| ComfortError::storage(format!("failed opening WAL for append: {e}")))?;
+        core.wal_file = Some(append_file);
+
+        Ok(Self {
+            path: Some(wal_path),
+            recovered_records: recovered,
+            discarded_corrupt_tail: discarded_tail,
+            state: Mutex::new(core),
+        })
+    }
+
+    /// Number of committed WAL frames replayed on startup.
+    pub fn recovered_records(&self) -> usize {
+        self.recovered_records
+    }
+
+    /// Number of partial crash-tail fragments safely discarded at EOF on startup.
+    pub fn discarded_corrupt_tail(&self) -> usize {
+        self.discarded_corrupt_tail
+    }
+
+    /// Underlying WAL file path if backed by disk.
+    pub fn path(&self) -> Option<&Path> {
+        self.path.as_deref()
+    }
+}
+
+impl KeyValueStore for WalStorage {
+    fn get<'a>(
+        &'a self,
+        namespace: &'a str,
+        key: &'a str,
+    ) -> BoxFuture<'a, ComfortResult<Option<(Bytes, VersionToken)>>> {
+        Box::pin(async move {
+            validate_namespace_key(namespace, key)?;
+            let guard = match self.state.lock() {
+                Ok(g) => g,
+                Err(p) => p.into_inner(),
+            };
+            Ok(guard
+                .kv
+                .get(&(namespace.to_owned(), key.to_owned()))
+                .cloned())
+        })
+    }
+
+    fn put_cas<'a>(
+        &'a self,
+        actor: StorageActor,
+        namespace: &'a str,
+        key: &'a str,
+        value: Bytes,
+        expected_version: Option<VersionToken>,
+    ) -> BoxFuture<'a, ComfortResult<VersionToken>> {
+        Box::pin(async move {
+            validate_namespace_key(namespace, key)?;
+            if value.len() > 4 * 1024 * 1024 {
+                return Err(ComfortError::limit_exceeded("KV value exceeds 4 MiB limit"));
+            }
+            let mut guard = match self.state.lock() {
+                Ok(g) => g,
+                Err(p) => p.into_inner(),
+            };
+            let current_ver = guard
+                .kv
+                .get(&(namespace.to_owned(), key.to_owned()))
+                .map(|(_, v)| *v)
+                .unwrap_or(VersionToken::INITIAL);
+            if let Some(expected) = expected_version {
+                if current_ver != expected {
+                    return Err(ComfortError::conflict(format!(
+                        "CAS conflict on {namespace}:{key}: expected {:?}, found {:?}",
+                        expected, current_ver
+                    )));
+                }
+            }
+            let new_ver = current_ver.increment();
+            let wal_rec = WalRecordPayload::KvPut {
+                actor: actor.clone(),
+                namespace: namespace.to_owned(),
+                key: key.to_owned(),
+                value_b64: base64::engine::general_purpose::STANDARD.encode(&value),
+                version: new_ver,
+            };
+            guard.append_wal(&wal_rec)?;
+            let digest = short_sha256_hex(&value);
+            guard
+                .kv
+                .insert((namespace.to_owned(), key.to_owned()), (value, new_ver));
+            guard.record_audit(StorageAuditEntry {
+                timestamp_ms: now_unix_ms(),
+                actor,
+                action: "kv.put".into(),
+                resource: format!("{namespace}:{key}"),
+                idempotency_key: None,
+                digest_hex: digest,
+            });
+            Ok(new_ver)
+        })
+    }
+
+    fn delete<'a>(
+        &'a self,
+        actor: StorageActor,
+        namespace: &'a str,
+        key: &'a str,
+    ) -> BoxFuture<'a, ComfortResult<bool>> {
+        Box::pin(async move {
+            validate_namespace_key(namespace, key)?;
+            let mut guard = match self.state.lock() {
+                Ok(g) => g,
+                Err(p) => p.into_inner(),
+            };
+            let existed = guard
+                .kv
+                .contains_key(&(namespace.to_owned(), key.to_owned()));
+            if existed {
+                let wal_rec = WalRecordPayload::KvDelete {
+                    actor: actor.clone(),
+                    namespace: namespace.to_owned(),
+                    key: key.to_owned(),
+                };
+                guard.append_wal(&wal_rec)?;
+                guard.kv.remove(&(namespace.to_owned(), key.to_owned()));
+                guard.record_audit(StorageAuditEntry {
+                    timestamp_ms: now_unix_ms(),
+                    actor,
+                    action: "kv.delete".into(),
+                    resource: format!("{namespace}:{key}"),
+                    idempotency_key: None,
+                    digest_hex: "deleted".into(),
+                });
+            }
+            Ok(existed)
+        })
+    }
+
+    fn list_keys<'a>(
+        &'a self,
+        namespace: &'a str,
+        prefix: &'a str,
+        limit: usize,
+    ) -> BoxFuture<'a, ComfortResult<Vec<String>>> {
+        Box::pin(async move {
+            if namespace.is_empty() {
+                return Err(ComfortError::validation("namespace must not be empty"));
+            }
+            let guard = match self.state.lock() {
+                Ok(g) => g,
+                Err(p) => p.into_inner(),
+            };
+            let ns = namespace.to_owned();
+            let keys = guard
+                .kv
+                .range((ns.clone(), prefix.to_owned())..)
+                .take_while(|((n, k), _)| n == &ns && k.starts_with(prefix))
+                .take(limit.clamp(1, 10_000))
+                .map(|((_, k), _)| k.clone())
+                .collect();
+            Ok(keys)
+        })
+    }
+}
+
+impl EconomyLedger for WalStorage {
+    fn balance(&self, account: AccountId) -> BoxFuture<'_, ComfortResult<u64>> {
+        Box::pin(async move {
+            let guard = match self.state.lock() {
+                Ok(g) => g,
+                Err(p) => p.into_inner(),
+            };
+            Ok(guard.balances.get(&account).copied().unwrap_or(0))
+        })
+    }
+
+    fn credit<'a>(
+        &'a self,
+        actor: StorageActor,
+        to_account: AccountId,
+        amount: u64,
+        idempotency_key: IdempotencyKey,
+        reason: &'a str,
+    ) -> BoxFuture<'a, ComfortResult<LedgerReceipt>> {
+        Box::pin(async move {
+            actor.authorize_credit()?;
+            if amount == 0 {
+                return Err(ComfortError::validation("credit amount must be > 0"));
+            }
+            let mut guard = match self.state.lock() {
+                Ok(g) => g,
+                Err(p) => p.into_inner(),
+            };
+            if let Some(existing) = guard.receipts.get(&idempotency_key) {
+                let mut replayed = existing.clone();
+                replayed.replayed = true;
+                return Ok(replayed);
+            }
+            let prev = guard.balances.get(&to_account).copied().unwrap_or(0);
+            let next = prev
+                .checked_add(amount)
+                .ok_or_else(|| ComfortError::limit_exceeded("account balance overflow"))?;
+            let tx_seq = guard.next_tx_seq + 1;
+            let ts = now_unix_ms();
+            let receipt = LedgerReceipt {
+                tx_seq,
+                idempotency_key: idempotency_key.clone(),
+                kind: "credit".into(),
+                from_account: None,
+                to_account: Some(to_account),
+                amount,
+                from_balance_after: None,
+                to_balance_after: Some(next),
+                timestamp_ms: ts,
+                replayed: false,
+            };
+            guard.append_wal(&WalRecordPayload::EconomyTx {
+                actor: actor.clone(),
+                receipt: receipt.clone(),
+                reason: reason.to_owned(),
+            })?;
+            guard.next_tx_seq = tx_seq;
+            guard.balances.insert(to_account, next);
+            guard.record_audit(StorageAuditEntry {
+                timestamp_ms: ts,
+                actor,
+                action: "economy.credit".into(),
+                resource: to_account.to_string(),
+                idempotency_key: Some(idempotency_key.to_string()),
+                digest_hex: short_sha256_hex(reason.as_bytes()),
+            });
+            guard.record_receipt(receipt.clone());
+            Ok(receipt)
+        })
+    }
+
+    fn debit<'a>(
+        &'a self,
+        actor: StorageActor,
+        from_account: AccountId,
+        amount: u64,
+        idempotency_key: IdempotencyKey,
+        reason: &'a str,
+    ) -> BoxFuture<'a, ComfortResult<LedgerReceipt>> {
+        Box::pin(async move {
+            actor.authorize_debit(from_account)?;
+            if amount == 0 {
+                return Err(ComfortError::validation("debit amount must be > 0"));
+            }
+            let mut guard = match self.state.lock() {
+                Ok(g) => g,
+                Err(p) => p.into_inner(),
+            };
+            if let Some(existing) = guard.receipts.get(&idempotency_key) {
+                let mut replayed = existing.clone();
+                replayed.replayed = true;
+                return Ok(replayed);
+            }
+            let prev = guard.balances.get(&from_account).copied().unwrap_or(0);
+            let next = prev
+                .checked_sub(amount)
+                .ok_or_else(|| ComfortError::conflict("insufficient funds"))?;
+            let tx_seq = guard.next_tx_seq + 1;
+            let ts = now_unix_ms();
+            let receipt = LedgerReceipt {
+                tx_seq,
+                idempotency_key: idempotency_key.clone(),
+                kind: "debit".into(),
+                from_account: Some(from_account),
+                to_account: None,
+                amount,
+                from_balance_after: Some(next),
+                to_balance_after: None,
+                timestamp_ms: ts,
+                replayed: false,
+            };
+            guard.append_wal(&WalRecordPayload::EconomyTx {
+                actor: actor.clone(),
+                receipt: receipt.clone(),
+                reason: reason.to_owned(),
+            })?;
+            guard.next_tx_seq = tx_seq;
+            guard.balances.insert(from_account, next);
+            guard.record_audit(StorageAuditEntry {
+                timestamp_ms: ts,
+                actor,
+                action: "economy.debit".into(),
+                resource: from_account.to_string(),
+                idempotency_key: Some(idempotency_key.to_string()),
+                digest_hex: short_sha256_hex(reason.as_bytes()),
+            });
+            guard.record_receipt(receipt.clone());
+            Ok(receipt)
+        })
+    }
+
+    fn transfer<'a>(
+        &'a self,
+        actor: StorageActor,
+        from_account: AccountId,
+        to_account: AccountId,
+        amount: u64,
+        idempotency_key: IdempotencyKey,
+        reason: &'a str,
+    ) -> BoxFuture<'a, ComfortResult<LedgerReceipt>> {
+        Box::pin(async move {
+            actor.authorize_debit(from_account)?;
+            if amount == 0 {
+                return Err(ComfortError::validation("transfer amount must be > 0"));
+            }
+            if from_account == to_account {
+                return Err(ComfortError::validation(
+                    "self-transfer between identical accounts is invalid",
+                ));
+            }
+            let mut guard = match self.state.lock() {
+                Ok(g) => g,
+                Err(p) => p.into_inner(),
+            };
+            if let Some(existing) = guard.receipts.get(&idempotency_key) {
+                let mut replayed = existing.clone();
+                replayed.replayed = true;
+                return Ok(replayed);
+            }
+            let from_prev = guard.balances.get(&from_account).copied().unwrap_or(0);
+            let to_prev = guard.balances.get(&to_account).copied().unwrap_or(0);
+            let from_next = from_prev
+                .checked_sub(amount)
+                .ok_or_else(|| ComfortError::conflict("insufficient funds for transfer"))?;
+            let to_next = to_prev
+                .checked_add(amount)
+                .ok_or_else(|| ComfortError::limit_exceeded("recipient balance overflow"))?;
+
+            let tx_seq = guard.next_tx_seq + 1;
+            let ts = now_unix_ms();
+            let receipt = LedgerReceipt {
+                tx_seq,
+                idempotency_key: idempotency_key.clone(),
+                kind: "transfer".into(),
+                from_account: Some(from_account),
+                to_account: Some(to_account),
+                amount,
+                from_balance_after: Some(from_next),
+                to_balance_after: Some(to_next),
+                timestamp_ms: ts,
+                replayed: false,
+            };
+            guard.append_wal(&WalRecordPayload::EconomyTx {
+                actor: actor.clone(),
+                receipt: receipt.clone(),
+                reason: reason.to_owned(),
+            })?;
+            guard.next_tx_seq = tx_seq;
+            guard.balances.insert(from_account, from_next);
+            guard.balances.insert(to_account, to_next);
+            guard.record_audit(StorageAuditEntry {
+                timestamp_ms: ts,
+                actor,
+                action: "economy.transfer".into(),
+                resource: format!("{from_account}->{to_account}"),
+                idempotency_key: Some(idempotency_key.to_string()),
+                digest_hex: short_sha256_hex(reason.as_bytes()),
+            });
+            guard.record_receipt(receipt.clone());
+            Ok(receipt)
+        })
+    }
+
+    fn recent_audits(&self, limit: usize) -> BoxFuture<'_, ComfortResult<Vec<StorageAuditEntry>>> {
+        Box::pin(async move {
+            let guard = match self.state.lock() {
+                Ok(g) => g,
+                Err(p) => p.into_inner(),
+            };
+            Ok(guard
+                .audits
+                .iter()
+                .rev()
+                .take(limit.min(1000))
+                .cloned()
+                .collect())
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn economy_enforces_idempotency_conservation_and_authorization() {
+        let store = WalStorage::in_memory();
+        let alice = AccountId::new(1).expect("id");
+        let bob = AccountId::new(2).expect("id");
+
+        assert!(store
+            .credit(
+                StorageActor::Player { account_id: alice },
+                alice,
+                1000,
+                IdempotencyKey::parse("mint-bad").expect("key"),
+                "hack"
+            )
+            .await
+            .is_err());
+
+        let r1 = store
+            .credit(
+                StorageActor::System,
+                alice,
+                1000,
+                IdempotencyKey::parse("mint-1").expect("key"),
+                "quest_reward",
+            )
+            .await
+            .expect("credit");
+        assert!(!r1.replayed);
+
+        let r1_dup = store
+            .credit(
+                StorageActor::System,
+                alice,
+                1000,
+                IdempotencyKey::parse("mint-1").expect("key"),
+                "quest_reward",
+            )
+            .await
+            .expect("replay");
+        assert!(r1_dup.replayed);
+        assert_eq!(store.balance(alice).await.expect("bal"), 1000);
+
+        store
+            .transfer(
+                StorageActor::Player { account_id: alice },
+                alice,
+                bob,
+                350,
+                IdempotencyKey::parse("trade-1").expect("key"),
+                "market_purchase",
+            )
+            .await
+            .expect("transfer");
+
+        assert_eq!(store.balance(alice).await.expect("alice"), 650);
+        assert_eq!(store.balance(bob).await.expect("bob"), 350);
+    }
+
+    #[tokio::test]
+    async fn wal_recovers_committed_state_and_discards_corrupt_crash_tail() {
+        let dir = std::env::temp_dir().join(format!("comfort_wal_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let wal_file = dir.join("state.wal");
+
+        let acct = AccountId::new(9).expect("acct");
+        {
+            let store = WalStorage::open_wal(&wal_file).expect("open wal");
+            store
+                .put_cas(
+                    StorageActor::System,
+                    "worlds",
+                    "SPAWN",
+                    Bytes::from_static(b"tile-data-v1"),
+                    Some(VersionToken::INITIAL),
+                )
+                .await
+                .expect("put");
+            store
+                .credit(
+                    StorageActor::System,
+                    acct,
+                    500,
+                    IdempotencyKey::parse("init-500").expect("key"),
+                    "seed",
+                )
+                .await
+                .expect("credit");
+        }
+
+        {
+            let mut f = OpenOptions::new()
+                .append(true)
+                .open(&wal_file)
+                .expect("append");
+            f.write_all(b"{\"seq\":99,\"sha256\":\"deadbeef\",\"payload_json\":\"{trunc")
+                .expect("corrupt tail");
+        }
+
+        let reopened = WalStorage::open_wal(&wal_file).expect("recover wal");
+        assert_eq!(reopened.recovered_records(), 2);
+        assert_eq!(reopened.discarded_corrupt_tail(), 1);
+        assert_eq!(reopened.balance(acct).await.expect("bal"), 500);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

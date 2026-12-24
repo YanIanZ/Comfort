@@ -1,0 +1,232 @@
+#![forbid(unsafe_code)]
+//! # `comfort-engine`
+//!
+//! Authoritative multiplayer simulation runtime and gameplay SDK (**C2, C3, C5, P1**):
+//! - [`runtime`]: Fixed-timestep [`ComfortEngine`] integrating modules, fair transport polling,
+//!   Shield hysteresis, Sentinel metrics, and graceful reverse-order shutdown.
+//! - [`world`]: Chunked 2D/grid [`WorldInstance`], O(1) [`SpatialInterestGrid`], swept [`Aabb2D`]
+//!   solid tile collision, snapshot save/load, and SoA batch radial filtering.
+//! - [`inventory`]: [`ItemRegistry`] and atomic conservation-safe [`Inventory`] operations.
+//! - [`gameplay`]: Typed [`CommandRouter`] with RBAC, validated declarative [`DialogSpec`] DSL,
+//!   bounded [`EventBus`], [`QuestTracker`], and tick-scheduled [`ScheduledActivity`].
+
+pub mod gameplay;
+pub mod inventory;
+pub mod runtime;
+pub mod world;
+
+pub use gameplay::{
+    ActivityPhase, CommandContext, CommandRouter, DialogBuilder, DialogSpec, DialogWidget,
+    EventBus, GameEvent, QuestDefinition, QuestTracker, ScheduledActivity,
+};
+pub use inventory::{Inventory, ItemDef, ItemRegistry, ItemStack};
+pub use runtime::{ComfortEngine, EngineState, PlayerEntity, TickReport};
+pub use world::{
+    filter_entities_within_radius_soa, Aabb2D, Chunk, SpatialInterestGrid, TileCell, TileFlags,
+    WorldInstance,
+};
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+
+    use comfort_core::{
+        AccountId, ComfortConfig, ItemId, PlayerId, QuestId, SessionId, SlugId, TickNumber, WorldId,
+    };
+    use comfort_security::auth::{AuthenticatedPrincipal, Permission, Role};
+
+    use super::*;
+
+    #[test]
+    fn world_collision_spatial_interest_and_snapshot_roundtrip_are_deterministic() {
+        let cfg = ComfortConfig::default();
+        let wid = WorldId::parse("SPAWN").expect("wid");
+        let mut world = WorldInstance::new(wid, &cfg.world);
+
+        // Place solid wall at (5, 10):
+        let wall_item = ItemId::new(2).expect("id");
+        world
+            .set_tile(5, 10, TileCell::solid(wall_item))
+            .expect("set wall");
+
+        // Sweep player from x=3.5 right by +3.0 along y=9.5 -> must collide against wall at x=5!
+        let start = Aabb2D::new(3.5, 9.5, 0.8, 1.8).expect("aabb");
+        let (end, collided) = world.move_and_collide(start, 3.0, 0.0).expect("move");
+        assert!(collided);
+        assert!(end.x + end.width <= 5.05);
+
+        // Spatial interest isolates nearby observers from far players:
+        let p_near = PlayerId::new(1).expect("p1");
+        let p_far = PlayerId::new(2).expect("p2");
+        world.interest_mut().upsert_player(p_near, 4.0, 10.0);
+        world.interest_mut().upsert_player(p_far, 110.0, 50.0);
+        let observers = world.interest().query_observers(5.0, 10.0);
+        assert_eq!(observers, vec![p_near]);
+
+        // Deterministic snapshot save/load preserves tiles:
+        let snap = world.to_snapshot_bytes().expect("save");
+        let loaded = WorldInstance::from_snapshot_bytes(&snap, cfg.world.interest_radius_chunks)
+            .expect("load");
+        assert!(loaded.get_tile(5, 10).expect("tile").is_solid());
+    }
+
+    #[test]
+    fn soa_batch_filter_matches_scalar_reference_across_odd_lengths() {
+        let xs = [0.0, 3.0, 10.0, -2.0, 4.0, 100.0, 1.5];
+        let ys = [0.0, 4.0, 10.0, 1.0, 3.0, -50.0, 1.5];
+        let got = filter_entities_within_radius_soa(&xs, &ys, 0.0, 0.0, 5.0);
+        let scalar: Vec<usize> = xs
+            .iter()
+            .zip(ys.iter())
+            .enumerate()
+            .filter_map(|(i, (&x, &y))| (x * x + y * y <= 25.0).then_some(i))
+            .collect();
+        assert_eq!(got, scalar);
+    }
+
+    #[test]
+    fn inventory_transfer_dialog_validation_and_commands_preserve_security_invariants() {
+        let mut reg = ItemRegistry::new();
+        let apple = ItemId::new(10).expect("id");
+        let badge = ItemId::new(11).expect("id");
+        reg.register(ItemDef {
+            id: apple,
+            slug: SlugId::parse("apple").expect("s"),
+            display_name: "Red Apple".into(),
+            max_stack: 10,
+            tradeable: true,
+            placeable_solid: false,
+        })
+        .expect("reg apple");
+        reg.register(ItemDef {
+            id: badge,
+            slug: SlugId::parse("staff_badge").expect("s"),
+            display_name: "Staff Badge".into(),
+            max_stack: 1,
+            tradeable: false,
+            placeable_solid: false,
+        })
+        .expect("reg badge");
+
+        let mut alice = Inventory::new(2).expect("inv");
+        let mut bob = Inventory::new(1).expect("inv");
+        alice
+            .try_add(&reg, apple, 15)
+            .expect("add 15 across 2 slots");
+        assert_eq!(alice.count_of(apple), 15);
+        // Overflow rejected without partial add:
+        assert!(alice.try_add(&reg, apple, 10).is_err());
+        assert_eq!(alice.count_of(apple), 15);
+
+        // Transfer > bob's 1-slot (max 10) capacity fails cleanly with ZERO loss on Alice!
+        assert!(alice.try_transfer_to(&mut bob, &reg, apple, 12).is_err());
+        assert_eq!(alice.count_of(apple), 15);
+        assert_eq!(bob.count_of(apple), 0);
+
+        alice
+            .try_transfer_to(&mut bob, &reg, apple, 8)
+            .expect("trade 8");
+        assert_eq!(alice.count_of(apple) + bob.count_of(apple), 15);
+
+        // Dialog submission rejects forged buttons and undeclared fields:
+        let dlg = DialogSpec::builder("shop_buy", "Buy Seeds")
+            .expect("b")
+            .label("Choose quantity")
+            .text_input("qty", "Quantity", 4, true)
+            .expect("in")
+            .button("confirm", "Purchase")
+            .expect("btn")
+            .build()
+            .expect("build");
+
+        let mut inputs = HashMap::new();
+        inputs.insert("qty".into(), "25".into());
+        dlg.validate_submission("confirm", &inputs).expect("valid");
+        assert!(dlg
+            .validate_submission("forged_admin_grant", &inputs)
+            .is_err());
+        inputs.insert("hidden_price_override".into(), "0".into());
+        assert!(dlg.validate_submission("confirm", &inputs).is_err());
+
+        // Command router enforces RBAC:
+        let mut router = CommandRouter::new();
+        router
+            .register(
+                "kick",
+                "/kick <player>",
+                Some(Permission::ModModerate),
+                |_, args| {
+                    Ok(format!(
+                        "kicked {}",
+                        args.first().copied().unwrap_or("none")
+                    ))
+                },
+            )
+            .expect("reg kick");
+
+        let player_ctx = CommandContext {
+            player_id: PlayerId::new(1).expect("p"),
+            principal: AuthenticatedPrincipal {
+                account_id: AccountId::new(1).expect("a"),
+                roles: vec![Role::Player],
+                expires_at_ms: 99_999,
+            },
+            world_id: WorldId::parse("SPAWN").expect("w"),
+            tick: TickNumber(1),
+        };
+        assert!(router.execute(&player_ctx, "/kick griefer").is_err());
+
+        let mut mod_ctx = player_ctx;
+        mod_ctx.principal.roles = vec![Role::Moderator];
+        assert_eq!(
+            router.execute(&mod_ctx, "/kick griefer").expect("mod ok"),
+            "kicked griefer"
+        );
+    }
+
+    #[test]
+    fn engine_step_tick_executes_quests_and_shutdown_cleanly() {
+        let mut engine = ComfortEngine::new(ComfortConfig::default()).expect("engine");
+        let qid = QuestId::parse("gather_wood").expect("qid");
+        engine
+            .state_mut()
+            .quests
+            .register_quest(QuestDefinition {
+                id: qid.clone(),
+                title: "Gather 5 Wood".into(),
+                target_progress: 5,
+                reward_coins: 100,
+                reward_item: None,
+            })
+            .expect("reg quest");
+
+        let acct = AccountId::new(1).expect("acct");
+        engine
+            .state_mut()
+            .quests
+            .record_progress(acct, &qid, 5)
+            .expect("prog");
+        let reward = engine
+            .state_mut()
+            .quests
+            .claim_reward(acct, &qid)
+            .expect("claim 1");
+        assert_eq!(reward.reward_coins, 100);
+        // Second claim blocked!
+        assert!(engine.state_mut().quests.claim_reward(acct, &qid).is_err());
+
+        let sess = SessionId::new(1).expect("s");
+        let wid = WorldId::parse("HUB").expect("w");
+        let pid = engine
+            .state_mut()
+            .spawn_player(sess, wid, 2.0, 2.0)
+            .expect("spawn");
+        engine.state_mut().move_player(pid, 1.0, 0.5).expect("move");
+
+        let report = engine.step_tick(50).expect("step");
+        assert_eq!(report.tick, TickNumber(0));
+        assert!(engine.metrics().is_ready());
+        engine.shutdown().expect("shutdown");
+        assert!(!engine.metrics().is_ready());
+    }
+}

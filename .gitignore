@@ -1,0 +1,35 @@
+# Build outputs
+/target/
+/fuzz/target/
+/docs/book/
+
+# Local runtime state & databases
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+/run/
+/data/
+/logs/
+
+# Secrets, certificates, and environment files (NEVER commit)
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.crt
+*.p12
+*.pfx
+!tests/fixtures/*.pem.example
+
+# OS & editor artifacts
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+.idea/
+.vscode/
+.claude/
+.workflow/

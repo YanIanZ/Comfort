@@ -1,0 +1,18 @@
+# Caddy Automatic ACME TLS Reverse-Proxy Example for Comfort Gateway
+# Requires `trusted_proxies = ["127.0.0.1/32"]` in Comfort configuration.
+# Note: UDP/ENet gameplay port 17091/udp connects directly to Comfort Engine (not via Caddy HTTP).
+
+game.example.invalid {
+    encode zstd gzip
+    request_body {
+        max_size 256KB
+    }
+    header {
+        Strict-Transport-Security "max-age=31536000; includeSubDomains"
+        X-Content-Type-Options "nosniff"
+        X-Frame-Options "DENY"
+    }
+    reverse_proxy 127.0.0.1:8080 {
+        header_up X-Forwarded-For {remote_host}
+    }
+}

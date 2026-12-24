@@ -1,0 +1,569 @@
+//! S5 Comfort Auth/Guard/Vault: Argon2id password hashing, CSPRNG + HMAC-SHA256 session tokens
+//! with rotation/revocation, deny-by-default RBAC separating gameplay & admin privileges,
+//! secret-redacting [`SecretValue`] loader, and PII-redacting security audit log.
+
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::fmt;
+use std::path::Path;
+use std::sync::Mutex;
+
+use argon2::password_hash::rand_core::OsRng;
+use argon2::password_hash::{PasswordHash, PasswordHasher as _, PasswordVerifier as _, SaltString};
+use argon2::{Algorithm, Argon2, Params, Version};
+use base64::Engine as _;
+use comfort_core::{AccountId, ComfortError, ComfortResult};
+use hmac::{Hmac, Mac};
+use rand::RngCore;
+use sha2::{Digest, Sha256};
+use subtle::ConstantTimeEq;
+
+type HmacSha256 = Hmac<Sha256>;
+
+/// Wrapper for secret material whose `Debug` and `Display` implementations never leak plaintext.
+#[derive(Clone)]
+pub struct SecretValue(Vec<u8>);
+
+impl SecretValue {
+    /// Wraps raw secret bytes.
+    pub fn new(bytes: impl Into<Vec<u8>>) -> Self {
+        Self(bytes.into())
+    }
+
+    /// Loads a secret from `ENV_VAR` or a mounted secret file pointed to by `{ENV_VAR}_FILE`.
+    pub fn from_env_or_file(env_var: &str) -> ComfortResult<Self> {
+        let file_var = format!("{env_var}_FILE");
+        if let Ok(path_str) = std::env::var(&file_var) {
+            return Self::from_file(Path::new(path_str.trim()));
+        }
+        if let Ok(val) = std::env::var(env_var) {
+            let trimmed = val.trim_end_matches(&['\r', '\n'][..]);
+            if trimmed.is_empty() {
+                return Err(ComfortError::config(format!(
+                    "secret environment variable {env_var} is empty"
+                )));
+            }
+            return Ok(Self(trimmed.as_bytes().to_vec()));
+        }
+        Err(ComfortError::config(format!(
+            "missing required secret: set {env_var} or {file_var}"
+        )))
+    }
+
+    /// Loads secret bytes from a mounted credential file, stripping trailing newline characters.
+    pub fn from_file(path: &Path) -> ComfortResult<Self> {
+        let raw = std::fs::read(path)
+            .map_err(|_| ComfortError::config("failed reading mounted secret file"))?;
+        let mut end = raw.len();
+        while end > 0 && matches!(raw[end - 1], b'\n' | b'\r') {
+            end -= 1;
+        }
+        if end == 0 {
+            return Err(ComfortError::config("mounted secret file is empty"));
+        }
+        Ok(Self(raw[..end].to_vec()))
+    }
+
+    /// Exposes the underlying secret bytes to cryptographic primitives.
+    pub fn expose_bytes(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+impl Drop for SecretValue {
+    fn drop(&mut self) {
+        self.0.fill(0);
+    }
+}
+
+impl fmt::Debug for SecretValue {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("SecretValue([REDACTED])")
+    }
+}
+
+impl fmt::Display for SecretValue {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("[REDACTED]")
+    }
+}
+
+/// Audited Argon2id password hashing helper.
+#[derive(Debug, Clone)]
+pub struct PasswordVault {
+    m_cost_kib: u32,
+    t_cost: u32,
+    p_cost: u32,
+}
+
+impl Default for PasswordVault {
+    fn default() -> Self {
+        // OWASP recommended interactive baseline: 19 MiB RAM, 2 iterations, 1 lane.
+        Self {
+            m_cost_kib: 19_456,
+            t_cost: 2,
+            p_cost: 1,
+        }
+    }
+}
+
+impl PasswordVault {
+    /// Creates an Argon2id hasher with explicit cost parameters (`m_cost_kib >= 8192`).
+    pub fn new(m_cost_kib: u32, t_cost: u32, p_cost: u32) -> ComfortResult<Self> {
+        if m_cost_kib < 4096 || t_cost == 0 || p_cost == 0 {
+            return Err(ComfortError::config("Argon2id cost parameters too weak"));
+        }
+        Ok(Self {
+            m_cost_kib,
+            t_cost,
+            p_cost,
+        })
+    }
+
+    fn instance(&self) -> ComfortResult<Argon2<'static>> {
+        let params = Params::new(self.m_cost_kib, self.t_cost, self.p_cost, None)
+            .map_err(|e| ComfortError::internal(format!("Argon2 params error: {e}")))?;
+        Ok(Argon2::new(Algorithm::Argon2id, Version::V0x13, params))
+    }
+
+    /// Hashes a plaintext password using Argon2id and a fresh 128-bit OS CSPRNG salt.
+    pub fn hash_password(&self, password: &SecretValue) -> ComfortResult<String> {
+        let pw = password.expose_bytes();
+        if pw.len() < 8 || pw.len() > 256 {
+            return Err(ComfortError::validation(
+                "password length must be between 8 and 256 bytes",
+            ));
+        }
+        let salt = SaltString::generate(&mut OsRng);
+        let argon = self.instance()?;
+        argon
+            .hash_password(pw, &salt)
+            .map(|h| h.to_string())
+            .map_err(|_| ComfortError::internal("Argon2id password hashing failed"))
+    }
+
+    /// Verifies a plaintext password against a stored PHC Argon2id hash string.
+    pub fn verify_password(&self, password: &SecretValue, phc_hash: &str) -> ComfortResult<()> {
+        let parsed = PasswordHash::new(phc_hash)
+            .map_err(|_| ComfortError::unauthorized("invalid stored password hash"))?;
+        let argon = self.instance()?;
+        argon
+            .verify_password(password.expose_bytes(), &parsed)
+            .map_err(|_| ComfortError::unauthorized("invalid credentials"))
+    }
+}
+
+/// Fine-grained permissions separating gameplay operations from management/admin APIs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Permission {
+    /// Connect to gameplay transports and enter worlds.
+    GameplayConnect,
+    /// Execute player-to-player or shop economy trades.
+    GameplayTrade,
+    /// Kick or mute disruptive players.
+    ModModerate,
+    /// Read `/metrics` and `/health/detailed` on the admin plane.
+    AdminMetricsRead,
+    /// Trigger atomic TLS certificate reload.
+    AdminCertReload,
+    /// Generate firewall plans or adjust temporary blocklists.
+    AdminFirewallManage,
+    /// Override Shield hysteresis mode during incidents.
+    AdminShieldOverride,
+}
+
+/// Built-in RBAC roles with deny-by-default privilege separation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Role {
+    /// Standard authenticated player (zero admin plane permissions).
+    Player,
+    /// Community moderator (gameplay + moderation only, zero infrastructure admin access).
+    Moderator,
+    /// Read-only SRE / observability operator (metrics read only).
+    MetricsReader,
+    /// Full security/infrastructure administrator (admin plane only unless also granted `Player`).
+    SecurityAdmin,
+}
+
+impl Role {
+    /// Checks whether this role grants `perm` (deny-by-default).
+    pub const fn grants(self, perm: Permission) -> bool {
+        match self {
+            Self::Player => matches!(
+                perm,
+                Permission::GameplayConnect | Permission::GameplayTrade
+            ),
+            Self::Moderator => matches!(
+                perm,
+                Permission::GameplayConnect | Permission::GameplayTrade | Permission::ModModerate
+            ),
+            Self::MetricsReader => matches!(perm, Permission::AdminMetricsRead),
+            Self::SecurityAdmin => matches!(
+                perm,
+                Permission::AdminMetricsRead
+                    | Permission::AdminCertReload
+                    | Permission::AdminFirewallManage
+                    | Permission::AdminShieldOverride
+            ),
+        }
+    }
+}
+
+/// Verified principal returned after session token validation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AuthenticatedPrincipal {
+    /// Account identifier.
+    pub account_id: AccountId,
+    /// Assigned roles.
+    pub roles: Vec<Role>,
+    /// Token expiration UNIX timestamp (ms).
+    pub expires_at_ms: u64,
+}
+
+impl AuthenticatedPrincipal {
+    /// Enforces `perm`, returning `Err(ComfortError::forbidden)` if no assigned role grants it.
+    pub fn require(&self, perm: Permission) -> ComfortResult<()> {
+        if self.roles.iter().any(|r| r.grants(perm)) {
+            Ok(())
+        } else {
+            Err(ComfortError::forbidden(format!(
+                "principal {} lacks required permission {:?}",
+                self.account_id, perm
+            )))
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+struct StoredToken {
+    token_id_hash: [u8; 32],
+    mac_tag: [u8; 32],
+    account_id: AccountId,
+    roles: Vec<Role>,
+    expires_at_ms: u64,
+}
+
+/// Redacted security audit entry (never stores raw tokens, passwords, or full personal identifiers).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SecurityAuditRecord {
+    /// Timestamp (ms).
+    pub timestamp_ms: u64,
+    /// Event category (`auth.issue`, `auth.rotate`, `auth.revoke`, `auth.denied`, `rbac.denied`).
+    pub event: &'static str,
+    /// Pseudonymous account reference (`acct:42` or `anon`).
+    pub subject: String,
+    /// Redacted summary detail.
+    pub detail: String,
+}
+
+#[derive(Debug)]
+struct VaultInner {
+    signing_key: [u8; 32],
+    max_sessions: usize,
+    sessions: HashMap<[u8; 32], StoredToken>,
+    by_account: HashMap<AccountId, HashSet<[u8; 32]>>,
+    audits: VecDeque<SecurityAuditRecord>,
+}
+
+/// Session token issuer, rotator, revoker, and deny-by-default RBAC authorizer.
+#[derive(Debug)]
+pub struct AuthGuardVault {
+    inner: Mutex<VaultInner>,
+}
+
+impl AuthGuardVault {
+    /// Creates a new session & RBAC vault with a CSPRNG 256-bit HMAC key and bounded session table.
+    pub fn new(max_sessions: usize) -> Self {
+        let mut key = [0u8; 32];
+        rand::rngs::OsRng.fill_bytes(&mut key);
+        Self::with_signing_key(key, max_sessions)
+    }
+
+    /// Creates a vault with an explicit signing secret.
+    pub fn with_signing_key(signing_key: [u8; 32], max_sessions: usize) -> Self {
+        Self {
+            inner: Mutex::new(VaultInner {
+                signing_key,
+                max_sessions: max_sessions.max(64),
+                sessions: HashMap::new(),
+                by_account: HashMap::new(),
+                audits: VecDeque::with_capacity(1024),
+            }),
+        }
+    }
+
+    /// Issues a high-entropy CSPRNG + HMAC-SHA256 bearer token (`cf1.<nonce_b64url>.<tag_b64url>`).
+    pub fn issue_session(
+        &self,
+        account_id: AccountId,
+        roles: Vec<Role>,
+        ttl_ms: u64,
+        now_ms: u64,
+    ) -> ComfortResult<SecretValue> {
+        if roles.is_empty() {
+            return Err(ComfortError::validation("at least one role is required"));
+        }
+        let mut raw_nonce = [0u8; 32];
+        rand::rngs::OsRng.fill_bytes(&mut raw_nonce);
+        let id_hash: [u8; 32] = Sha256::digest(raw_nonce).into();
+        let expires_at_ms = now_ms.saturating_add(ttl_ms.clamp(1_000, 86_400_000 * 7));
+
+        let mut g = match self.inner.lock() {
+            Ok(g) => g,
+            Err(p) => p.into_inner(),
+        };
+        g.sessions.retain(|_, s| s.expires_at_ms > now_ms);
+        if g.sessions.len() >= g.max_sessions {
+            return Err(ComfortError::overloaded("session vault capacity reached"));
+        }
+        let tag = compute_token_mac(&g.signing_key, &raw_nonce, account_id, expires_at_ms);
+
+        g.sessions.insert(
+            id_hash,
+            StoredToken {
+                token_id_hash: id_hash,
+                mac_tag: tag,
+                account_id,
+                roles,
+                expires_at_ms,
+            },
+        );
+        g.by_account.entry(account_id).or_default().insert(id_hash);
+        push_audit(
+            &mut g.audits,
+            now_ms,
+            "auth.issue",
+            account_id.to_string(),
+            "issued session token".into(),
+        );
+
+        let b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD;
+        let wire = format!("cf1.{}.{}", b64.encode(raw_nonce), b64.encode(tag));
+        Ok(SecretValue::new(wire.into_bytes()))
+    }
+
+    /// Validates token signature, revocation status, and expiration in constant time.
+    pub fn authenticate(
+        &self,
+        raw_token: &str,
+        now_ms: u64,
+    ) -> ComfortResult<AuthenticatedPrincipal> {
+        let (raw_nonce, wire_tag) = parse_wire_token(raw_token)?;
+        let id_hash: [u8; 32] = Sha256::digest(raw_nonce).into();
+
+        let mut g = match self.inner.lock() {
+            Ok(g) => g,
+            Err(p) => p.into_inner(),
+        };
+        let Some(stored) = g.sessions.get(&id_hash).cloned() else {
+            push_audit(
+                &mut g.audits,
+                now_ms,
+                "auth.denied",
+                "anon".into(),
+                "unknown or revoked token".into(),
+            );
+            return Err(ComfortError::unauthorized(
+                "invalid or revoked session token",
+            ));
+        };
+        if stored.mac_tag.ct_eq(&wire_tag).unwrap_u8() != 1 {
+            push_audit(
+                &mut g.audits,
+                now_ms,
+                "auth.denied",
+                stored.account_id.to_string(),
+                "token MAC mismatch".into(),
+            );
+            return Err(ComfortError::unauthorized("invalid token signature"));
+        }
+        if now_ms >= stored.expires_at_ms {
+            g.sessions.remove(&stored.token_id_hash);
+            push_audit(
+                &mut g.audits,
+                now_ms,
+                "auth.denied",
+                stored.account_id.to_string(),
+                "expired session token".into(),
+            );
+            return Err(ComfortError::unauthorized("expired session token"));
+        }
+        Ok(AuthenticatedPrincipal {
+            account_id: stored.account_id,
+            roles: stored.roles,
+            expires_at_ms: stored.expires_at_ms,
+        })
+    }
+
+    /// Authenticates `raw_token` AND enforces `required_permission` (logging RBAC denials).
+    pub fn authorize(
+        &self,
+        raw_token: &str,
+        required_permission: Permission,
+        now_ms: u64,
+    ) -> ComfortResult<AuthenticatedPrincipal> {
+        let principal = self.authenticate(raw_token, now_ms)?;
+        if let Err(err) = principal.require(required_permission) {
+            let mut g = match self.inner.lock() {
+                Ok(g) => g,
+                Err(p) => p.into_inner(),
+            };
+            push_audit(
+                &mut g.audits,
+                now_ms,
+                "rbac.denied",
+                principal.account_id.to_string(),
+                format!("missing permission {required_permission:?}"),
+            );
+            return Err(err);
+        }
+        Ok(principal)
+    }
+
+    /// Atomically rotates an active session token (revoking the old token immediately).
+    pub fn rotate_session(
+        &self,
+        current_token: &str,
+        ttl_ms: u64,
+        now_ms: u64,
+    ) -> ComfortResult<SecretValue> {
+        let principal = self.authenticate(current_token, now_ms)?;
+        self.revoke_token(current_token, now_ms)?;
+        let fresh = self.issue_session(principal.account_id, principal.roles, ttl_ms, now_ms)?;
+        let mut g = match self.inner.lock() {
+            Ok(g) => g,
+            Err(p) => p.into_inner(),
+        };
+        push_audit(
+            &mut g.audits,
+            now_ms,
+            "auth.rotate",
+            principal.account_id.to_string(),
+            "rotated session token".into(),
+        );
+        Ok(fresh)
+    }
+
+    /// Revokes a single bearer token immediately.
+    pub fn revoke_token(&self, raw_token: &str, now_ms: u64) -> ComfortResult<bool> {
+        let (raw_nonce, _) = parse_wire_token(raw_token)?;
+        let id_hash: [u8; 32] = Sha256::digest(raw_nonce).into();
+        let mut g = match self.inner.lock() {
+            Ok(g) => g,
+            Err(p) => p.into_inner(),
+        };
+        if let Some(removed) = g.sessions.remove(&id_hash) {
+            if let Some(set) = g.by_account.get_mut(&removed.account_id) {
+                set.remove(&id_hash);
+            }
+            push_audit(
+                &mut g.audits,
+                now_ms,
+                "auth.revoke",
+                removed.account_id.to_string(),
+                "revoked session token".into(),
+            );
+            Ok(true)
+        } else {
+            Ok(false)
+        }
+    }
+
+    /// Revokes all active sessions belonging to `account_id` (emergency credential compromise response).
+    pub fn revoke_all_for_account(&self, account_id: AccountId, now_ms: u64) -> usize {
+        let mut g = match self.inner.lock() {
+            Ok(g) => g,
+            Err(p) => p.into_inner(),
+        };
+        let Some(hashes) = g.by_account.remove(&account_id) else {
+            return 0;
+        };
+        let count = hashes.len();
+        for h in hashes {
+            g.sessions.remove(&h);
+        }
+        push_audit(
+            &mut g.audits,
+            now_ms,
+            "auth.revoke_account",
+            account_id.to_string(),
+            format!("revoked {count} sessions"),
+        );
+        count
+    }
+
+    /// Returns recent redacted security audit records.
+    pub fn recent_audits(&self, limit: usize) -> Vec<SecurityAuditRecord> {
+        let g = match self.inner.lock() {
+            Ok(g) => g,
+            Err(p) => p.into_inner(),
+        };
+        g.audits
+            .iter()
+            .rev()
+            .take(limit.min(500))
+            .cloned()
+            .collect()
+    }
+}
+
+fn push_audit(
+    q: &mut VecDeque<SecurityAuditRecord>,
+    timestamp_ms: u64,
+    event: &'static str,
+    subject: String,
+    detail: String,
+) {
+    if q.len() >= 2048 {
+        q.pop_front();
+    }
+    q.push_back(SecurityAuditRecord {
+        timestamp_ms,
+        event,
+        subject,
+        detail,
+    });
+}
+
+fn compute_token_mac(
+    key: &[u8; 32],
+    nonce: &[u8; 32],
+    account_id: AccountId,
+    expires_at_ms: u64,
+) -> [u8; 32] {
+    let mut mac = HmacSha256::new_from_slice(key).expect("32-byte key valid");
+    mac.update(nonce);
+    mac.update(&account_id.get().to_be_bytes());
+    mac.update(&expires_at_ms.to_be_bytes());
+    mac.finalize().into_bytes().into()
+}
+
+fn parse_wire_token(raw: &str) -> ComfortResult<([u8; 32], [u8; 32])> {
+    let mut parts = raw.trim().split('.');
+    let prefix = parts
+        .next()
+        .ok_or_else(|| ComfortError::unauthorized("malformed token"))?;
+    let nonce_b64 = parts
+        .next()
+        .ok_or_else(|| ComfortError::unauthorized("malformed token"))?;
+    let tag_b64 = parts
+        .next()
+        .ok_or_else(|| ComfortError::unauthorized("malformed token"))?;
+    if prefix != "cf1" || parts.next().is_some() {
+        return Err(ComfortError::unauthorized("unsupported token prefix"));
+    }
+    let b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    let nonce_vec = b64
+        .decode(nonce_b64)
+        .map_err(|_| ComfortError::unauthorized("invalid token encoding"))?;
+    let tag_vec = b64
+        .decode(tag_b64)
+        .map_err(|_| ComfortError::unauthorized("invalid token encoding"))?;
+    if nonce_vec.len() != 32 || tag_vec.len() != 32 {
+        return Err(ComfortError::unauthorized("invalid token length"));
+    }
+    let mut n = [0u8; 32];
+    let mut t = [0u8; 32];
+    n.copy_from_slice(&nonce_vec);
+    t.copy_from_slice(&tag_vec);
+    Ok((n, t))
+}

@@ -1,0 +1,15 @@
+[package]
+name = "comfort-example-sandbox-game"
+description = "Independent 2D tile sandbox multiplayer game built solely with the Comfort public SDK"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+comfort = { workspace = true, features = ["standard"] }
+tokio.workspace = true

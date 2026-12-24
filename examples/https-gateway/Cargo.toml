@@ -1,0 +1,23 @@
+[package]
+name = "comfort-example-https-gateway"
+description = "Hardened TLS 1.3 HTTPS gateway, Argon2id session bootstrap, ACME responder, and loopback admin metrics example"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+bytes.workspace = true
+comfort = { workspace = true, features = ["standard"] }
+http.workspace = true
+http-body-util.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+rustls.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tokio-rustls.workspace = true

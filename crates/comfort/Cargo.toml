@@ -1,0 +1,60 @@
+[package]
+name = "comfort"
+description = "Comfort Framework — lightweight, secure multiplayer game server engine and SDK"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+default = ["standard"]
+minimal = []
+standard = ["enet", "http", "sqlite", "lua"]
+extended = ["standard", "postgres", "luau"]
+experimental = ["extended"]
+
+enet = ["dep:comfort-adapter-enet"]
+http = ["dep:comfort-adapter-http"]
+sqlite = ["dep:comfort-adapter-sqlite"]
+postgres = ["dep:comfort-adapter-postgres"]
+lua = ["dep:comfort-adapter-lua"]
+luau = ["lua", "comfort-adapter-lua/luau"]
+testkit = ["dep:comfort-testkit"]
+
+[dependencies]
+comfort-core.workspace = true
+comfort-engine.workspace = true
+comfort-net.workspace = true
+comfort-security.workspace = true
+comfort-storage.workspace = true
+
+comfort-adapter-enet = { workspace = true, optional = true }
+comfort-adapter-http = { workspace = true, optional = true }
+comfort-adapter-lua = { workspace = true, optional = true }
+comfort-adapter-postgres = { workspace = true, optional = true }
+comfort-adapter-sqlite = { workspace = true, optional = true }
+comfort-testkit = { workspace = true, optional = true }
+
+[dev-dependencies]
+bytes.workspace = true
+comfort-adapter-enet.workspace = true
+comfort-adapter-http.workspace = true
+comfort-adapter-lua.workspace = true
+comfort-adapter-sqlite.workspace = true
+comfort-testkit.workspace = true
+http.workspace = true
+http-body-util.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+rustls.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tokio-rustls.workspace = true
+
+[[test]]
+name = "integration"
+path = "../../tests/integration/main.rs"

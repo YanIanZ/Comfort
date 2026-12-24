@@ -1,0 +1,14 @@
+[book]
+title = "Comfort Framework & Comfort Engine Developer Guide"
+authors = ["YanIanZ"]
+language = "en"
+multilingual = false
+src = "src"
+
+[build]
+build-dir = "book"
+create-missing = false
+
+[output.html]
+git-repository-url = "https://github.com/YanIanZ/Comfort"
+edit-url-template = "https://github.com/YanIanZ/Comfort/edit/main/docs/{path}"

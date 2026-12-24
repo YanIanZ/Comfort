@@ -1,0 +1,41 @@
+[Unit]
+Description=Comfort Multiplayer Game Server & HTTPS Gateway
+Documentation=https://github.com/YanIanZ/Comfort
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=comfort
+Group=comfort
+WorkingDirectory=/var/lib/comfort
+ExecStart=/usr/local/bin/comfort-gateway
+ExecReload=/usr/bin/curl -fsS -X POST -H "Authorization: Bearer ${ADMIN_RELOAD_TOKEN}" http://127.0.0.1:9100/admin/tls/reload
+Restart=on-failure
+RestartSec=3s
+TimeoutStopSec=15s
+
+# Mounted secrets (never passed on CLI argv)
+LoadCredential=tls_cert:/etc/comfort/tls/fullchain.pem
+LoadCredential=tls_key:/etc/comfort/tls/privkey.pem
+Environment=COMFORT_HTTPS_BIND=0.0.0.0:8443
+Environment=COMFORT_ADMIN_BIND=127.0.0.1:9100
+
+# Least-privilege systemd sandboxing
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+ReadWritePaths=/var/lib/comfort
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target

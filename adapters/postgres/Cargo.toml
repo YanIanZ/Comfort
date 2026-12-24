@@ -1,0 +1,20 @@
+[package]
+name = "comfort-adapter-postgres"
+description = "Async PostgreSQL persistence and deadlock-free double-entry economy adapter for Comfort Framework"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+bytes.workspace = true
+comfort-core.workspace = true
+comfort-storage.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tokio.workspace = true
+tokio-postgres.workspace = true

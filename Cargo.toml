@@ -1,0 +1,114 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/comfort",
+    "crates/comfort-core",
+    "crates/comfort-testkit",
+    "crates/comfort-net",
+    "crates/comfort-storage",
+    "crates/comfort-security",
+    "crates/comfort-engine",
+    "adapters/enet",
+    "adapters/http",
+    "adapters/sqlite",
+    "adapters/postgres",
+    "adapters/lua",
+    "examples/minimal-server",
+    "examples/sandbox-game",
+    "examples/https-gateway",
+    "benches",
+]
+exclude = ["fuzz"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.82"
+license = "Apache-2.0"
+repository = "https://github.com/YanIanZ/Comfort"
+homepage = "https://github.com/YanIanZ/Comfort"
+authors = ["YanIanZ <https://github.com/YanIanZ>"]
+keywords = ["game-server", "multiplayer", "networking", "tls", "security"]
+categories = ["game-development", "network-programming", "asynchronous"]
+
+[workspace.dependencies]
+# Internal workspace crates
+comfort = { path = "crates/comfort", version = "0.1.0", default-features = false }
+comfort-core = { path = "crates/comfort-core", version = "0.1.0" }
+comfort-testkit = { path = "crates/comfort-testkit", version = "0.1.0" }
+comfort-net = { path = "crates/comfort-net", version = "0.1.0" }
+comfort-storage = { path = "crates/comfort-storage", version = "0.1.0" }
+comfort-security = { path = "crates/comfort-security", version = "0.1.0" }
+comfort-engine = { path = "crates/comfort-engine", version = "0.1.0" }
+comfort-adapter-enet = { path = "adapters/enet", version = "0.1.0" }
+comfort-adapter-http = { path = "adapters/http", version = "0.1.0" }
+comfort-adapter-sqlite = { path = "adapters/sqlite", version = "0.1.0" }
+comfort-adapter-postgres = { path = "adapters/postgres", version = "0.1.0" }
+comfort-adapter-lua = { path = "adapters/lua", version = "0.1.0", default-features = false }
+
+# Core data & serialization
+bytes = "1.7"
+smallvec = { version = "1.13", features = ["union", "const_generics"] }
+slotmap = "1.0"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+toml = "0.8"
+
+# Async runtime
+tokio = { version = "1.40", features = ["rt-multi-thread", "net", "io-util", "time", "signal", "sync", "fs", "macros"] }
+
+# TLS & HTTPS gateway
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-pki-types = { version = "1.8", features = ["std"] }
+rustls-pemfile = "2.1"
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+webpki-roots = "0.26"
+x509-parser = "0.16"
+rcgen = "0.13"
+http = "1.1"
+http-body = "1.0"
+http-body-util = "0.1"
+hyper = { version = "1.4", features = ["http1", "http2", "server", "client"] }
+hyper-util = { version = "0.1", features = ["tokio", "server-auto", "client-legacy"] }
+
+# Audited cryptography & auth
+argon2 = "0.5"
+password-hash = { version = "0.5", features = ["rand_core"] }
+hmac = "0.12"
+sha2 = "0.10"
+sha1 = "0.10"
+subtle = "2.6"
+rand = "0.8"
+base64 = "0.22"
+
+# Storage adapters
+rusqlite = { version = "0.32", features = ["bundled"] }
+tokio-postgres = "0.7"
+
+# Optional scripting
+mlua = { version = "0.10", features = ["luau", "send"] }
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+missing_debug_implementations = "warn"
+unreachable_pub = "warn"
+
+[workspace.lints.clippy]
+dbg_macro = "deny"
+todo = "deny"
+unimplemented = "deny"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+panic = "abort"
+
+[profile.release-minimal]
+inherits = "release"
+opt-level = "z"
+lto = "fat"
+
+[profile.bench]
+lto = "thin"
+codegen-units = 1

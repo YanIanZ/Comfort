@@ -1,0 +1,32 @@
+[package]
+name = "comfort-security"
+description = "TLS hot-reload, ACME challenges, trusted proxy CIDR sanitization, bounded anti-DDoS Shield, nftables dry-run planner, Argon2id RBAC Vault, and Sentinel metrics"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+argon2.workspace = true
+base64.workspace = true
+bytes.workspace = true
+comfort-core.workspace = true
+hmac.workspace = true
+password-hash.workspace = true
+rand.workspace = true
+rcgen.workspace = true
+rustls.workspace = true
+rustls-pemfile.workspace = true
+rustls-pki-types.workspace = true
+serde.workspace = true
+sha2.workspace = true
+subtle.workspace = true
+webpki-roots.workspace = true
+x509-parser.workspace = true
+
+[dev-dependencies]
+comfort-testkit.workspace = true

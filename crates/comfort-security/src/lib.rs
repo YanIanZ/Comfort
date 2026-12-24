@@ -1,0 +1,208 @@
+#![forbid(unsafe_code)]
+//! # `comfort-security`
+//!
+//! Mandatory security and resilience subsystems (**S1–S6**) for Comfort Framework:
+//! - [`tls`] (S1): `rustls` TLS 1.3/1.2 server & client builders, atomic zero-downtime PEM reload,
+//!   X.509 expiry alerts, and ACME HTTP-01 / TLS-ALPN-01 challenge responder.
+//! - [`proxy`] (S2): Trusted reverse-proxy CIDR allowlist, spoof-resistant `X-Forwarded-For` /
+//!   `Forwarded` client IP resolver, IPv4-mapped IPv6 canonicalization, and safe CORS policy.
+//! - [`shield`] (S3): Bounded LRU+TTL per-IP, NAT-subnet (`/24`, `/64`), and per-session token
+//!   buckets, replay window protection, and hysteresis overload shedding with operator override.
+//! - [`firewall`] (S4): Dry-run Linux `nftables` planner with rollback scripts and cross-platform
+//!   temporary blocklist fallback.
+//! - [`auth`] (S5): Argon2id password hashing, CSPRNG + HMAC-SHA256 session tokens with rotation &
+//!   revocation, deny-by-default RBAC separating gameplay & admin privileges, and `SecretValue`.
+//! - [`metrics`] (S6): Bounded-cardinality lock-free Sentinel metrics and Prometheus text exporter.
+
+pub mod auth;
+pub mod firewall;
+pub mod metrics;
+pub mod proxy;
+pub mod shield;
+pub mod tls;
+
+#[cfg(test)]
+mod tests {
+    use std::net::IpAddr;
+    use std::sync::Arc;
+
+    use comfort_core::{AccountId, SessionId, ShieldConfig};
+
+    use crate::auth::{AuthGuardVault, PasswordVault, Permission, Role, SecretValue};
+    use crate::firewall::{AppFirewallFallback, FirewallPlanner, NftablesPlanSpec};
+    use crate::metrics::SentinelMetrics;
+    use crate::proxy::{CorsPolicy, TrustedProxyPolicy};
+    use crate::shield::{OperatorShieldOverride, OverloadMode, ReplayWindow, ShieldEngine};
+    use crate::tls::{
+        generate_self_signed_pem, AcmeChallengeStore, CertExpiryStatus, TlsCertManager,
+    };
+
+    #[test]
+    fn tls_cert_hot_reload_rejects_mismatched_key_and_tracks_expiry() {
+        let (cert1, key1) = generate_self_signed_pem(&["localhost", "127.0.0.1"]).expect("gen1");
+        let (cert2, key2) = generate_self_signed_pem(&["localhost"]).expect("gen2");
+        let acme = Arc::new(AcmeChallengeStore::new());
+
+        let mgr = TlsCertManager::from_pem_bytes(cert1.as_bytes(), key1.as_bytes(), acme)
+            .expect("init tls");
+        let meta1 = mgr.metadata();
+        assert_eq!(meta1.reload_generation, 1);
+        assert_eq!(
+            meta1.status_at(meta1.not_before_unix + 60),
+            CertExpiryStatus::Healthy
+        );
+        assert_eq!(
+            meta1.status_at(meta1.not_after_unix + 1),
+            CertExpiryStatus::ExpiredOrNotYetValid
+        );
+
+        // Mismatched cert2 + key1 fails atomically without corrupting active cert1:
+        assert!(mgr
+            .reload_from_pem_bytes(cert2.as_bytes(), key1.as_bytes())
+            .is_err());
+        assert_eq!(mgr.metadata().reload_generation, 1);
+
+        // Valid cert2 + key2 swaps atomically to generation 2:
+        let meta2 = mgr
+            .reload_from_pem_bytes(cert2.as_bytes(), key2.as_bytes())
+            .expect("reload ok");
+        assert_eq!(meta2.reload_generation, 2);
+        let _srv_cfg = mgr.build_server_config(false).expect("tls13 config");
+    }
+
+    #[test]
+    fn proxy_policy_blocks_xff_spoofing_from_untrusted_peers_and_left_injection() {
+        let policy =
+            TrustedProxyPolicy::from_cidr_strings(&["10.10.0.0/16".into(), "127.0.0.1/32".into()])
+                .expect("policy");
+        let direct_attacker: IpAddr = "198.51.100.77".parse().expect("ip");
+        // Untrusted peer sends fake XFF -> ignored!
+        assert_eq!(
+            policy.resolve_client_ip(direct_attacker, Some("1.1.1.1"), None),
+            direct_attacker
+        );
+
+        // Trusted proxy forwards chain where attacker prepended `1.1.1.1` before real `203.0.113.50`:
+        let proxy_ip: IpAddr = "10.10.1.5".parse().expect("ip");
+        let resolved =
+            policy.resolve_client_ip(proxy_ip, Some("1.1.1.1, 203.0.113.50, 10.10.2.9"), None);
+        assert_eq!(resolved, "203.0.113.50".parse::<IpAddr>().expect("ip"));
+
+        assert!(CorsPolicy::new(vec!["*".into()]).is_err());
+    }
+
+    #[test]
+    fn shield_bounds_memory_under_ip_churn_and_protects_authenticated_sessions_with_hysteresis() {
+        let cfg = ShieldConfig {
+            limiter_table_capacity: 64,
+            overload_enter_utilization_pct: 85,
+            overload_exit_utilization_pct: 70,
+            ..Default::default()
+        };
+
+        let shield = ShieldEngine::new(cfg, 1000);
+        // Churn 500 distinct spoofed IPs into a 64-entry table -> memory stays strictly <= 64!
+        for i in 0..500u32 {
+            let ip = IpAddr::from([203, 0, ((i >> 8) & 0xFF) as u8, (i & 0xFF) as u8]);
+            let _ = shield.check_pre_auth(ip, 1, 1000 + u64::from(i));
+        }
+        let snap = shield.snapshot();
+        assert!(snap.tracked_ips <= 64);
+        assert!(snap.table_evictions > 0);
+
+        // Hysteresis test: enter at 86%, stay shedding at 75%, clear only at 68%
+        assert_eq!(shield.update_utilization(86), OverloadMode::SheddingPreAuth);
+        assert!(shield
+            .check_pre_auth("192.0.2.1".parse().expect("ip"), 1, 2000)
+            .is_err());
+        // Authenticated session STILL succeeds during pre-auth shedding!
+        assert!(shield
+            .check_authenticated_session(
+                SessionId::new(1).expect("s"),
+                "192.0.2.1".parse().expect("ip"),
+                1,
+                2000
+            )
+            .is_ok());
+
+        assert_eq!(shield.update_utilization(75), OverloadMode::SheddingPreAuth);
+        assert_eq!(shield.update_utilization(68), OverloadMode::Normal);
+
+        // Operator override test:
+        shield.set_operator_override(OperatorShieldOverride::ForceNormal, 95);
+        assert!(shield
+            .check_pre_auth("192.0.2.2".parse().expect("ip"), 1, 3000)
+            .is_ok());
+    }
+
+    #[test]
+    fn replay_window_blocks_duplicates_and_ancient_packets() {
+        let mut win = ReplayWindow::new();
+        assert!(win.accept(10));
+        assert!(!win.accept(10)); // duplicate
+        assert!(win.accept(12));
+        assert!(win.accept(11)); // out-of-order within window
+        assert!(!win.accept(11)); // duplicate
+        assert!(win.accept(100));
+        assert!(!win.accept(20)); // older than 64-slot window
+    }
+
+    #[test]
+    fn argon2id_session_rotation_rbac_and_firewall_dry_run_work() {
+        // Fast test params (4096 KiB, 1 iter) for unit test speed:
+        let pvault = PasswordVault::new(4096, 1, 1).expect("pvault");
+        let secret = SecretValue::new(*b"correct-horse-battery-staple");
+        assert_eq!(format!("{secret:?}"), "SecretValue([REDACTED])");
+        let hash = pvault.hash_password(&secret).expect("hash");
+        pvault.verify_password(&secret, &hash).expect("verify ok");
+        assert!(pvault
+            .verify_password(&SecretValue::new(*b"wrong-password-123"), &hash)
+            .is_err());
+
+        let vault = AuthGuardVault::new(128);
+        let acct = AccountId::new(7).expect("acct");
+        let tok1 = vault
+            .issue_session(acct, vec![Role::Player], 60_000, 1000)
+            .expect("issue");
+        let tok1_str = std::str::from_utf8(tok1.expose_bytes()).expect("utf8");
+
+        // Gameplay allowed, Admin denied by default!
+        vault
+            .authorize(tok1_str, Permission::GameplayConnect, 1500)
+            .expect("gameplay ok");
+        assert!(vault
+            .authorize(tok1_str, Permission::AdminCertReload, 1500)
+            .is_err());
+
+        // Session rotation invalidates tok1 immediately:
+        let tok2 = vault
+            .rotate_session(tok1_str, 60_000, 2000)
+            .expect("rotate");
+        assert!(vault.authenticate(tok1_str, 2001).is_err());
+        let tok2_str = std::str::from_utf8(tok2.expose_bytes()).expect("utf8");
+        assert!(vault.authenticate(tok2_str, 2001).is_ok());
+
+        // Firewall dry-run & rollback plan:
+        let plan = FirewallPlanner::generate_nftables_plan(&NftablesPlanSpec::default())
+            .expect("nft plan");
+        assert!(plan.dry_run_only);
+        assert!(plan
+            .apply_script
+            .contains("tcp dport 9100 iif != \"lo\" drop"));
+        assert!(plan
+            .rollback_script
+            .contains("delete table inet comfort_shield"));
+
+        let fallback = AppFirewallFallback::new(64);
+        let bad_ip: IpAddr = "198.51.100.88".parse().expect("ip");
+        fallback.block_temporarily(bad_ip, 5000, 1000);
+        assert!(fallback.is_blocked(bad_ip, 3000));
+        assert!(!fallback.is_blocked(bad_ip, 7000)); // auto-expired!
+
+        let metrics = SentinelMetrics::new();
+        metrics.set_ready(true);
+        metrics.observe_tick_duration_us(850);
+        let prom = metrics.render_prometheus(None);
+        assert!(prom.contains("comfort_ready 1"));
+    }
+}

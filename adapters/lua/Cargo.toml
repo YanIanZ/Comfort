@@ -1,0 +1,20 @@
+[package]
+name = "comfort-adapter-lua"
+description = "Capability-sandboxed gameplay scripting adapter with instruction fuel, memory ceilings, and optional Roblox Luau VM for Comfort Framework"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+default = []
+luau = ["dep:mlua"]
+
+[dependencies]
+comfort-core.workspace = true
+comfort-engine.workspace = true
+mlua = { workspace = true, optional = true }
