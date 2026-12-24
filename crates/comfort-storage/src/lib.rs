@@ -7,7 +7,7 @@
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fs::{File, OpenOptions};
 use std::future::Future;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::Mutex;
@@ -245,6 +245,7 @@ struct CoreState {
     next_tx_seq: u64,
     next_wal_seq: u64,
     wal_file: Option<File>,
+    wal_write_failed: bool,
 }
 
 const MAX_CACHED_RECEIPTS: usize = 32_768;
@@ -271,6 +272,11 @@ impl CoreState {
     }
 
     fn append_wal(&mut self, payload: &WalRecordPayload) -> ComfortResult<()> {
+        if self.wal_write_failed {
+            return Err(ComfortError::storage(
+                "WAL write failed previously; reopen storage",
+            ));
+        }
         let Some(file) = self.wal_file.as_mut() else {
             return Ok(());
         };
@@ -282,18 +288,23 @@ impl CoreState {
             use std::fmt::Write as _;
             let _ = write!(sha_hex, "{b:02x}");
         }
-        self.next_wal_seq += 1;
+        let seq = self
+            .next_wal_seq
+            .checked_add(1)
+            .ok_or_else(|| ComfortError::storage("WAL sequence exhausted"))?;
         let env = WalEnvelope {
-            seq: self.next_wal_seq,
+            seq,
             sha256: sha_hex,
             payload_json,
         };
         let mut line = serde_json::to_vec(&env)
             .map_err(|e| ComfortError::storage(format!("WAL envelope encode failed: {e}")))?;
         line.push(b'\n');
-        file.write_all(&line)
-            .and_then(|()| file.sync_data())
-            .map_err(|e| ComfortError::storage(format!("WAL fsync failed: {e}")))?;
+        if let Err(err) = file.write_all(&line).and_then(|()| file.sync_data()) {
+            self.wal_write_failed = true;
+            return Err(ComfortError::storage(format!("WAL commit failed: {err}")));
+        }
+        self.next_wal_seq = seq;
         Ok(())
     }
 
@@ -391,6 +402,9 @@ impl WalStorage {
     }
 
     /// Opens or creates a crash-recoverable SHA-256 checksummed WAL file on disk.
+    ///
+    /// Holds an exclusive file lock while the store is open. An incomplete final JSON
+    /// record is removed before writes resume. A complete corrupt record fails recovery.
     pub fn open_wal(path: impl AsRef<Path>) -> ComfortResult<Self> {
         let wal_path = path.as_ref().to_path_buf();
         if let Some(parent) = wal_path.parent() {
@@ -405,32 +419,42 @@ impl WalStorage {
         let mut recovered = 0usize;
         let mut discarded_tail = 0usize;
 
-        if wal_path.exists() {
-            let reader_file = File::open(&wal_path)
-                .map_err(|e| ComfortError::storage(format!("failed opening WAL: {e}")))?;
-            let reader = BufReader::new(reader_file);
-            let lines: Vec<String> = reader
-                .lines()
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(|e| ComfortError::storage(format!("failed reading WAL lines: {e}")))?;
+        let mut file = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(&wal_path)
+            .map_err(|err| ComfortError::storage(format!("failed opening WAL: {err}")))?;
+        file.try_lock()
+            .map_err(|err| ComfortError::storage(format!("failed locking WAL: {err}")))?;
 
-            for (idx, line) in lines.iter().enumerate() {
-                if line.trim().is_empty() {
-                    continue;
-                }
-                let is_last = idx + 1 == lines.len();
-                let parsed_env: Result<WalEnvelope, _> = serde_json::from_str(line);
-                let Ok(env) = parsed_env else {
-                    if is_last {
-                        discarded_tail += 1;
+        let mut reader = BufReader::new(&file);
+        let mut line = Vec::new();
+        let mut offset = 0u64;
+        let mut needs_separator = false;
+        loop {
+            line.clear();
+            let read = reader
+                .read_until(b'\n', &mut line)
+                .map_err(|err| ComfortError::storage(format!("failed reading WAL: {err}")))?;
+            if read == 0 {
+                break;
+            }
+            needs_separator = !line.ends_with(b"\n");
+            if !line.iter().all(u8::is_ascii_whitespace) {
+                let env: WalEnvelope = match serde_json::from_slice(&line) {
+                    Ok(env) => env,
+                    Err(err) if needs_separator && err.is_eof() => {
+                        discarded_tail = 1;
                         break;
                     }
-                    return Err(ComfortError::storage(format!(
-                        "corrupt WAL record in middle of log at line {}",
-                        idx + 1
-                    )));
+                    Err(err) => {
+                        return Err(ComfortError::storage(format!(
+                            "invalid WAL record at byte {offset}: {err}"
+                        )))
+                    }
                 };
-
                 let digest = Sha256::digest(env.payload_json.as_bytes());
                 let mut actual_hex = String::with_capacity(64);
                 for b in digest {
@@ -438,30 +462,33 @@ impl WalStorage {
                     let _ = write!(actual_hex, "{b:02x}");
                 }
                 if actual_hex != env.sha256 {
-                    if is_last {
-                        discarded_tail += 1;
-                        break;
-                    }
                     return Err(ComfortError::storage(format!(
                         "WAL SHA-256 mismatch at seq {}",
                         env.seq
                     )));
                 }
-
                 let payload: WalRecordPayload = serde_json::from_str(&env.payload_json)
-                    .map_err(|e| ComfortError::storage(format!("invalid WAL payload: {e}")))?;
+                    .map_err(|err| ComfortError::storage(format!("invalid WAL payload: {err}")))?;
                 core.next_wal_seq = core.next_wal_seq.max(env.seq);
                 core.apply_replayed_payload(payload)?;
                 recovered += 1;
             }
+            offset += read as u64;
         }
 
-        let append_file = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&wal_path)
-            .map_err(|e| ComfortError::storage(format!("failed opening WAL for append: {e}")))?;
-        core.wal_file = Some(append_file);
+        file.seek(SeekFrom::Start(offset))
+            .and_then(|_| {
+                if discarded_tail != 0 {
+                    file.set_len(offset)?;
+                    file.sync_data()?;
+                } else if needs_separator {
+                    file.write_all(b"\n")?;
+                    file.sync_data()?;
+                }
+                Ok(())
+            })
+            .map_err(|err| ComfortError::storage(format!("failed repairing WAL end: {err}")))?;
+        core.wal_file = Some(file);
 
         Ok(Self {
             path: Some(wal_path),
@@ -907,6 +934,42 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn wal_recovers_after_writer_process_exits() {
+        const CHILD_WAL: &str = "COMFORT_WAL_EXIT_TEST_PATH";
+        let account = AccountId::new(10).expect("account");
+        if let Some(path) = std::env::var_os(CHILD_WAL) {
+            let store = WalStorage::open_wal(path).expect("child opens WAL");
+            store
+                .credit(
+                    StorageActor::System,
+                    account,
+                    75,
+                    IdempotencyKey::parse("child-credit").expect("key"),
+                    "child process commit",
+                )
+                .await
+                .expect("child commits credit");
+            // Exit without running Rust destructors or closing the WAL explicitly.
+            std::process::exit(42);
+        }
+
+        let dir = std::env::temp_dir().join(format!("comfort_wal_exit_{}", std::process::id()));
+        let wal_file = dir.join("state.wal");
+        let status = std::process::Command::new(std::env::current_exe().expect("test executable"))
+            .args(["--exact", "tests::wal_recovers_after_writer_process_exits"])
+            .env(CHILD_WAL, &wal_file)
+            .status()
+            .expect("run WAL writer child");
+        assert_eq!(status.code(), Some(42));
+
+        let store = WalStorage::open_wal(&wal_file).expect("recover child commit");
+        assert_eq!(store.recovered_records(), 1);
+        assert_eq!(store.balance(account).await.expect("balance"), 75);
+        drop(store);
+        std::fs::remove_dir_all(&dir).expect("cleanup WAL fixture");
+    }
+
+    #[tokio::test]
     async fn wal_recovers_committed_state_and_discards_corrupt_crash_tail() {
         let dir = std::env::temp_dir().join(format!("comfort_wal_test_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -950,6 +1013,35 @@ mod tests {
         assert_eq!(reopened.recovered_records(), 2);
         assert_eq!(reopened.discarded_corrupt_tail(), 1);
         assert_eq!(reopened.balance(acct).await.expect("bal"), 500);
-        let _ = std::fs::remove_dir_all(&dir);
+        assert!(WalStorage::open_wal(&wal_file).is_err());
+        reopened
+            .credit(
+                StorageActor::System,
+                acct,
+                200,
+                IdempotencyKey::parse("after-recovery").expect("key"),
+                "resume",
+            )
+            .await
+            .expect("write after recovery");
+        drop(reopened);
+
+        let reopened = WalStorage::open_wal(&wal_file).expect("reopen after recovery write");
+        assert_eq!(reopened.recovered_records(), 3);
+        assert_eq!(reopened.discarded_corrupt_tail(), 0);
+        assert_eq!(reopened.balance(acct).await.expect("bal"), 700);
+        drop(reopened);
+
+        let mut file = OpenOptions::new()
+            .append(true)
+            .open(&wal_file)
+            .expect("append");
+        file.write_all(b"{}\n").expect("complete corrupt record");
+        drop(file);
+        assert!(WalStorage::open_wal(&wal_file).is_err());
+        assert!(std::fs::read(&wal_file)
+            .expect("read corrupt WAL")
+            .ends_with(b"{}\n"));
+        std::fs::remove_dir_all(&dir).expect("cleanup WAL fixture");
     }
 }
