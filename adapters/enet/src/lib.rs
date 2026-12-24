@@ -9,6 +9,7 @@
 //!     bounded unacked window, and duplicate suppression.
 //!   - [`DeliveryMode::UnreliableSequenced`] dropping stale out-of-order movement updates without
 //!     head-of-line blocking.
+//! - This uses the Comfort wire protocol. Standard ENet clients use a different handshake and framing.
 //! - **Generic Transport Boundary**: Carries opaque channel payloads; game-specific packet opcodes
 //!   remain strictly in downstream consumers.
 
@@ -35,7 +36,7 @@ const PKT_DATA_UNRELIABLE_SEQ: u8 = 0x11;
 const PKT_ACK_ONLY: u8 = 0x12;
 const PKT_DISCONNECT: u8 = 0x1F;
 
-/// Minimum padded `PKT_CLIENT_HELLO` size in bytes so `CookieChallenge` (`44` bytes) never amplifies!
+/// Minimum padded `PKT_CLIENT_HELLO` size in bytes so `CookieChallenge` (`43` bytes) never amplifies!
 pub const MIN_CLIENT_HELLO_BYTES: usize = 48;
 
 /// Channel delivery guarantee.
@@ -84,7 +85,7 @@ struct PeerState {
     peer_addr: SocketAddr,
     last_seen_ms: u64,
     channels: [ChannelState; 8],
-    dirty_acks: Vec<(u8, u32, u32)>,
+    dirty_acks: [Option<(u32, u32)>; 8],
 }
 
 /// Configuration for [`EnetEndpoint`].
@@ -121,7 +122,6 @@ impl Default for EnetConfig {
 }
 
 /// Deterministic, I/O-decoupled ENet-style protocol endpoint (usable over real `UdpSocket` or `SimulatedNetwork`).
-#[derive(Debug)]
 pub struct EnetEndpoint {
     cfg: EnetConfig,
     cookie_secret: [u8; 32],
@@ -129,9 +129,21 @@ pub struct EnetEndpoint {
     peers_by_addr: HashMap<SocketAddr, PeerState>,
     addr_by_session: HashMap<SessionId, SocketAddr>,
     outbound_wire: Vec<(SocketAddr, Bytes)>,
+    outbound_limit: usize,
+    queued_challenges: usize,
     amplification_blocked: u64,
     invalid_cookies: u64,
     retransmits_total: u64,
+}
+
+impl std::fmt::Debug for EnetEndpoint {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EnetEndpoint")
+            .field("config", &self.cfg)
+            .field("active_peers", &self.peers_by_addr.len())
+            .field("queued_datagrams", &self.outbound_wire.len())
+            .finish_non_exhaustive()
+    }
 }
 
 impl EnetEndpoint {
@@ -144,6 +156,7 @@ impl EnetEndpoint {
 
     /// Creates an endpoint with an explicit 32-byte cookie secret (for deterministic simulation tests).
     pub fn with_secret(cfg: EnetConfig, cookie_secret: [u8; 32]) -> Self {
+        let outbound_limit = cfg.max_peers.saturating_mul(4).clamp(64, 8192);
         Self {
             cfg,
             cookie_secret,
@@ -151,6 +164,8 @@ impl EnetEndpoint {
             peers_by_addr: HashMap::new(),
             addr_by_session: HashMap::new(),
             outbound_wire: Vec::new(),
+            outbound_limit,
+            queued_challenges: 0,
             amplification_blocked: 0,
             invalid_cookies: 0,
             retransmits_total: 0,
@@ -198,13 +213,36 @@ impl EnetEndpoint {
         }
     }
 
-    /// Registers a client-side peer entry after receiving `ConnectAck` so client & server share reliable framing logic.
+    /// Registers a peer after a ConnectAck. New peers beyond the cap are ignored.
+    /// Use [`Self::try_register_connected_peer`] for explicit admission errors.
     pub fn register_connected_peer(
         &mut self,
         server_addr: SocketAddr,
         session_id: SessionId,
         now_ms: u64,
     ) {
+        let _ = self.try_register_connected_peer(server_addr, session_id, now_ms);
+    }
+
+    /// Registers a client-side peer unless the peer table is full or the session ID is already bound.
+    pub fn try_register_connected_peer(
+        &mut self,
+        server_addr: SocketAddr,
+        session_id: SessionId,
+        now_ms: u64,
+    ) -> ComfortResult<()> {
+        if self
+            .addr_by_session
+            .get(&session_id)
+            .is_some_and(|addr| *addr != server_addr)
+        {
+            return Err(ComfortError::conflict("ENet session ID is already bound"));
+        }
+        if let Some(existing) = self.peers_by_addr.get(&server_addr) {
+            self.addr_by_session.remove(&existing.session_id);
+        } else if self.peers_by_addr.len() >= self.cfg.max_peers {
+            return Err(ComfortError::overloaded("max ENet peers reached"));
+        }
         self.addr_by_session.insert(session_id, server_addr);
         self.peers_by_addr.insert(
             server_addr,
@@ -213,9 +251,10 @@ impl EnetEndpoint {
                 peer_addr: server_addr,
                 last_seen_ms: now_ms,
                 channels: Default::default(),
-                dirty_acks: Vec::new(),
+                dirty_acks: [None; 8],
             },
         );
+        Ok(())
     }
 
     /// Processes an inbound UDP datagram at `now_ms`, returning zero or more ordered [`EnetMessage`] items.
@@ -243,6 +282,11 @@ impl EnetEndpoint {
                         "unpadded ClientHello rejected (anti-amplification)",
                     ));
                 }
+                if self.queued_challenges >= self.outbound_limit / 4
+                    || self.outbound_wire.len() >= self.outbound_limit
+                {
+                    return Err(ComfortError::overloaded("ENet challenge queue full"));
+                }
                 let nonce = u64::from_be_bytes([
                     datagram[3],
                     datagram[4],
@@ -263,6 +307,7 @@ impl EnetEndpoint {
                 reply.extend_from_slice(&tag[..24]);
                 debug_assert!(reply.len() <= datagram.len());
                 self.outbound_wire.push((from, reply.freeze()));
+                self.queued_challenges += 1;
                 Ok(Vec::new())
             }
             PKT_CONNECT_CONFIRM => {
@@ -299,6 +344,11 @@ impl EnetEndpoint {
                     self.invalid_cookies += 1;
                     return Err(ComfortError::unauthorized("invalid handshake cookie"));
                 }
+                if self.outbound_wire.len() >= self.outbound_limit {
+                    return Err(ComfortError::overloaded(
+                        "ENet outbound datagram queue full",
+                    ));
+                }
                 let session_id = if let Some(existing) = self.peers_by_addr.get(&from) {
                     existing.session_id
                 } else {
@@ -315,7 +365,7 @@ impl EnetEndpoint {
                             peer_addr: from,
                             last_seen_ms: now_ms,
                             channels: Default::default(),
-                            dirty_acks: Vec::new(),
+                            dirty_acks: [None; 8],
                         },
                     );
                     id
@@ -395,8 +445,7 @@ impl EnetEndpoint {
         }
 
         let mask = Self::compute_recv_mask(cstate);
-        peer.dirty_acks
-            .push((datagram[3], cstate.next_expect_reliable_seq, mask));
+        peer.dirty_acks[ch] = Some((cstate.next_expect_reliable_seq, mask));
         Ok(delivered)
     }
 
@@ -495,6 +544,11 @@ impl EnetEndpoint {
         if payload.len() + 16 > self.cfg.mtu {
             return Err(ComfortError::limit_exceeded("payload exceeds ENet MTU"));
         }
+        if self.outbound_wire.len() >= self.outbound_limit {
+            return Err(ComfortError::overloaded(
+                "ENet outbound datagram queue full",
+            ));
+        }
         let addr = *self
             .addr_by_session
             .get(&session_id)
@@ -560,11 +614,17 @@ impl EnetEndpoint {
                 dead_addrs.push(addr);
                 continue;
             }
-            for (ch, ack_base, ack_mask) in peer.dirty_acks.drain(..) {
+            for (ch, pending) in peer.dirty_acks.iter_mut().enumerate() {
+                if self.outbound_wire.len() >= self.outbound_limit {
+                    break;
+                }
+                let Some((ack_base, ack_mask)) = pending.take() else {
+                    continue;
+                };
                 let mut ack = BytesMut::with_capacity(12);
                 ack.put_u16(ENET_MAGIC);
                 ack.put_u8(PKT_ACK_ONLY);
-                ack.put_u8(ch);
+                ack.put_u8(ch as u8);
                 ack.put_u32(ack_base);
                 ack.put_u32(ack_mask);
                 self.outbound_wire.push((addr, ack.freeze()));
@@ -576,6 +636,9 @@ impl EnetEndpoint {
                     if now_ms.saturating_sub(entry.last_sent_ms) >= self.cfg.rto_ms {
                         if entry.attempts >= self.cfg.max_retries {
                             peer_failed = true;
+                            break;
+                        }
+                        if self.outbound_wire.len() >= self.outbound_limit {
                             break;
                         }
                         entry.attempts += 1;
@@ -605,6 +668,7 @@ impl EnetEndpoint {
 
     /// Drains all wire UDP datagrams ready to transmit onto a socket.
     pub fn drain_outbound_datagrams(&mut self) -> Vec<(SocketAddr, Bytes)> {
+        self.queued_challenges = 0;
         std::mem::take(&mut self.outbound_wire)
     }
 
@@ -612,10 +676,12 @@ impl EnetEndpoint {
     pub fn disconnect_addr(&mut self, addr: &SocketAddr) -> Option<SessionId> {
         let peer = self.peers_by_addr.remove(addr)?;
         self.addr_by_session.remove(&peer.session_id);
-        let mut bye = BytesMut::with_capacity(3);
-        bye.put_u16(ENET_MAGIC);
-        bye.put_u8(PKT_DISCONNECT);
-        self.outbound_wire.push((*addr, bye.freeze()));
+        if self.outbound_wire.len() < self.outbound_limit {
+            let mut bye = BytesMut::with_capacity(3);
+            bye.put_u16(ENET_MAGIC);
+            bye.put_u8(PKT_DISCONNECT);
+            self.outbound_wire.push((*addr, bye.freeze()));
+        }
         Some(peer.session_id)
     }
 
@@ -695,6 +761,93 @@ mod tests {
             .handle_datagram(client_addr, confirm, 1000)
             .expect("confirm ok");
         assert_eq!(server.active_peers(), 1);
+    }
+
+    #[test]
+    fn preauth_challenges_reserve_capacity_for_established_peers() {
+        let cfg = EnetConfig {
+            max_peers: 1,
+            ..EnetConfig::default()
+        };
+        let mut endpoint = EnetEndpoint::with_secret(cfg, [156; 32]);
+        let from = "127.0.0.1:17091".parse().expect("address");
+        let ipv6 = "[::1]:17091".parse().expect("IPv6 address");
+        let session = SessionId::new(1).expect("session");
+        endpoint
+            .try_register_connected_peer(from, session, 1000)
+            .expect("registered");
+        assert!(endpoint
+            .try_register_connected_peer(ipv6, SessionId::new(2).expect("session"), 1000)
+            .is_err());
+
+        let hello = EnetEndpoint::build_client_hello(42);
+        for idx in 0..64 {
+            let result = endpoint.handle_datagram(ipv6, hello.clone(), 1000);
+            assert_eq!(result.is_ok(), idx < 16);
+        }
+        for _ in 0..48 {
+            endpoint
+                .send(
+                    session,
+                    0,
+                    DeliveryMode::UnreliableSequenced,
+                    Bytes::from_static(b"data"),
+                    1000,
+                )
+                .expect("established capacity");
+        }
+        assert!(endpoint
+            .send(
+                session,
+                0,
+                DeliveryMode::UnreliableSequenced,
+                Bytes::new(),
+                1000
+            )
+            .is_err());
+        assert_eq!(endpoint.drain_outbound_datagrams().len(), 64);
+        endpoint
+            .handle_datagram(ipv6, hello, 1000)
+            .expect("pre-auth budget reset");
+        assert!(!format!("{endpoint:?}").contains("cookie_secret"));
+    }
+
+    #[test]
+    fn repeated_reliable_packets_coalesce_ack_state() {
+        let mut receiver = EnetEndpoint::with_secret(EnetConfig::default(), [0; 32]);
+        let mut sender = EnetEndpoint::with_secret(EnetConfig::default(), [1; 32]);
+        let local = "[::1]:17091".parse().expect("local");
+        let peer = "[::1]:17092".parse().expect("peer");
+        let session = SessionId::new(1).expect("session");
+        receiver
+            .try_register_connected_peer(peer, session, 0)
+            .expect("receiver");
+        sender
+            .try_register_connected_peer(local, session, 0)
+            .expect("sender");
+        sender
+            .send(
+                session,
+                0,
+                DeliveryMode::ReliableOrdered,
+                Bytes::from_static(b"data"),
+                0,
+            )
+            .expect("reliable data");
+        let (_, packet) = sender
+            .drain_outbound_datagrams()
+            .pop()
+            .expect("one datagram");
+        for idx in 0..100 {
+            let messages = receiver
+                .handle_datagram(peer, packet.clone(), 1)
+                .expect("valid packet");
+            assert_eq!(messages.len(), usize::from(idx == 0));
+        }
+        assert!(receiver.tick_maintenance(2).is_empty());
+        let acknowledgements = receiver.drain_outbound_datagrams();
+        assert_eq!(acknowledgements.len(), 1);
+        assert_eq!(acknowledgements[0].1[2], PKT_ACK_ONLY);
     }
 
     #[test]

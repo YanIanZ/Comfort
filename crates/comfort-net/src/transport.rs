@@ -6,11 +6,12 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bytes::Bytes;
 use comfort_core::{ComfortError, ComfortResult, SessionId, TransportConfig};
+use smallvec::{IntoIter, SmallVec};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
 use tokio::sync::watch;
 
-use crate::codec::{BufferPool, FrameCodec, WireFrame};
+use crate::codec::{BufferPool, FrameCodec, WireFrame, FRAME_HEADER_LEN};
 use crate::session::{ConnectionTable, SessionEnvelope, TransportMetrics};
 
 fn unix_ms_now() -> u64 {
@@ -72,6 +73,7 @@ pub struct TransportHub {
     table: Arc<Mutex<ConnectionTable>>,
     pool: Arc<BufferPool>,
     codec: FrameCodec,
+    idle_timeout: Duration,
 }
 
 impl TransportHub {
@@ -87,6 +89,7 @@ impl TransportHub {
             ))),
             pool: Arc::new(BufferPool::new(512, 2048, cfg.max_frame_bytes + 64)),
             codec: FrameCodec::new(cfg.max_frame_bytes),
+            idle_timeout: Duration::from_millis(cfg.idle_timeout_ms.max(1)),
         }
     }
 
@@ -209,51 +212,57 @@ async fn handle_tcp_connection(
     let mut flush_tick = tokio::time::interval(Duration::from_millis(5));
     flush_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
-    loop {
+    let idle = tokio::time::sleep(hub.idle_timeout);
+    tokio::pin!(idle);
+    'connection: loop {
         tokio::select! {
             biased;
-            () = shutdown.cancelled() => {
-                let _ = stream.shutdown().await;
-                break;
+            () = shutdown.cancelled() => break,
+            () = &mut idle => break,
+            _ = flush_tick.tick() => {
+                let outbound = hub.with_table(|table| table.drain_outbound(session_id, 32));
+                let mut remaining = outbound.as_slice();
+                while let Some(first) = remaining.first() {
+                    write_buf.clear();
+                    let packet_limit = 16_384.max(first.payload.len().saturating_add(FRAME_HEADER_LEN));
+                    let Ok(packed) = codec.encode_batch(remaining, packet_limit, &mut write_buf) else {
+                        break 'connection;
+                    };
+                    tokio::select! {
+                        biased;
+                        () = shutdown.cancelled() => break 'connection,
+                        () = &mut idle => break 'connection,
+                        result = stream.write_all(&write_buf) => {
+                            if result.is_err() {
+                                break 'connection;
+                            }
+                        }
+                    }
+                    remaining = &remaining[packed..];
+                }
             }
             read_res = stream.read_buf(&mut read_buf) => {
                 match read_res {
                     Ok(0) | Err(_) => break,
                     Ok(_) => {
                         let now_ms = unix_ms_now();
-                        let mut fatal = false;
                         loop {
                             match codec.decode_stream(&mut read_buf) {
                                 Ok(Some(frames)) => {
-                                    for frame in frames {
-                                        if hub.with_table(|t| t.push_inbound(session_id, frame, now_ms)).is_err() {
-                                            fatal = true;
-                                            break;
-                                        }
+                                    let queued = hub.with_table(|table| {
+                                        frames.into_iter().try_for_each(|frame| {
+                                            table.push_inbound(session_id, frame, now_ms)
+                                        })
+                                    });
+                                    if queued.is_err() {
+                                        break 'connection;
                                     }
+                                    idle.as_mut().reset(tokio::time::Instant::now() + hub.idle_timeout);
                                 }
                                 Ok(None) => break,
-                                Err(_) => {
-                                    fatal = true;
-                                    break;
-                                }
+                                Err(_) => break 'connection,
                             }
                         }
-                        if fatal {
-                            break;
-                        }
-                    }
-                }
-            }
-            _ = flush_tick.tick() => {
-                let outbound = hub.with_table(|t| t.drain_outbound(session_id, 32));
-                if !outbound.is_empty() {
-                    write_buf.clear();
-                    if codec.encode_batch(&outbound, 16_384, &mut write_buf).is_err() {
-                        break;
-                    }
-                    if stream.write_all(&write_buf).await.is_err() {
-                        break;
                     }
                 }
             }
@@ -283,34 +292,49 @@ pub async fn spawn_udp_listener(
         let mut flush_tick = tokio::time::interval(Duration::from_millis(5));
         flush_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
-        loop {
+        'listener: loop {
             tokio::select! {
                 biased;
                 () = shutdown.cancelled() => break,
+                _ = flush_tick.tick() => {
+                    let pending = hub.with_table(|t| t.drain_all_outbound(16));
+                    let mut send_buf = hub.buffer_pool().acquire();
+                    for (peer_addr, frames) in pending {
+                        let mut remaining = frames.as_slice();
+                        while !remaining.is_empty() {
+                            send_buf.clear();
+                            match codec.encode_batch(remaining, 1200, &mut send_buf) {
+                                Ok(packed) => {
+                                    tokio::select! {
+                                        biased;
+                                        () = shutdown.cancelled() => {
+                                            hub.buffer_pool().recycle(send_buf);
+                                            break 'listener;
+                                        }
+                                        _ = worker_sock.send_to(&send_buf, peer_addr) => {}
+                                    }
+                                    remaining = &remaining[packed..];
+                                }
+                                Err(_) => remaining = &remaining[1..],
+                            }
+                        }
+                    }
+                    hub.buffer_pool().recycle(send_buf);
+                }
                 res = worker_sock.recv_from(&mut recv_buf) => {
                     let Ok((len, peer_addr)) = res else {
                         continue;
                     };
                     if let Ok(frames) = codec.decode_datagram(Bytes::copy_from_slice(&recv_buf[..len])) {
                         let now_ms = unix_ms_now();
-                        let Ok(session_id) = hub.with_table(|t| t.admit(peer_addr, now_ms)) else {
-                            continue;
-                        };
-                        for frame in frames {
-                            let _ = hub.with_table(|t| t.push_inbound(session_id, frame, now_ms));
-                        }
+                        hub.with_table(|table| {
+                            if let Ok(session_id) = table.admit(peer_addr, now_ms) {
+                                for frame in frames {
+                                    let _ = table.push_inbound(session_id, frame, now_ms);
+                                }
+                            }
+                        });
                     }
-                }
-                _ = flush_tick.tick() => {
-                    let pending = hub.with_table(|t| t.drain_all_outbound(16));
-                    let mut send_buf = hub.buffer_pool().acquire();
-                    for (peer_addr, frames) in pending {
-                        send_buf.clear();
-                        if codec.encode_batch(&frames, 1200, &mut send_buf).is_ok() {
-                            let _ = worker_sock.send_to(&send_buf, peer_addr).await;
-                        }
-                    }
-                    hub.buffer_pool().recycle(send_buf);
                 }
             }
         }
@@ -326,6 +350,7 @@ pub struct FramedTcpClient {
     codec: FrameCodec,
     read_buf: bytes::BytesMut,
     write_buf: bytes::BytesMut,
+    pending: IntoIter<[WireFrame; 4]>,
 }
 
 impl FramedTcpClient {
@@ -338,6 +363,7 @@ impl FramedTcpClient {
             codec: FrameCodec::new(max_frame_bytes),
             read_buf: bytes::BytesMut::with_capacity(4096),
             write_buf: bytes::BytesMut::with_capacity(4096),
+            pending: SmallVec::new().into_iter(),
         })
     }
 
@@ -353,10 +379,12 @@ impl FramedTcpClient {
     pub async fn recv_timeout(&mut self, timeout: Duration) -> ComfortResult<WireFrame> {
         tokio::time::timeout(timeout, async {
             loop {
-                if let Some(mut batch) = self.codec.decode_stream(&mut self.read_buf)? {
-                    if !batch.is_empty() {
-                        return Ok(batch.remove(0));
-                    }
+                if let Some(frame) = self.pending.next() {
+                    return Ok(frame);
+                }
+                if let Some(batch) = self.codec.decode_stream(&mut self.read_buf)? {
+                    self.pending = batch.into_iter();
+                    continue;
                 }
                 let n = self.stream.read_buf(&mut self.read_buf).await?;
                 if n == 0 {

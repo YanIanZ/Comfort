@@ -54,6 +54,28 @@ mod tests {
     }
 
     #[test]
+    fn batching_respects_the_packet_budget_and_falls_back_to_a_single_frame() {
+        let codec = FrameCodec::new(65_536);
+        let frames = [
+            WireFrame::new(4, Bytes::from(vec![4; 16])).expect("first"),
+            WireFrame::new(5, Bytes::from_static(b"small")).expect("second"),
+        ];
+        let mut wire = BytesMut::new();
+        assert!(codec.encode_batch(&frames, 23, &mut wire).is_err());
+        assert!(wire.is_empty());
+        assert_eq!(
+            codec
+                .encode_batch(&frames, 24, &mut wire)
+                .expect("single fallback"),
+            1
+        );
+        assert_eq!(
+            &codec.decode_datagram(wire.freeze()).expect("decode")[..],
+            &frames[..1]
+        );
+    }
+
+    #[test]
     fn buffer_pool_drops_oversized_buffers_to_prevent_rss_bloat() {
         let pool = BufferPool::new(4, 128, 512);
         let mut normal = pool.acquire();
@@ -137,6 +159,24 @@ mod tests {
             .await
             .expect("recv reply");
         assert_eq!(&reply.payload[..], b"ack-client");
+
+        // Three frames cross the batching budget. The final frame fits TCP but
+        // exceeds the batched subframe length field and must be sent by itself.
+        let expected = [(1, 7500), (2, 7500), (3, 7500), (4, 65_536)];
+        for (byte, length) in expected {
+            hub.send_to(
+                inbound[0].session_id,
+                WireFrame::new(5, Bytes::from(vec![byte; length])).expect("frame"),
+            )
+            .expect("queued");
+        }
+        for (byte, length) in expected {
+            let frame = client
+                .recv_timeout(Duration::from_secs(1))
+                .await
+                .expect("complete batch");
+            assert_eq!(frame.payload.as_ref(), vec![byte; length].as_slice());
+        }
 
         shutdown.trigger();
     }

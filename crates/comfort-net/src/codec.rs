@@ -164,39 +164,48 @@ impl FrameCodec {
         max_packet_bytes: usize,
         dst: &mut BytesMut,
     ) -> ComfortResult<usize> {
-        if frames.is_empty() {
+        let Some(first) = frames.first() else {
             return Ok(0);
+        };
+        if first.payload.len() > max_packet_bytes.saturating_sub(FRAME_HEADER_LEN)
+            || max_packet_bytes < FRAME_HEADER_LEN
+        {
+            return Err(ComfortError::limit_exceeded("frame exceeds packet size"));
         }
-        if frames.len() == 1 {
-            self.encode(&frames[0], dst)?;
-            return Ok(1);
-        }
-        let limit = max_packet_bytes.min(self.max_frame_bytes);
-        let mut body = BytesMut::with_capacity(limit.min(1500));
-        let mut packed = 0usize;
 
+        let body_limit = max_packet_bytes
+            .saturating_sub(FRAME_HEADER_LEN)
+            .min(self.max_frame_bytes);
+        let mut body_len = 0;
+        let mut packed = 0;
         for frame in frames.iter().take(64) {
-            let entry_len = 3 + frame.payload.len();
-            if FRAME_HEADER_LEN + body.len() + entry_len > limit && packed > 0 {
+            if frame.payload.len() > usize::from(u16::MAX) {
                 break;
             }
-            let sub_len = u16::try_from(frame.payload.len()).map_err(|_| {
-                ComfortError::limit_exceeded("batched subframe exceeds u16::MAX bytes")
-            })?;
-            body.put_u8(frame.channel);
-            body.put_u16(sub_len);
-            body.extend_from_slice(&frame.payload);
+            let entry_len = 3 + frame.payload.len();
+            if entry_len > body_limit - body_len {
+                break;
+            }
+            body_len += entry_len;
             packed += 1;
         }
+        if packed < 2 {
+            self.encode(first, dst)?;
+            return Ok(1);
+        }
 
-        let total_len = u32::try_from(body.len())
+        let total_len = u32::try_from(body_len)
             .map_err(|_| ComfortError::limit_exceeded("batch payload exceeds u32"))?;
-        dst.reserve(FRAME_HEADER_LEN + body.len());
+        dst.reserve(FRAME_HEADER_LEN + body_len);
         dst.put_u16(FRAME_MAGIC);
         dst.put_u8(FRAME_VERSION);
         dst.put_u8(CHANNEL_BATCH_FLAG);
         dst.put_u32(total_len);
-        dst.extend_from_slice(&body);
+        for frame in &frames[..packed] {
+            dst.put_u8(frame.channel);
+            dst.put_u16(frame.payload.len() as u16);
+            dst.extend_from_slice(&frame.payload);
+        }
         Ok(packed)
     }
 
