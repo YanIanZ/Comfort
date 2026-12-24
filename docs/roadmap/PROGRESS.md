@@ -70,16 +70,15 @@ Local release and container results are recorded in the [distribution audit](../
 | H12/H13 | `c8a6208` on `fix/comfort-1.1-package-qualification` | Cargo packaged and verified all 12 crates through its local staging registry. All archives include Apache-2.0 text. The facade archive includes its integration test and fixture, and all four integration cases passed in the working tree. The local mdBook and Rustdoc bundle built with `.nojekyll`. |
 | H9/H13 | Hosted PR #7 at `37adb73` | Downloaded all four artifacts from [the release rehearsal](https://github.com/YanIanZ/Comfort/actions/runs/51588322637) and verified the 16 SHA-256 entries. Both binaries passed smoke tests on Apple Silicon and on Ubuntu 24.04 ARM64 inside a container with networking disabled. Linux x64 and Windows x64 native source smoke tests ran in CI. Signed tag provenance remains pending. |
 
-### Release gates still open
+### Release gates status after RC.1
 
-- The earlier Alpha.3 candidate added fields to three exhaustive public structs. The local
-  continuation restored their v1.0.0 shapes. The full SemVer comparison remains open. See the [API compatibility finding](../audits/ARCHITECTURE_AUDIT.md#candidate-api-compatibility).
-- Host-level budget enforcement, longer socket/DB/Shield soak tests, representative ingress and
-  ACME provider integration, and unsupported or unavailable native platform variants need evidence.
-- Complete optional plugin isolation and SDK integration before qualifying the Beta releases.
-- Integrate the focused local branches into a reviewed candidate before the final paired evidence,
-  hosted workflows, package rehearsal and independent review. Hosted branch rules, push/PR updates,
-  signing tags and public release operations depend on owner authorization.
+- API compatibility: the RC candidate preserves the v1.0.0 public struct shapes through additive
+  deployment constructors. Full SemVer comparison against the published 1.0 crates remains open.
+- Plugin isolation: ComfortScript, Luau, WASM (wasmi), and subprocess sandboxes are integrated
+  and tested. Native Rust modules remain trusted in-process code by documented policy.
+- Remaining external gates: hosted CI/Security/Release/Pages workflows on the final RC commit,
+  branch protection, independent code review, longer soak tests, staging ACME provider, and
+  signed tag / publication provenance. All require explicit owner authorization.
 
 ## Transport and API continuation
 
