@@ -12,6 +12,9 @@
 !benches/**
 !tests/
 !tests/**
+!tools/
+!tools/loadlab/
+!tools/loadlab/**
 !deploy/
 !deploy/docker/
 !deploy/docker/Dockerfile
