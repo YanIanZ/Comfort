@@ -104,3 +104,19 @@ revision and at 5,000 on the baseline. The instrumented baseline run recorded a
 TCP connect deadline and zero queue drops.
 
 [Raw Linux ARM64 comparison](../benchmarks/2026-12-24-transport-queue-linux-arm64.txt).
+
+## Integrated Alpha.3 candidate (feat/comfort-1.1-alpha3-integrated at df1f7d5)
+
+| Milestone | Source | Verified evidence and open work |
+| --- | --- | --- |
+| H2/H4/H5/H6/H7/H8/H10/H11/H12/H13 | df1f7d5 | Stacked fix/comfort-1.1-config-api (54c7e02) + feat/comfort-1.1-sdk-cli + fix/comfort-1.1-package-qualification + feat/comfort-1.1-loadlab + test/wal-forced-termination with union conflict resolution (workspace members, .dockerignore, Docker build context). LoadLab was migrated to the restored v1.0 API shape: DeploymentConfig::default() with explicit resource_budget.max_players_per_world, built via ComfortEngine::from_deployment so deployment-wide admission budgets apply to load tests. All 66 workspace tests pass, cargo fmt --check clean, cargo clippy --workspace --all-features --tests -- -D warnings clean. |
+| H6/H9 | df1f7d5 | Apple Silicon local benchmarks, 5 trials: tick p99 5.04-60.96 us (4 clean trials 5.04-6.83 us, first trial included a cold-cache outlier 60.96 us), Shield 21.1M-44.7M checks/s (4 warm trials 37.1M-44.7M, all above the 35M research target), FrameCodec 18.3M-50.4M fps, SoA AOI 6.66-14.78 us/query, SQLite tx p99 39.7-60.9 us. Minimal binary 487,840 bytes (<500 KiB), idle RSS 2,336 KiB (<3 MiB). |
+| H10 | df1f7d5 | LoadLab tiers and thresholds compile against the integrated candidate. The prior Linux ARM64 six-tier runs (587195f, e85361d) apply to the unchanged LoadLab engine path; re-running the harness on the integrated stack with hosted evidence is pending owner authorization. |
+| H8/H11 | 1b16fe3 merged | CLI scaffolding, ADR 0006 wasmi/Wasmtime evaluation, Luau bounds, scripting docs are part of the integrated candidate. WASM runtime measurement/selection remains open. |
+
+### Residual gates (unchanged from the per-branch ledger)
+
+- Hosted CI/Security/Release workflows on the integrated candidate (owner push/PR authorization).
+- Independent code review, branch protection, and signed tag provenance.
+- Staging ACME provider, host-level budget enforcement, longer soak tests, plugin isolation
+  completion, and the WASM runtime selection.

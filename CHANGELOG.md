@@ -11,6 +11,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Preserve compare-and-swap, ledger balances, and receipt replay across independent PostgreSQL connections. Verify recovery after PostgreSQL backend termination and forced process termination for SQLite and embedded WAL. Enable full SQLite commit synchronization and validate a restored SQLite snapshot. Reject retries that reuse a receipt key for another transaction.
 - Enforce a shared transport frame queue byte allowance. Isolate TCP and UDP replies, reclaim queued bytes on disconnect, expire idle UDP sessions, and reject oversized UDP frames before enqueuing.
 - Preserve the v1.0 Rust configuration and Shield snapshot struct layouts. Expose custom deployment limits and authenticated-session counters through additive APIs.
+- Integrate the SDK/CLI, package qualification, LoadLab, and WAL termination branches into a single Alpha.3 candidate. Migrate LoadLab to DeploymentConfig so load tests enforce deployment-wide resource budgets.
 
 ## [1.1.0-alpha.2] - 2026-12-24
 
