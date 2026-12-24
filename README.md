@@ -128,7 +128,7 @@ See [`docs/src/benchmarks.md`](docs/src/benchmarks.md) for full methodology and 
 
 ## Security Boundaries & Operational Limitations
 
-1. **Not "DDoS-Proof" Against Link Saturation**: Comfort enforces strict memory bounds, stateless UDP cookies, rate limiting, deadlines, and hysteresis pre-auth shedding, but **no application or host firewall can stop volumetric L3/L4 floods that saturate upstream ISP/NIC bandwidth**. Pair production deployments with upstream network scrubbing.
+1. **Not "DDoS-Proof" Against Link Saturation**: Comfort bounds configured queues and applies stateless UDP cookies, rate limits, deadlines, and hysteresis pre-auth shedding, but **no application or host firewall can stop volumetric L3/L4 floods that saturate upstream ISP/NIC bandwidth**. Pair production deployments with upstream network scrubbing.
 2. **Direct UDP gameplay is unencrypted**: `comfort-adapter-http` encrypts its own HTTP traffic. The Comfort UDP handshake uses cookies for address validation. Send credentials over HTTPS.
 3. **HTTP CDNs Do Not Proxy Raw UDP**: Standard HTTP reverse proxies/CDNs protect TCP `443`/`8443` only and do not protect direct UDP game ports unless paired with dedicated L4 UDP scrubbing and origin firewall rules (`deploy/`).
 

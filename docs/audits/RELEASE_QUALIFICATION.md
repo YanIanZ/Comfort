@@ -35,7 +35,7 @@ archive contains both test files. `tools/build-pages.sh` built mdBook and Rustdo
 the local `dist/pages` upload directory.
 
 The PR #7 rehearsal at `37adb73` produced four downloadable platform archives. SHA-256
-verification passed for all 16 binary and SBOM files. The downloaded macOS ARM64 and
+verification passed for all 16 binary and SBOM files. The eight CycloneDX documents parsed successfully, and the four minimal inventories excluded SQLite and Luau. The downloaded macOS ARM64 and
 Linux ARM64 binaries passed their runtime smoke tests at this revision. The Linux
 tests ran in a network-disabled Ubuntu 24.04 ARM64 container. The final integrated
 candidate and signed release tag require separate qualification.
