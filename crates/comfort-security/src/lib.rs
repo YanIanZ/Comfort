@@ -273,4 +273,116 @@ mod tests {
         let prom = metrics.render_prometheus(None);
         assert!(prom.contains("comfort_ready 1"));
     }
+
+    #[test]
+    fn password_vault_rejects_phc_cost_bombs_and_oversized_inputs() {
+        assert!(PasswordVault::new(512_000, 1, 1).is_err());
+        assert!(PasswordVault::with_concurrency_limit(4096, 1, 1, 0).is_err());
+
+        let vault = PasswordVault::with_concurrency_limit(4096, 1, 1, 2).expect("vault");
+        let valid_pw = SecretValue::new(*b"hunter2-production");
+        let valid_hash = vault.hash_password(&valid_pw).expect("hash");
+
+        // Oversized password rejected before Argon2id runs:
+        let huge_pw = SecretValue::new(vec![b'x'; 1024]);
+        assert!(vault.verify_password(&huge_pw, &valid_hash).is_err());
+
+        // PHC string advertising dangerous 1 GiB memory cost (`m=1048576`) rejected immediately:
+        let bomb_phc = "$argon2id$v=19$m=1048576,t=4,p=1$c29tZXNhbHQxMjM0NTY$c29tZWhhc2gxMjM0NTY3ODkwMTIzNDU2Nzg5MDEy";
+        assert!(vault.verify_password(&valid_pw, bomb_phc).is_err());
+    }
+
+    #[test]
+    fn shield_enforces_ipv4_mapped_and_ipv6_slash64_limits_and_session_quotas() {
+        let cfg = ShieldConfig {
+            limiter_table_capacity: 64,
+            per_ip_rps: 4,
+            per_ip_burst: 4,
+            per_subnet_rps: 6,
+            per_subnet_burst: 6,
+            pre_auth_global_rps: 100,
+            overload_enter_utilization_pct: 85,
+            overload_exit_utilization_pct: 70,
+            ..Default::default()
+        };
+        let shield = ShieldEngine::new(cfg, 1000);
+
+        // IPv4 and IPv4-mapped IPv6 share the exact same canonical IP bucket:
+        let v4: IpAddr = "198.51.100.42".parse().expect("v4");
+        let v4_mapped: IpAddr = "::ffff:198.51.100.42".parse().expect("mapped");
+        for _ in 0..2 {
+            shield.check_pre_auth(v4, 1, 1000).expect("v4 ok");
+            shield
+                .check_pre_auth(v4_mapped, 1, 1000)
+                .expect("mapped ok");
+        }
+        assert!(
+            shield.check_pre_auth(v4_mapped, 1, 1000).is_err(),
+            "IPv4-mapped IPv6 must not bypass IPv4 rate bucket"
+        );
+
+        // Distinct hosts rotating within the same IPv6 /64 prefix hit the shared /64 subnet cap (6):
+        for host in 1..=6u16 {
+            let v6: IpAddr = format!("2001:db8:abcd:0012::{host:x}").parse().expect("v6");
+            shield.check_pre_auth(v6, 1, 2000).expect("within /64 cap");
+        }
+        let v6_seventh: IpAddr = "2001:db8:abcd:0012::99".parse().expect("v6");
+        assert!(
+            shield.check_pre_auth(v6_seventh, 1, 2000).is_err(),
+            "IPv6 /64 rotation must be bounded by subnet limiter"
+        );
+        assert!(shield.snapshot().dropped_subnet_rate >= 1);
+
+        // Connection admission rejects when global deployment connection cap is reached:
+        let peer: IpAddr = "203.0.113.5".parse().expect("peer");
+        assert!(shield
+            .check_connection_admission(peer, 100, 100, 3000)
+            .is_err());
+        assert!(shield.snapshot().mode_shedding);
+
+        // Authenticated session continues during shedding up to its own per-session burst (2 * 4 = 8):
+        let sess = SessionId::new(88).expect("sess");
+        for _ in 0..8 {
+            shield
+                .check_authenticated_session(sess, peer, 1, 3000)
+                .expect("authenticated session survives pre-auth shedding");
+        }
+        assert!(shield
+            .check_authenticated_session(sess, peer, 1, 3000)
+            .is_err());
+        assert_eq!(shield.snapshot().dropped_session_rate, 1);
+    }
+
+    #[test]
+    fn multi_domain_sni_expiry_monitoring_reports_worst_domain_status() {
+        let (default_cert, default_key) =
+            generate_self_signed_pem(&["default.comfort.test"]).expect("default");
+        let (api_cert, api_key) = generate_self_signed_pem(&["api.comfort.test"]).expect("api");
+        let acme = Arc::new(AcmeChallengeStore::new());
+        acme.register_http01("cleanup-tok", "cleanup.auth", 60)
+            .expect("reg http01");
+        assert!(acme.remove_http01("cleanup-tok"));
+        assert!(acme.resolve_http01("cleanup-tok").is_none());
+
+        let mgr =
+            TlsCertManager::from_pem_bytes(default_cert.as_bytes(), default_key.as_bytes(), acme)
+                .expect("mgr");
+        let api_meta = mgr
+            .set_domain_certificate("api.comfort.test", api_cert.as_bytes(), api_key.as_bytes())
+            .expect("set domain");
+        assert_eq!(mgr.configured_domains(), vec!["api.comfort.test"]);
+        assert_eq!(
+            mgr.domain_metadata("API.COMFORT.TEST"),
+            Some(api_meta.clone())
+        );
+        assert_eq!(
+            mgr.all_certificate_statuses(api_meta.not_before_unix + 10)
+                .len(),
+            2
+        );
+        assert_eq!(
+            mgr.worst_expiry_status(api_meta.not_after_unix - 3 * 86_400),
+            CertExpiryStatus::Critical
+        );
+    }
 }

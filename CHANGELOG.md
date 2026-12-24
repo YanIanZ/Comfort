@@ -7,11 +7,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [1.1.0-alpha.2] - 2026-12-24
 
 - Default the gateway to TLS 1.3. Deployments with TLS 1.2 clients can explicitly set `gateway.allow_tls12 = true`.
-- Add bounded SNI certificate slots with validation, in-process rotation and earliest-expiry monitoring. Bound the PEM and ACME challenge inputs.
-- Limit public TLS handshakes, active HTTPS requests and per-connection HTTP/2 streams. Drain active HTTP connections within a deadline during shutdown.
-- Bound the Comfort reliable UDP output queue and combine pending acknowledgements per channel. Preserve the frames beyond the first packet when batching TCP and UDP sends.
-- Generate nftables allowlist rules for IPv4 and IPv6. An isolated Linux namespace verified dry run, apply, reapply and rollback.
-- Add an opt-in reference ENet probe. The Comfort UDP wire protocol rejected a real ENet 1.3.18 CONNECT datagram.
+- Add complete RFC 8555 ACME client (`AcmeClient`, `AcmeAccountKey`, `spawn_acme_renewal_worker`) supporting `ES256` JWS, `badNonce` recovery, HTTP-01 and RFC 8737 TLS-ALPN-01 challenges, multi-domain PKCS#10 CSR issuance, atomic SNI rotation, mode `0600` key persistence, and automated expiry-window renewal.
+- Add first-class RFC 6455 Secure WebSocket (`wss://` / `ws://`) gateway upgrades (`spawn_gateway_with_ws`, `WsSession`) with dedicated connection budgets, `max_response_body_bytes` caps, and RFC 8737 `acme-tls/1` immediate handshake termination.
+- Enforce deployment-wide `ResourceBudgetConfig` (worst-case memory ceiling, `max_worlds`, `max_players_per_world`, and `PasswordVault` Argon2id concurrency/PHC parameter bounds).
+- Improve `ShieldEngine` with connection admission (`check_connection_admission`), adaptive pre-auth throttling, per-session rate tracking, and IPv4-mapped / IPv6 `/64` rotation verification; verified IPv4 + IPv6 `nftables` dry-run, dynamic timeout sets, idempotent reapply, and rollback in an isolated Linux namespace.
+- Add pure-Rust standard ENet 1.3 wire interoperability (`comfort_adapter_enet::reference_wire::Enet13Host`) verified live against C `libenet 1.3.18`, alongside exponential RTO backoff, fair per-peer outbound draining, and 20%-loss / 25ms-jitter / reconnect tests on `EnetEndpoint`.
+- Deduplicated `base64` and `x509-parser` dependency trees across both Cargo lockfiles.
 
 ## [1.1.0-alpha.1] - 2026-12-24
 

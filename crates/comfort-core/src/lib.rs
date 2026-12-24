@@ -15,8 +15,8 @@ pub mod logging;
 pub mod module;
 
 pub use config::{
-    ComfortConfig, EngineConfig, GatewayConfig, ShieldConfig, StorageConfig, TransportConfig,
-    WorldConfig,
+    ComfortConfig, EngineConfig, GatewayConfig, ResourceBudgetConfig, ShieldConfig, StorageConfig,
+    TransportConfig, WorldConfig,
 };
 pub use error::{ComfortError, ComfortResult, ErrorKind};
 pub use ids::{

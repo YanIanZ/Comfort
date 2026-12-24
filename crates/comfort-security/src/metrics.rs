@@ -271,12 +271,23 @@ impl SentinelMetrics {
             let _ = writeln!(out, "# TYPE comfort_shield_shedding gauge");
             let _ = writeln!(out, "comfort_shield_shedding {}", u8::from(s.mode_shedding));
             let _ = writeln!(out, "comfort_shield_tracked_ips {}", s.tracked_ips);
+            let _ = writeln!(out, "comfort_shield_tracked_subnets {}", s.tracked_subnets);
+            let _ = writeln!(
+                out,
+                "comfort_shield_tracked_sessions {}",
+                s.tracked_sessions
+            );
             let _ = writeln!(out, "comfort_shield_admitted_total {}", s.admitted_total);
             let _ = writeln!(out, "comfort_shield_dropped_ip_total {}", s.dropped_ip_rate);
             let _ = writeln!(
                 out,
                 "comfort_shield_dropped_subnet_total {}",
                 s.dropped_subnet_rate
+            );
+            let _ = writeln!(
+                out,
+                "comfort_shield_dropped_session_total {}",
+                s.dropped_session_rate
             );
             let _ = writeln!(
                 out,

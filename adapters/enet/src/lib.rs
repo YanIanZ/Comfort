@@ -13,7 +13,9 @@
 //! - **Generic Transport Boundary**: Carries opaque channel payloads; game-specific packet opcodes
 //!   remain strictly in downstream consumers.
 
-use std::collections::{BTreeMap, HashMap};
+pub mod reference_wire;
+
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::net::SocketAddr;
 
 use bytes::{BufMut, Bytes, BytesMut};
@@ -633,7 +635,13 @@ impl EnetEndpoint {
             let mut peer_failed = false;
             for cstate in &mut peer.channels {
                 for entry in cstate.unacked.values_mut() {
-                    if now_ms.saturating_sub(entry.last_sent_ms) >= self.cfg.rto_ms {
+                    let backoff_shift = u32::from(entry.attempts.saturating_sub(1).min(4));
+                    let effective_rto_ms = self
+                        .cfg
+                        .rto_ms
+                        .saturating_mul(1u64 << backoff_shift)
+                        .min(self.cfg.idle_timeout_ms.max(self.cfg.rto_ms));
+                    if now_ms.saturating_sub(entry.last_sent_ms) >= effective_rto_ms {
                         if entry.attempts >= self.cfg.max_retries {
                             peer_failed = true;
                             break;
@@ -670,6 +678,45 @@ impl EnetEndpoint {
     pub fn drain_outbound_datagrams(&mut self) -> Vec<(SocketAddr, Bytes)> {
         self.queued_challenges = 0;
         std::mem::take(&mut self.outbound_wire)
+    }
+
+    /// Drains wire UDP datagrams in round-robin peer order (`quantum_per_peer` datagrams per peer
+    /// per pass) so one noisy peer's burst or retransmissions cannot head-of-line-delay others.
+    pub fn drain_fair_outbound_datagrams(
+        &mut self,
+        quantum_per_peer: usize,
+    ) -> Vec<(SocketAddr, Bytes)> {
+        self.queued_challenges = 0;
+        let raw = std::mem::take(&mut self.outbound_wire);
+        if raw.len() <= 1 {
+            return raw;
+        }
+        let quantum = quantum_per_peer.max(1);
+        let mut buckets: HashMap<SocketAddr, VecDeque<Bytes>> = HashMap::new();
+        let mut ring: VecDeque<SocketAddr> = VecDeque::new();
+        for (addr, pkt) in raw {
+            let entry = buckets.entry(addr).or_insert_with(|| {
+                ring.push_back(addr);
+                VecDeque::new()
+            });
+            entry.push_back(pkt);
+        }
+        let mut out = Vec::new();
+        while let Some(addr) = ring.pop_front() {
+            if let Some(q) = buckets.get_mut(&addr) {
+                for _ in 0..quantum {
+                    if let Some(pkt) = q.pop_front() {
+                        out.push((addr, pkt));
+                    } else {
+                        break;
+                    }
+                }
+                if !q.is_empty() {
+                    ring.push_back(addr);
+                }
+            }
+        }
+        out
     }
 
     /// Disconnects a peer by socket address.

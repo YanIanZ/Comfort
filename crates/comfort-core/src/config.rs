@@ -25,6 +25,8 @@ pub struct ComfortConfig {
     pub world: WorldConfig,
     /// Persistence backend configuration.
     pub storage: StorageConfig,
+    /// Deployment-wide memory, session, and password-hashing resource budgets.
+    pub resource_budget: ResourceBudgetConfig,
 }
 
 impl Default for ComfortConfig {
@@ -37,6 +39,7 @@ impl Default for ComfortConfig {
             shield: ShieldConfig::default(),
             world: WorldConfig::default(),
             storage: StorageConfig::default(),
+            resource_budget: ResourceBudgetConfig::default(),
         }
     }
 }
@@ -129,6 +132,20 @@ impl ComfortConfig {
                 "gateway.max_body_bytes must be 1..=16777216",
             ));
         }
+        if self.gateway.max_response_body_bytes == 0
+            || self.gateway.max_response_body_bytes > 16 * 1024 * 1024
+        {
+            return Err(ComfortError::config(
+                "gateway.max_response_body_bytes must be 1..=16777216",
+            ));
+        }
+        if self.gateway.max_websocket_connections == 0
+            || self.gateway.max_websocket_connections > 65_536
+        {
+            return Err(ComfortError::config(
+                "gateway.max_websocket_connections must be 1..=65536",
+            ));
+        }
         if self.gateway.max_header_bytes < 1024 || self.gateway.max_header_bytes > 65_536 {
             return Err(ComfortError::config(
                 "gateway.max_header_bytes must be 1024..=65536",
@@ -154,7 +171,43 @@ impl ComfortConfig {
         if self.world.chunk_size == 0 || self.world.chunk_size > 128 {
             return Err(ComfortError::config("world.chunk_size must be 1..=128"));
         }
+        self.resource_budget.validate()?;
+        let estimated_mib = self.estimated_worst_case_memory_mib();
+        if estimated_mib > self.resource_budget.max_deployment_memory_mib {
+            return Err(ComfortError::config(format!(
+                "configured worst-case admission buffers ({estimated_mib} MiB) exceed resource_budget.max_deployment_memory_mib ({} MiB)",
+                self.resource_budget.max_deployment_memory_mib
+            )));
+        }
         Ok(())
+    }
+
+    /// Computes a conservative upper bound (in MiB) of simultaneous in-flight request, WebSocket,
+    /// password-hashing, and transport session state permitted by this configuration.
+    pub fn estimated_worst_case_memory_mib(&self) -> usize {
+        let http_bytes = self.gateway.max_concurrent_requests.saturating_mul(
+            self.gateway
+                .max_body_bytes
+                .saturating_add(self.gateway.max_header_bytes),
+        );
+        let ws_bytes = self
+            .gateway
+            .max_websocket_connections
+            .saturating_mul(self.gateway.max_ws_frame_bytes);
+        let transport_bytes = self
+            .transport
+            .max_connections
+            .saturating_mul(self.transport.session_queue_capacity)
+            .saturating_mul(256);
+        let password_bytes = self
+            .resource_budget
+            .max_concurrent_password_ops
+            .saturating_mul(19_456 * 1024);
+        let total_bytes = http_bytes
+            .saturating_add(ws_bytes)
+            .saturating_add(transport_bytes)
+            .saturating_add(password_bytes);
+        total_bytes.div_ceil(1024 * 1024)
     }
 }
 
@@ -233,8 +286,12 @@ pub struct GatewayConfig {
     pub max_headers: usize,
     /// Maximum HTTP request body size in bytes.
     pub max_body_bytes: usize,
+    /// Maximum buffered HTTP response body size in bytes.
+    pub max_response_body_bytes: usize,
     /// Maximum WebSocket frame payload size in bytes.
     pub max_ws_frame_bytes: usize,
+    /// Maximum simultaneous upgraded WebSocket connections.
+    pub max_websocket_connections: usize,
     /// Upper limit for public connections and, independently, in-flight requests.
     pub max_concurrent_requests: usize,
     /// TLS handshake deadline in milliseconds.
@@ -266,7 +323,9 @@ impl Default for GatewayConfig {
             max_header_bytes: 16_384,
             max_headers: 64,
             max_body_bytes: 262_144,
+            max_response_body_bytes: 1_048_576,
             max_ws_frame_bytes: 65_536,
+            max_websocket_connections: 512,
             max_concurrent_requests: 1024,
             handshake_timeout_ms: 5_000,
             request_timeout_ms: 10_000,
@@ -371,5 +430,65 @@ impl Default for StorageConfig {
             path: None,
             max_pending_ops: 2048,
         }
+    }
+}
+
+/// Deployment-wide memory, world, session, and password-hashing resource caps.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ResourceBudgetConfig {
+    /// Hard deployment admission buffer ceiling in MiB.
+    pub max_deployment_memory_mib: usize,
+    /// Maximum concurrent Argon2id password hash/verify executions.
+    pub max_concurrent_password_ops: usize,
+    /// Maximum active authentication vault sessions across the deployment.
+    pub max_auth_sessions: usize,
+    /// Maximum loaded world instances in a single engine process.
+    pub max_worlds: usize,
+    /// Maximum concurrent players permitted in a single world instance.
+    pub max_players_per_world: usize,
+}
+
+impl Default for ResourceBudgetConfig {
+    fn default() -> Self {
+        Self {
+            max_deployment_memory_mib: 1024,
+            max_concurrent_password_ops: 8,
+            max_auth_sessions: 16_384,
+            max_worlds: 512,
+            max_players_per_world: 1024,
+        }
+    }
+}
+
+impl ResourceBudgetConfig {
+    /// Validates deployment-wide resource budget bounds.
+    pub fn validate(&self) -> ComfortResult<()> {
+        if self.max_deployment_memory_mib < 16 || self.max_deployment_memory_mib > 262_144 {
+            return Err(ComfortError::config(
+                "resource_budget.max_deployment_memory_mib must be 16..=262144",
+            ));
+        }
+        if self.max_concurrent_password_ops == 0 || self.max_concurrent_password_ops > 256 {
+            return Err(ComfortError::config(
+                "resource_budget.max_concurrent_password_ops must be 1..=256",
+            ));
+        }
+        if self.max_auth_sessions < 64 || self.max_auth_sessions > 1_000_000 {
+            return Err(ComfortError::config(
+                "resource_budget.max_auth_sessions must be 64..=1000000",
+            ));
+        }
+        if self.max_worlds == 0 || self.max_worlds > 65_536 {
+            return Err(ComfortError::config(
+                "resource_budget.max_worlds must be 1..=65536",
+            ));
+        }
+        if self.max_players_per_world == 0 || self.max_players_per_world > 65_536 {
+            return Err(ComfortError::config(
+                "resource_budget.max_players_per_world must be 1..=65536",
+            ));
+        }
+        Ok(())
     }
 }

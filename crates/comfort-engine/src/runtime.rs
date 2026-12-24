@@ -86,6 +86,19 @@ impl EngineState {
             .or_insert_with(|| WorldInstance::new(world_id, &cfg))
     }
 
+    /// Ensures world `world_id` is loaded while enforcing `resource_budget.max_worlds`.
+    pub fn try_ensure_world(&mut self, world_id: WorldId) -> ComfortResult<&mut WorldInstance> {
+        if !self.worlds.contains_key(&world_id)
+            && self.worlds.len() >= self.config.resource_budget.max_worlds
+        {
+            return Err(ComfortError::limit_exceeded(format!(
+                "deployment max_worlds budget ({}) reached",
+                self.config.resource_budget.max_worlds
+            )));
+        }
+        Ok(self.ensure_world(world_id))
+    }
+
     /// Spawns an authenticated player entity into `world_id` at `(x, y)` and updates spatial interest.
     pub fn spawn_player(
         &mut self,
@@ -94,12 +107,24 @@ impl EngineState {
         x: f32,
         y: f32,
     ) -> ComfortResult<PlayerId> {
+        let max_per_world = self.config.resource_budget.max_players_per_world;
+        let current_in_world = self
+            .players
+            .values()
+            .filter(|p| p.world_id == world_id)
+            .count();
+        if current_in_world >= max_per_world {
+            return Err(ComfortError::limit_exceeded(format!(
+                "world '{}' reached max_players_per_world budget ({max_per_world})",
+                world_id.as_str()
+            )));
+        }
         let body = Aabb2D::new(x, y, 0.8, 1.8)?;
         let inv = Inventory::new(self.config.world.default_inventory_slots)?;
         let id = PlayerId::from_raw_unchecked(self.next_player_raw);
         self.next_player_raw += 1;
 
-        let world = self.ensure_world(world_id.clone());
+        let world = self.try_ensure_world(world_id.clone())?;
         if world.intersects_solid(body) {
             return Err(ComfortError::validation(
                 "spawn coordinates intersect solid terrain or world bounds",

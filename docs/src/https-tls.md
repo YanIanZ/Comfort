@@ -18,11 +18,11 @@ Register named certificates through `TlsCertManager::set_domain_certificate`. Th
 
 Keep PEM files in a directory writable by the server operator or the certificate renewal process. File-backed TLS uses regular files with limits of 256 KiB for the certificate chain and 32 KiB for the private key. The PEM file reader clears its buffers when they are released.
 
-## ACME HTTP-01 & TLS-ALPN-01 Support (`AcmeChallengeStore`)
+## RFC 8555 ACME Issuance, Renewal & Challenge Responders (`AcmeClient` + `AcmeChallengeStore`)
 
-`TlsCertManager::acme_store()` exposes challenge responders for an external ACME client. Run account registration, order validation, issuance and renewal through an ACME client until Comfort implements and qualifies those operations.
-- **HTTP-01**: `acme.register_http01(token, key_authorization, ttl_secs)` automatically serves `GET /.well-known/acme-challenge/<token>` from `comfort-adapter-http` with bounded 256-entry capacity and TTL expiry.
-- **TLS-ALPN-01 (RFC 8737)**: `acme.register_tls_alpn01(domain, key_authorization, ttl_secs)` generates an ephemeral X.509 certificate containing the critical `id-pe-acmeIdentifier` (`1.3.6.1.5.5.7.1.31`) SHA-256 extension and serves it exclusively when `ClientHello` negotiates ALPN `acme-tls/1`.
+`comfort_adapter_http::acme::AcmeClient` implements end-to-end RFC 8555 certificate issuance and renewal over HTTPS (`ES256` JWS signing, single-use `Replay-Nonce` tracking with `badNonce` recovery, multi-domain PKCS#10 CSR finalization, atomic SNI + default installation, mode `0600` key persistence, and `spawn_acme_renewal_worker`):
+- **HTTP-01**: `AcmeClient` registers challenge tokens in `TlsCertManager::acme_store()`, serving `GET /.well-known/acme-challenge/<token>` with bounded 256-entry capacity and automatic cleanup after validation.
+- **TLS-ALPN-01 (RFC 8737)**: `AcmeClient` registers an ephemeral X.509 certificate carrying the critical `id-pe-acmeIdentifier` (`1.3.6.1.5.5.7.1.31`) SHA-256 extension, served exclusively when `ClientHello` negotiates `acme-tls/1` and immediately closed without entering HTTP/WebSocket handlers.
 
 ## HSTS Policy
 

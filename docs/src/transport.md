@@ -17,13 +17,13 @@ Every generic TCP/UDP Comfort wire packet carries an 8-byte header:
 2. Bounded per-session inbound and outbound queues (`session_queue_capacity`), incrementing `inbound_backpressure_drops` / `outbound_backpressure_drops` when full rather than growing memory unboundedly.
 3. **Quantum Fair Scheduling (`poll_fair_inbound`)**: Drains at most `fair_quantum_frames` per session per rotation so a flooding connection cannot starve normal players.
 
-## Comfort reliable UDP (`comfort-adapter-enet`)
+## Comfort Reliable UDP vs Standard Reference ENet 1.3 (`comfort-adapter-enet`)
 
-`comfort_adapter_enet::EnetEndpoint` implements a pure-Rust (`#[forbid(unsafe_code)]`) reliable/sequenced UDP transport:
-- **Anti-Amplification Cookie Handshake**: `ClientHello` (`>= 48` bytes) -> stateless HMAC-SHA256 `CookieChallenge` (`43` bytes) -> `ConnectConfirm` -> `ConnectAck`.
-- **`DeliveryMode::ReliableOrdered`**: Sequence numbers, 32-packet sliding selective-ACK bitmask, bounded unacknowledged window (`max_unacked_per_channel`), and RTO retransmission (`tick_maintenance`).
-- **`DeliveryMode::UnreliableSequenced`**: Drops late out-of-order movement packets without head-of-line blocking.
-
-The existing adapter uses a Comfort-specific wire protocol. Standard ENet clients require a separate interoperable adapter. TLS configured for the HTTP gateway covers only the gateway connection.
-
-The loopback probe uses reference ENet via the local C toolchain and `pkg-config`. Run `cargo test -p comfort-adapter-enet --test reference_enet -- --ignored --nocapture` with libenet installed. The Comfort endpoint rejects the reference CONNECT datagram and accepts a Comfort hello on the same path. [Reference ENet](https://github.com/lsalzman/enet).
+`comfort-adapter-enet` exposes two distinct, `#![forbid(unsafe_code)]` UDP protocol endpoints:
+1. **`EnetEndpoint` (Comfort Cookie-Hardened Reliable UDP, `ENET_MAGIC = 0x4345`)**:
+   - **Anti-Amplification Cookie Handshake**: `ClientHello` (`>= 48` bytes) -> stateless HMAC-SHA256 `CookieChallenge` (`43` bytes) -> `ConnectConfirm` -> `ConnectAck`.
+   - **`DeliveryMode::ReliableOrdered`**: Sequence numbers, 32-packet sliding selective-ACK bitmask, bounded unacknowledged window (`max_unacked_per_channel`), exponential RTO backoff (`tick_maintenance`), and fair per-peer outbound scheduling (`drain_fair_outbound_datagrams`).
+   - **`DeliveryMode::UnreliableSequenced`**: Drops late out-of-order movement packets without head-of-line blocking.
+2. **`reference_wire::Enet13Host` (Standard ENet 1.3 Wire Interoperability)**:
+   - Implements the binary wire protocol of [Reference ENet 1.3](https://github.com/lsalzman/enet) (`CONNECT`, `VERIFY_CONNECT`, `ACKNOWLEDGE`, `PING`, `SEND_RELIABLE`, `SEND_UNRELIABLE`, `DISCONNECT`).
+   - Verified live over UDP loopback against compiled C `libenet 1.3.18` in `cargo test -p comfort-adapter-enet --test reference_enet`. Because standard ENet 1.3 allocates peer slots prior to the third-leg `ACKNOWLEDGE` without a stateless cookie, pair `Enet13Host` with `ShieldEngine` pre-auth rate limiting on public interfaces.

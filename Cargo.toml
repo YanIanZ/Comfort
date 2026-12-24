@@ -62,8 +62,9 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 rustls-pki-types = { version = "1.16", features = ["std"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
 webpki-roots = "0.26"
-x509-parser = "0.16"
+x509-parser = "0.18"
 rcgen = "0.14"
+ring = "0.17"
 http = "1.1"
 http-body = "1.0"
 http-body-util = "0.1"
@@ -79,7 +80,7 @@ sha1 = "0.10"
 subtle = "2.6"
 zeroize = "1.8"
 rand = "0.8"
-base64 = "0.22"
+base64 = "0.23"
 
 # Storage adapters
 rusqlite = { version = "0.41", features = ["bundled"] }

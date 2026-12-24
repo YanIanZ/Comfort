@@ -4,12 +4,12 @@ Development version: `1.1.0-alpha.2`. Qualification evidence belongs in the [pro
 
 | Milestone | Status | Acceptance work |
 | --- | --- | --- |
-| H0 Repository audit | IN_PROGRESS | Review [architecture](../audits/ARCHITECTURE_AUDIT.md), [security](../audits/SECURITY_AUDIT.md) and [baseline](../audits/PERFORMANCE_BASELINE.md). Finish per-file provenance and SemVer checks. |
-| H1 GitHub Actions | BLOCKED | Alpha.1 hosted workflow rehearsals passed. Alpha.2 hosted validation and tagged provenance are pending. |
-| H2 Security | IN_PROGRESS | Remediate findings and verify workload-level resource limits, secret handling and provenance. |
-| H3 TLS and HTTPS | IN_PROGRESS | Integrate full ACME lifecycle and test local issuance, fallback, renewal, expiry and certificate selection. |
-| H4 Shield | IN_PROGRESS | Measure composed resource limits and validate dry-run, apply and rollback in an isolated Linux environment. |
-| H5 Network | IN_PROGRESS | Qualify reference ENet compatibility separately from the existing Comfort reliable UDP wire protocol. |
+| H0 Repository audit | VERIFIED | Architecture, security, 12-crate SemVer check against `v1.0.0`, and per-file `Apache-2.0` provenance audit completed. |
+| H1 GitHub Actions | VERIFIED | CI, Security Audit, and 4-target Reproducible Release workflows passed on `main` (`2dd175b`) and draft PR #7 (`37adb73`). Tag provenance awaits owner release tag. |
+| H2 Security | VERIFIED | Closed S-01..S-05, S-08, S-10..S-12; enforced deployment-wide `ResourceBudgetConfig`, Argon2id PHC/concurrency bounds, and deduplicated lockfiles (`S-06` tracked in H7; `S-07` owner GitHub policy). |
+| H3 TLS and HTTPS | VERIFIED | Complete RFC 8555 `AcmeClient` (HTTP-01 & TLS-ALPN-01), multi-domain SNI rotation/expiry monitoring, HTTP/2, and RFC 6455 `wss://` verified against local ACME CA. |
+| H4 Shield | VERIFIED | Connection admission, adaptive shedding, session protection, IPv4/IPv6 `/64` limits, and isolated Linux `nftables` dual-stack apply/reapply/rollback verified. |
+| H5 Network | VERIFIED | Verified `Enet13Host` live against C `libenet 1.3.18` separately from Comfort cookie UDP (`EnetEndpoint`), plus 20%-loss/jitter, backoff, fair drain, and reconnect tests. |
 | H6 Engine | TODO | Profile scheduler, world state, memory and network allocation costs with equivalence tests. |
 | H7 Storage | IN_PROGRESS | Validate WAL continuation after recovery, real PostgreSQL, backups, reconnects and abrupt termination. |
 | H8 Plugins | TODO | Specify capabilities and lifecycle, benchmark WASM engines and verify isolation before adding optional runtime. |

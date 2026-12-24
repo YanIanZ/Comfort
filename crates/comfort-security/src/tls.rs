@@ -268,6 +268,15 @@ impl AcmeChallengeStore {
             .map(|e| e.key_authorization.clone())
     }
 
+    /// Removes a completed HTTP-01 challenge token immediately.
+    pub fn remove_http01(&self, token: &str) -> bool {
+        let mut guard = match self.http_tokens.write() {
+            Ok(g) => g,
+            Err(p) => p.into_inner(),
+        };
+        guard.remove(token).is_some()
+    }
+
     /// Generates and registers an RFC 8737 `acme-tls/1` validation certificate for `domain`.
     pub fn register_tls_alpn01(
         &self,
@@ -327,6 +336,15 @@ impl AcmeChallengeStore {
             ),
         );
         Ok(())
+    }
+
+    /// Removes a completed TLS-ALPN-01 challenge certificate immediately.
+    pub fn remove_tls_alpn01(&self, domain: &str) -> bool {
+        let mut guard = match self.alpn_certs.write() {
+            Ok(g) => g,
+            Err(p) => p.into_inner(),
+        };
+        guard.remove(&domain.to_ascii_lowercase()).is_some()
     }
 
     fn resolve_alpn01(&self, sni: &str) -> Option<Arc<CertifiedKey>> {
@@ -498,6 +516,72 @@ impl TlsCertManager {
             .values()
             .map(|slot| slot.metadata.remaining_secs(now_secs))
             .fold(default_expiry, i64::min)
+    }
+
+    /// Returns metadata for a specific configured SNI domain, if registered.
+    pub fn domain_metadata(&self, name: &str) -> Option<CertificateMetadata> {
+        let dns_name = DnsName::try_from(name).ok()?.to_lowercase_owned();
+        self.domains
+            .read()
+            .unwrap_or_else(|error| error.into_inner())
+            .get(&dns_name)
+            .map(|slot| slot.metadata.clone())
+    }
+
+    /// Lists all configured SNI domain names in ascending lexicographical order.
+    pub fn configured_domains(&self) -> Vec<String> {
+        let mut out: Vec<String> = self
+            .domains
+            .read()
+            .unwrap_or_else(|error| error.into_inner())
+            .keys()
+            .map(|k| k.as_ref().to_owned())
+            .collect();
+        out.sort_unstable();
+        out
+    }
+
+    /// Evaluates [`CertExpiryStatus`] across the default certificate (`"<default>"`) and every SNI slot.
+    pub fn all_certificate_statuses(
+        &self,
+        now_secs: i64,
+    ) -> Vec<(String, CertificateMetadata, CertExpiryStatus)> {
+        let mut out = Vec::new();
+        let default_meta = self.metadata();
+        let default_status = default_meta.status_at(now_secs);
+        out.push(("<default>".to_owned(), default_meta, default_status));
+
+        let domains = self
+            .domains
+            .read()
+            .unwrap_or_else(|error| error.into_inner());
+        let mut named: Vec<(String, CertificateMetadata, CertExpiryStatus)> = domains
+            .iter()
+            .map(|(k, slot)| {
+                let st = slot.metadata.status_at(now_secs);
+                (k.as_ref().to_owned(), slot.metadata.clone(), st)
+            })
+            .collect();
+        named.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+        out.extend(named);
+        out
+    }
+
+    /// Reports the most urgent [`CertExpiryStatus`] across the default and all SNI certificates.
+    pub fn worst_expiry_status(&self, now_secs: i64) -> CertExpiryStatus {
+        fn rank(status: CertExpiryStatus) -> u8 {
+            match status {
+                CertExpiryStatus::Healthy => 0,
+                CertExpiryStatus::Warning => 1,
+                CertExpiryStatus::Critical => 2,
+                CertExpiryStatus::ExpiredOrNotYetValid => 3,
+            }
+        }
+        self.all_certificate_statuses(now_secs)
+            .into_iter()
+            .map(|(_, _, st)| st)
+            .max_by_key(|st| rank(*st))
+            .unwrap_or(CertExpiryStatus::Healthy)
     }
 
     /// Returns the shared [`AcmeChallengeStore`].
