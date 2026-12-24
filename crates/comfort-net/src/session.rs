@@ -8,7 +8,7 @@ use bytes::Bytes;
 
 use comfort_core::{ComfortError, ComfortResult, PlayerId, SessionId};
 
-use crate::codec::WireFrame;
+use crate::codec::{WireFrame, FRAME_HEADER_LEN, UDP_PACKET_BYTES};
 
 /// Lifecycle state of a network session.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -400,6 +400,13 @@ impl ConnectionTable {
             .sessions
             .get_mut(&session_id)
             .ok_or_else(|| ComfortError::not_found("session not found"))?;
+        if matches!(entry.route, SessionRoute::Udp(_))
+            && frame.payload.len() > UDP_PACKET_BYTES - FRAME_HEADER_LEN
+        {
+            return Err(ComfortError::limit_exceeded(
+                "outbound frame exceeds UDP packet size",
+            ));
+        }
         if entry.outbound.len() >= entry.queue_capacity {
             entry.dropped_outbound += 1;
             self.metrics.outbound_backpressure_drops += 1;

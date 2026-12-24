@@ -4,9 +4,9 @@ Local development candidate: `1.1.0-alpha.3`. Hosted `main` remains on Alpha.1 a
 
 | Milestone | Status | Acceptance work |
 | --- | --- | --- |
-| H0 Repository audit | REVIEW | Reviewed PR #6 and reconciled all Dependabot branches. The prior Alpha.1 audit records a 12-crate SemVer check. Independent initial-import provenance and exhaustive public struct compatibility remain open. |
+| H0 Repository audit | REVIEW | Reviewed PR #6 and reconciled all Dependabot branches. The prior Alpha.1 audit records a 12-crate SemVer check. The three reported public struct shapes match v1.0.0 on the local stack. Independent initial-import provenance and full candidate SemVer checks remain open. |
 | H1 GitHub Actions | VERIFIED | CI, Security Audit, and four-target release rehearsal passed on `main` (`2dd175b`) and draft PR #7 (`37adb73`). The later local candidates need hosted runs. |
-| H2 Security | REVIEW | Local bound and authentication tests passed. The resource estimate covers selected surfaces. Deployment-wide exhaustion tests and owner branch rules remain open. |
+| H2 Security | REVIEW | Local bound and authentication tests passed. The shared transport frame queues now enforce their estimated allowance. Whole-deployment exhaustion tests and owner branch rules remain open. |
 | H3 TLS and HTTPS | VERIFIED LOCALLY | At `134464d`, the local ACME CA exercised HTTP-01/TLS-ALPN-01, multi-domain SNI rotation and renewal, HTTPS, HTTP/2 and WSS. Staging provider and hosted candidate checks are pending. |
 | H4 Shield | REVIEW | Admission, shedding, IPv4/IPv6 limits and the previously recorded isolated Linux firewall exercise passed. Concurrent socket load and evidenced deployment-wide limits remain open. |
 | H5 Network | VERIFIED LOCALLY | At `134464d`, verified bidirectional reference libenet 1.3.18 session and distinct Comfort UDP loss, jitter, fairness and reconnect behavior. The reference probe covers the documented subset. |

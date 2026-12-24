@@ -234,7 +234,34 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn tcp_and_udp_share_budget_without_sharing_session_identity_or_replies() {
+    async fn ipv4_tcp_and_udp_keep_distinct_sessions_on_a_shared_hub() {
+        exercise_shared_hub("127.0.0.1:0".parse().expect("IPv4 loopback")).await;
+    }
+
+    #[tokio::test]
+    async fn ipv6_tcp_and_udp_keep_distinct_sessions_on_a_shared_hub() {
+        use std::io::ErrorKind;
+
+        let bind = "[::1]:0"
+            .parse::<std::net::SocketAddr>()
+            .expect("IPv6 loopback");
+        match std::net::TcpListener::bind(bind) {
+            Ok(listener) => drop(listener),
+            Err(err)
+                if matches!(
+                    err.kind(),
+                    ErrorKind::AddrNotAvailable | ErrorKind::Unsupported
+                ) =>
+            {
+                eprintln!("IPv6 loopback unavailable: {err}");
+                return;
+            }
+            Err(err) => panic!("failed to check IPv6 loopback: {err}"),
+        }
+        exercise_shared_hub(bind).await;
+    }
+
+    async fn exercise_shared_hub(bind: std::net::SocketAddr) {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         use tokio::net::{TcpStream, UdpSocket};
 
@@ -243,7 +270,6 @@ mod tests {
         let hub = TransportHub::with_queue_byte_limit(&config, 16, frame_charge * 2);
         let tcp_shutdown = ShutdownController::new();
         let udp_shutdown = ShutdownController::new();
-        let bind = "127.0.0.1:0".parse().expect("loopback");
         let tcp_addr = spawn_tcp_listener(bind, hub.clone(), tcp_shutdown.clone())
             .await
             .expect("TCP listener");
@@ -277,6 +303,12 @@ mod tests {
         assert_eq!(inbound[0].peer_addr, inbound[1].peer_addr);
         assert_ne!(inbound[0].session_id, inbound[1].session_id);
         for envelope in inbound {
+            if envelope.frame.channel == udp_frame.channel {
+                let oversized = WireFrame::new(2, vec![0; 1200 - FRAME_HEADER_LEN + 1]).unwrap();
+                let error = hub.send_to(envelope.session_id, oversized).unwrap_err();
+                assert_eq!(error.kind(), comfort_core::ErrorKind::LimitExceeded);
+                assert!(error.message().contains("UDP packet size"));
+            }
             hub.send_to(envelope.session_id, envelope.frame).unwrap();
         }
 

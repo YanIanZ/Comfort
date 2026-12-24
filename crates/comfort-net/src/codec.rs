@@ -12,6 +12,7 @@ pub const FRAME_MAGIC: u16 = 0x4346;
 pub const FRAME_VERSION: u8 = 1;
 /// Fixed 8-byte wire frame header: `[magic:2][version:1][channel:1][len:4]`.
 pub const FRAME_HEADER_LEN: usize = 8;
+pub(crate) const UDP_PACKET_BYTES: usize = 1200;
 /// Channel flag indicating a coalesced multi-frame packet batch.
 pub const CHANNEL_BATCH_FLAG: u8 = 0x80;
 

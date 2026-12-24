@@ -11,7 +11,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
 use tokio::sync::watch;
 
-use crate::codec::{BufferPool, FrameCodec, WireFrame, FRAME_HEADER_LEN};
+use crate::codec::{BufferPool, FrameCodec, WireFrame, FRAME_HEADER_LEN, UDP_PACKET_BYTES};
 use crate::session::{ConnectionTable, SessionEnvelope, SessionRoute, TransportMetrics};
 
 fn unix_ms_now() -> u64 {
@@ -347,7 +347,7 @@ pub async fn spawn_udp_listener(
                         let mut remaining = frames.as_slice();
                         while !remaining.is_empty() {
                             send_buf.clear();
-                            match codec.encode_batch(remaining, 1200, &mut send_buf) {
+                            match codec.encode_batch(remaining, UDP_PACKET_BYTES, &mut send_buf) {
                                 Ok(packed) => {
                                     tokio::select! {
                                         biased;

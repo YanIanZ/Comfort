@@ -83,3 +83,11 @@ every original field require source changes. Serde-defaulted configuration field
 TOML to omit the new budgets. The Alpha.1 SemVer comparison predates these additions.
 A 1.1 stable release requires either a compatible API shape or an explicit compatibility
 decision with checked downstream migration.
+
+The local stack at `eed2cea` restores the field names and types of all three
+v1.0.0 structures. `ComfortConfig` and `GatewayConfig` retain their original Rust
+literal forms. `DeploymentConfig` and `GatewayLimits` carry the added limits.
+`ShieldSnapshot` retains its original fields and the gateway collects authenticated
+session counters through the additive snapshot API. The original fields were
+compared against the tag and verified in tests. Full candidate SemVer checks and
+downstream consumer qualification remain separate release gates.

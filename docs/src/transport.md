@@ -34,3 +34,4 @@ TCP and UDP listeners can share a transport hub. Each listener keeps its own ses
 reply path, even when a client uses the same source address and port for both protocols.
 Connection limits and frame queue bytes are shared across the hub. UDP listener shutdown
 and idle expiration reclaim that listener's queued frames and connection slots.
+The UDP send path rejects frames that exceed its 1,200-byte packet limit before queuing them.

@@ -72,11 +72,35 @@ Local release and container results are recorded in the [distribution audit](../
 
 ### Release gates still open
 
-- The Alpha.3 candidate adds fields to public structs downstream callers can construct
-  exhaustively. See the [API compatibility finding](../audits/ARCHITECTURE_AUDIT.md#candidate-api-compatibility).
+- The earlier Alpha.3 candidate added fields to three exhaustive public structs. The local
+  continuation restored their v1.0.0 shapes. The full SemVer comparison remains open. See the [API compatibility finding](../audits/ARCHITECTURE_AUDIT.md#candidate-api-compatibility).
 - Host-level budget enforcement, longer socket/DB/Shield soak tests, representative ingress and
   ACME provider integration, and unsupported or unavailable native platform variants need evidence.
 - Complete optional plugin isolation and SDK integration before qualifying the Beta releases.
 - Integrate the focused local branches into a reviewed candidate before the final paired evidence,
   hosted workflows, package rehearsal and independent review. Hosted branch rules, push/PR updates,
   signing tags and public release operations depend on owner authorization.
+
+## Transport and API continuation
+
+| Milestone | Source | Verification |
+| --- | --- | --- |
+| H2/H4/H5 | `eb97e3a` | TCP and UDP share an enforced queued-frame byte allowance and per-IP quotas. Small frames release large backing buffers on admission. Queue charges are reclaimed by drain, idle expiry and shutdown. Tests verified mixed listeners and IPv4-mapped IPv6 quota accounting. |
+| H0 | `fa46f17`, `ecf089d` | Restored the v1.0.0 field layouts of `ComfortConfig`, `GatewayConfig` and `ShieldSnapshot`. Additive deployment and gateway constructors accept explicit limits, and the authenticated-session metrics remain available on the metrics endpoint. |
+| H1/H2/H3 | `eed2cea` | The local integration stacked the transport and API changes. Workspace tests, strict Clippy and Rust 1.89 checks passed. The ACME, HTTPS, HTTP/2 and WSS fixture passed on the updated gateway constructor. |
+
+Native Apple Silicon tests also exercised simultaneous TCP and UDP loopback clients
+on both IPv4 and IPv6. Outbound oversized UDP frames now return a size error before
+entering the queue.
+
+The isolated Linux ARM64 comparison ran `b5fbf0f` and `eb97e3a` sequentially in both
+orders using the same LoadLab fixture and diagnostics. All four runs passed through
+5,000 clients, with zero queue drops, client errors, or admission rejections. At
+5,000 sessions, baseline tick p99 was 4.42–4.86 ms and the queue-budget revision
+measured 5.41–14.94 ms. Both remained within the 40 ms laboratory threshold. Tick
+latency needs more repetitions and profiling before performance qualification.
+Earlier runs that overlapped other compilation stopped at 2,500 on the queue-budget
+revision and at 5,000 on the baseline. The instrumented baseline run recorded a
+TCP connect deadline and zero queue drops.
+
+[Raw Linux ARM64 comparison](../benchmarks/2026-12-24-transport-queue-linux-arm64.txt).

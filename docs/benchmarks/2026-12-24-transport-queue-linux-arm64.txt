@@ -1,0 +1,82 @@
+Comfort LoadLab transport queue budget comparison
+Linux ARM64, Rust 1.89, Docker --network none, four CPUs, 768 MiB container memory, 16384 descriptor limit.
+Same LoadLab fixture and diagnostics, ten seconds per tier. Full source refs are recorded per run.
+
+=== Sequential run, b5fbf0f ===
+inbound_drops=0 outbound_drops=0 first_error=none
+clients=100 peak_sessions=100 responses=4999 errors=0 admission_rejections=0          elapsed_s=10.20 payload_bytes_per_sec=23529 tick_p99_us=305          sqlite_p99_us=1261 peak_rss_kib=6156 peak_cpu_pct=42.8
+inbound_drops=0 outbound_drops=0 first_error=none
+clients=250 peak_sessions=250 responses=12347 errors=0 admission_rejections=0          elapsed_s=10.20 payload_bytes_per_sec=58113 tick_p99_us=528          sqlite_p99_us=716 peak_rss_kib=9272 peak_cpu_pct=19.6
+inbound_drops=0 outbound_drops=0 first_error=none
+clients=500 peak_sessions=500 responses=24393 errors=0 admission_rejections=0          elapsed_s=10.20 payload_bytes_per_sec=114821 tick_p99_us=1044          sqlite_p99_us=1331 peak_rss_kib=15208 peak_cpu_pct=27.4
+inbound_drops=0 outbound_drops=0 first_error=none
+clients=1000 peak_sessions=1000 responses=47483 errors=0 admission_rejections=0          elapsed_s=10.20 payload_bytes_per_sec=223467 tick_p99_us=2656          sqlite_p99_us=1348 peak_rss_kib=24028 peak_cpu_pct=41.2
+inbound_drops=0 outbound_drops=0 first_error=none
+clients=2500 peak_sessions=2500 responses=119366 errors=0 admission_rejections=0          elapsed_s=10.20 payload_bytes_per_sec=561883 tick_p99_us=2742          sqlite_p99_us=377 peak_rss_kib=50192 peak_cpu_pct=60.9
+inbound_drops=0 outbound_drops=0 first_error=none
+clients=5000 peak_sessions=5000 responses=237413 errors=0 admission_rejections=0          elapsed_s=10.20 payload_bytes_per_sec=1117574 tick_p99_us=4855          sqlite_p99_us=780 peak_rss_kib=93936 peak_cpu_pct=79.5
+
+=== Sequential run, eb97e3a ===
+inbound_drops=0 outbound_drops=0 first_error=none
+clients=100 peak_sessions=100 responses=4997 errors=0 admission_rejections=0          elapsed_s=10.20 payload_bytes_per_sec=23527 tick_p99_us=197          sqlite_p99_us=1743 peak_rss_kib=6168 peak_cpu_pct=20.0
+inbound_drops=0 outbound_drops=0 first_error=none
+clients=250 peak_sessions=250 responses=12348 errors=0 admission_rejections=0          elapsed_s=10.20 payload_bytes_per_sec=58113 tick_p99_us=458          sqlite_p99_us=542 peak_rss_kib=9172 peak_cpu_pct=18.5
+inbound_drops=0 outbound_drops=0 first_error=none
+clients=500 peak_sessions=500 responses=24399 errors=0 admission_rejections=0          elapsed_s=10.20 payload_bytes_per_sec=114827 tick_p99_us=1077          sqlite_p99_us=1417 peak_rss_kib=13708 peak_cpu_pct=26.4
+inbound_drops=0 outbound_drops=0 first_error=none
+clients=1000 peak_sessions=1000 responses=47482 errors=0 admission_rejections=0          elapsed_s=10.20 payload_bytes_per_sec=223480 tick_p99_us=2860          sqlite_p99_us=1706 peak_rss_kib=22728 peak_cpu_pct=38.7
+inbound_drops=0 outbound_drops=0 first_error=none
+clients=2500 peak_sessions=2500 responses=119360 errors=0 admission_rejections=0          elapsed_s=10.20 payload_bytes_per_sec=561679 tick_p99_us=3081          sqlite_p99_us=805 peak_rss_kib=48888 peak_cpu_pct=56.9
+inbound_drops=0 outbound_drops=0 first_error=none
+clients=5000 peak_sessions=5000 responses=236897 errors=0 admission_rejections=0          elapsed_s=10.22 payload_bytes_per_sec=1112212 tick_p99_us=14936          sqlite_p99_us=9913 peak_rss_kib=94276 peak_cpu_pct=80.4
+
+=== Reverse-order sequential run, eb97e3a ===
+inbound_drops=0 outbound_drops=0 first_error=none
+clients=100 peak_sessions=100 responses=4998 errors=0 admission_rejections=0          elapsed_s=10.20 payload_bytes_per_sec=23526 tick_p99_us=305          sqlite_p99_us=6169 peak_rss_kib=6168 peak_cpu_pct=28.5
+inbound_drops=0 outbound_drops=0 first_error=none
+clients=250 peak_sessions=250 responses=12346 errors=0 admission_rejections=0          elapsed_s=10.20 payload_bytes_per_sec=58119 tick_p99_us=608          sqlite_p99_us=1465 peak_rss_kib=9292 peak_cpu_pct=21.6
+inbound_drops=0 outbound_drops=0 first_error=none
+clients=500 peak_sessions=500 responses=24392 errors=0 admission_rejections=0          elapsed_s=10.20 payload_bytes_per_sec=114799 tick_p99_us=1094          sqlite_p99_us=871 peak_rss_kib=13840 peak_cpu_pct=30.4
+inbound_drops=0 outbound_drops=0 first_error=none
+clients=1000 peak_sessions=1000 responses=47488 errors=0 admission_rejections=0          elapsed_s=10.20 payload_bytes_per_sec=223500 tick_p99_us=3987          sqlite_p99_us=9291 peak_rss_kib=22752 peak_cpu_pct=42.4
+inbound_drops=0 outbound_drops=0 first_error=none
+clients=2500 peak_sessions=2500 responses=119336 errors=0 admission_rejections=0          elapsed_s=10.19 payload_bytes_per_sec=561950 tick_p99_us=2286          sqlite_p99_us=1875 peak_rss_kib=48732 peak_cpu_pct=59.9
+inbound_drops=0 outbound_drops=0 first_error=none
+clients=5000 peak_sessions=5000 responses=237411 errors=0 admission_rejections=0          elapsed_s=10.20 payload_bytes_per_sec=1117647 tick_p99_us=5406          sqlite_p99_us=2113 peak_rss_kib=94148 peak_cpu_pct=79.4
+
+=== Reverse-order sequential run, b5fbf0f ===
+inbound_drops=0 outbound_drops=0 first_error=none
+clients=100 peak_sessions=100 responses=4998 errors=0 admission_rejections=0          elapsed_s=10.20 payload_bytes_per_sec=23527 tick_p99_us=261          sqlite_p99_us=619 peak_rss_kib=6176 peak_cpu_pct=33.3
+inbound_drops=0 outbound_drops=0 first_error=none
+clients=250 peak_sessions=250 responses=12348 errors=0 admission_rejections=0          elapsed_s=10.20 payload_bytes_per_sec=58117 tick_p99_us=551          sqlite_p99_us=531 peak_rss_kib=9280 peak_cpu_pct=19.3
+inbound_drops=0 outbound_drops=0 first_error=none
+clients=500 peak_sessions=500 responses=24397 errors=0 admission_rejections=0          elapsed_s=10.20 payload_bytes_per_sec=114804 tick_p99_us=750          sqlite_p99_us=908 peak_rss_kib=13696 peak_cpu_pct=27.3
+inbound_drops=0 outbound_drops=0 first_error=none
+clients=1000 peak_sessions=1000 responses=47487 errors=0 admission_rejections=0          elapsed_s=10.20 payload_bytes_per_sec=223482 tick_p99_us=3569          sqlite_p99_us=13150 peak_rss_kib=22536 peak_cpu_pct=40.7
+inbound_drops=0 outbound_drops=0 first_error=none
+clients=2500 peak_sessions=2500 responses=119352 errors=0 admission_rejections=0          elapsed_s=10.20 payload_bytes_per_sec=561879 tick_p99_us=2591          sqlite_p99_us=993 peak_rss_kib=48732 peak_cpu_pct=59.2
+inbound_drops=0 outbound_drops=0 first_error=none
+clients=5000 peak_sessions=5000 responses=237425 errors=0 admission_rejections=0          elapsed_s=10.20 payload_bytes_per_sec=1117593 tick_p99_us=4417          sqlite_p99_us=479 peak_rss_kib=93768 peak_cpu_pct=79.9
+
+=== Early trial overlapped compilation, eb97e3a ===
+clients=100 peak_sessions=100 responses=4998 errors=0 admission_rejections=0          elapsed_s=10.20 payload_bytes_per_sec=23521 tick_p99_us=323          sqlite_p99_us=909 peak_rss_kib=6148 peak_cpu_pct=27.2
+clients=250 peak_sessions=250 responses=12349 errors=0 admission_rejections=0          elapsed_s=10.20 payload_bytes_per_sec=58091 tick_p99_us=469          sqlite_p99_us=777 peak_rss_kib=9124 peak_cpu_pct=20.2
+clients=500 peak_sessions=500 responses=24396 errors=0 admission_rejections=0          elapsed_s=10.20 payload_bytes_per_sec=114799 tick_p99_us=1092          sqlite_p99_us=1751 peak_rss_kib=13504 peak_cpu_pct=27.6
+clients=1000 peak_sessions=1000 responses=47427 errors=0 admission_rejections=0          elapsed_s=10.20 payload_bytes_per_sec=223122 tick_p99_us=4353          sqlite_p99_us=35350 peak_rss_kib=22396 peak_cpu_pct=47.1
+clients=2500 peak_sessions=2082 responses=95415 errors=427 admission_rejections=0          elapsed_s=10.65 payload_bytes_per_sec=430052 tick_p99_us=33576          sqlite_p99_us=24804 peak_rss_kib=42040 peak_cpu_pct=82.2
+[overloaded] qualification threshold exceeded at 2500 clients
+
+=== Instrumented baseline trial overlapped compilation, b5fbf0f ===
+inbound_drops=0 outbound_drops=0 first_error=none
+clients=100 peak_sessions=100 responses=4997 errors=0 admission_rejections=0          elapsed_s=10.20 payload_bytes_per_sec=23506 tick_p99_us=192          sqlite_p99_us=3061 peak_rss_kib=6156 peak_cpu_pct=33.3
+inbound_drops=0 outbound_drops=0 first_error=none
+clients=250 peak_sessions=250 responses=12348 errors=0 admission_rejections=0          elapsed_s=10.20 payload_bytes_per_sec=58116 tick_p99_us=550          sqlite_p99_us=897 peak_rss_kib=9260 peak_cpu_pct=19.5
+inbound_drops=0 outbound_drops=0 first_error=none
+clients=500 peak_sessions=500 responses=24385 errors=0 admission_rejections=0          elapsed_s=10.20 payload_bytes_per_sec=114764 tick_p99_us=1463          sqlite_p99_us=1167 peak_rss_kib=14100 peak_cpu_pct=26.2
+inbound_drops=0 outbound_drops=0 first_error=none
+clients=1000 peak_sessions=1000 responses=47480 errors=0 admission_rejections=0          elapsed_s=10.20 payload_bytes_per_sec=223493 tick_p99_us=3942          sqlite_p99_us=1872 peak_rss_kib=22712 peak_cpu_pct=37.8
+inbound_drops=0 outbound_drops=0 first_error=none
+clients=2500 peak_sessions=2500 responses=119323 errors=0 admission_rejections=0          elapsed_s=10.20 payload_bytes_per_sec=561570 tick_p99_us=9411          sqlite_p99_us=13161 peak_rss_kib=48828 peak_cpu_pct=61.4
+inbound_drops=0 outbound_drops=0 first_error=[overloaded] TCP connect deadline
+clients=5000 peak_sessions=4583 responses=217424 errors=417 admission_rejections=0          elapsed_s=10.32 payload_bytes_per_sec=1011391 tick_p99_us=19571          sqlite_p99_us=7949 peak_rss_kib=87516 peak_cpu_pct=82.4
+[overloaded] qualification threshold exceeded at 5000 clients
