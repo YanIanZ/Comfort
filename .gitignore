@@ -2,6 +2,7 @@
 /target/
 /fuzz/target/
 /docs/book/
+/dist/
 
 # Local runtime state & databases
 *.db

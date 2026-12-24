@@ -2,7 +2,6 @@
 //! X.509 certificate expiration monitoring, and ACME HTTP-01 / TLS-ALPN-01 challenge responder.
 
 use std::collections::HashMap;
-use std::io::BufReader;
 use std::path::Path;
 use std::sync::{Arc, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -14,10 +13,10 @@ use rcgen::{
 #[allow(deprecated)]
 use rustls::crypto::ring::default_provider;
 use rustls::crypto::CryptoProvider;
-use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use rustls::server::{ClientHello, ResolvesServerCert};
 use rustls::sign::CertifiedKey;
 use rustls::{ClientConfig, RootCertStore, ServerConfig};
+use rustls_pki_types::{pem::PemObject, CertificateDer, PrivateKeyDer};
 use sha2::{Digest, Sha256};
 use x509_parser::prelude::{FromDer, X509Certificate};
 
@@ -109,18 +108,15 @@ fn parse_certified_key_and_meta(
     provider: &CryptoProvider,
     generation: u64,
 ) -> ComfortResult<(Arc<CertifiedKey>, CertificateMetadata)> {
-    let mut cert_reader = BufReader::new(cert_pem);
-    let certs: Vec<CertificateDer<'static>> = rustls_pemfile::certs(&mut cert_reader)
+    let certs = CertificateDer::pem_reader_iter(cert_pem)
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| ComfortError::tls(format!("failed parsing PEM certificate chain: {e}")))?;
     if certs.is_empty() {
         return Err(ComfortError::tls("PEM certificate chain is empty"));
     }
 
-    let mut key_reader = BufReader::new(key_pem);
-    let priv_key: PrivateKeyDer<'static> = rustls_pemfile::private_key(&mut key_reader)
-        .map_err(|e| ComfortError::tls(format!("failed parsing PEM private key: {e}")))?
-        .ok_or_else(|| ComfortError::tls("no private key found in PEM input"))?;
+    let priv_key = PrivateKeyDer::from_pem_reader(key_pem)
+        .map_err(|e| ComfortError::tls(format!("failed parsing PEM private key: {e}")))?;
 
     let signing_key = provider
         .key_provider
@@ -449,8 +445,7 @@ pub fn build_secure_client_config(
     roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
 
     if let Some(pem) = extra_root_pem {
-        let mut reader = BufReader::new(pem);
-        let certs: Vec<CertificateDer<'static>> = rustls_pemfile::certs(&mut reader)
+        let certs = CertificateDer::pem_reader_iter(pem)
             .collect::<Result<Vec<_>, _>>()
             .map_err(|e| ComfortError::tls(format!("invalid extra root PEM: {e}")))?;
         for cert in certs {

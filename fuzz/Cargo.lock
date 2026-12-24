@@ -127,7 +127,7 @@ checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 
 [[package]]
 name = "comfort-adapter-enet"
-version = "1.0.0"
+version = "1.1.0-alpha.1"
 dependencies = [
  "bytes",
  "comfort-core",
@@ -141,7 +141,7 @@ dependencies = [
 
 [[package]]
 name = "comfort-adapter-http"
-version = "1.0.0"
+version = "1.1.0-alpha.1"
 dependencies = [
  "base64",
  "bytes",
@@ -163,7 +163,7 @@ dependencies = [
 
 [[package]]
 name = "comfort-core"
-version = "1.0.0"
+version = "1.1.0-alpha.1"
 dependencies = [
  "bytes",
  "serde",
@@ -187,7 +187,7 @@ dependencies = [
 
 [[package]]
 name = "comfort-net"
-version = "1.0.0"
+version = "1.1.0-alpha.1"
 dependencies = [
  "bytes",
  "comfort-core",
@@ -197,7 +197,7 @@ dependencies = [
 
 [[package]]
 name = "comfort-security"
-version = "1.0.0"
+version = "1.1.0-alpha.1"
 dependencies = [
  "argon2",
  "base64",
@@ -208,7 +208,6 @@ dependencies = [
  "rand",
  "rcgen",
  "rustls",
- "rustls-pemfile",
  "rustls-pki-types",
  "serde",
  "sha2",
@@ -779,15 +778,6 @@ dependencies = [
  "rustls-webpki",
  "subtle",
  "zeroize",
-]
-
-[[package]]
-name = "rustls-pemfile"
-version = "2.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "dce314e5fee3f39953d46bb63bb8a46d40c2f8fb7cc5a3b6cab2bde9721d6e50"
-dependencies = [
- "rustls-pki-types",
 ]
 
 [[package]]
