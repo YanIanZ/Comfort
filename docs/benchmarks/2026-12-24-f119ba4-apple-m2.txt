@@ -1,0 +1,45 @@
+=== Comfort Engine P0-P6 Reproducible Benchmark Report ===
+OS / Arch           : macos / aarch64
+Startup Latency     : 4368 us
+RSS (Before/Idle/Pk): 2304 KiB / 2544 KiB / 6336 KiB
+Tick Latency (250p) : p50=6.96 us | p95=20.96 us | p99=38.50 us
+FrameCodec Batching : 31723372 frames/sec
+SoA 10k Entity AOI  : 9.46 us/query (total hits=497000)
+Shield 50k-IP Churn : 37473085 checks/sec (bounded tracked_ips=1249)
+SQLite Atomic Tx    : p50=28.92 us | p95=54.42 us | p99=70.33 us
+=== Comfort Engine P0-P6 Reproducible Benchmark Report ===
+OS / Arch           : macos / aarch64
+Startup Latency     : 2585 us
+RSS (Before/Idle/Pk): 2304 KiB / 2512 KiB / 6304 KiB
+Tick Latency (250p) : p50=6.83 us | p95=12.71 us | p99=29.62 us
+FrameCodec Batching : 29857988 frames/sec
+SoA 10k Entity AOI  : 9.23 us/query (total hits=497000)
+Shield 50k-IP Churn : 41662327 checks/sec (bounded tracked_ips=1249)
+SQLite Atomic Tx    : p50=30.04 us | p95=59.96 us | p99=73.96 us
+=== Comfort Engine P0-P6 Reproducible Benchmark Report ===
+OS / Arch           : macos / aarch64
+Startup Latency     : 2833 us
+RSS (Before/Idle/Pk): 2304 KiB / 2512 KiB / 6368 KiB
+Tick Latency (250p) : p50=6.92 us | p95=12.96 us | p99=41.00 us
+FrameCodec Batching : 26988732 frames/sec
+SoA 10k Entity AOI  : 11.67 us/query (total hits=497000)
+Shield 50k-IP Churn : 32562683 checks/sec (bounded tracked_ips=1249)
+SQLite Atomic Tx    : p50=29.50 us | p95=75.50 us | p99=108.54 us
+=== Comfort Engine P0-P6 Reproducible Benchmark Report ===
+OS / Arch           : macos / aarch64
+Startup Latency     : 4294 us
+RSS (Before/Idle/Pk): 2304 KiB / 2512 KiB / 6336 KiB
+Tick Latency (250p) : p50=6.83 us | p95=9.58 us | p99=24.67 us
+FrameCodec Batching : 35266371 frames/sec
+SoA 10k Entity AOI  : 8.56 us/query (total hits=497000)
+Shield 50k-IP Churn : 32909178 checks/sec (bounded tracked_ips=1249)
+SQLite Atomic Tx    : p50=27.04 us | p95=43.21 us | p99=52.46 us
+=== Comfort Engine P0-P6 Reproducible Benchmark Report ===
+OS / Arch           : macos / aarch64
+Startup Latency     : 2187 us
+RSS (Before/Idle/Pk): 2304 KiB / 2512 KiB / 6320 KiB
+Tick Latency (250p) : p50=6.88 us | p95=11.29 us | p99=21.67 us
+FrameCodec Batching : 35272075 frames/sec
+SoA 10k Entity AOI  : 9.28 us/query (total hits=497000)
+Shield 50k-IP Churn : 39100684 checks/sec (bounded tracked_ips=1249)
+SQLite Atomic Tx    : p50=29.75 us | p95=59.67 us | p99=91.42 us

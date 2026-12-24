@@ -4,13 +4,13 @@
 //! Public developer SDK facade for **Comfort Framework**, powered by **Comfort Engine**.
 //!
 //! ## Release Feature Profiles (P6)
-//! - `minimal` (`--no-default-features --features minimal`): Single-process pure-Rust core, engine,
-//!   TCP/UDP transport, WAL storage, and security primitives with zero C/database/HTTP dependencies.
+//! - `minimal` (`--no-default-features --features minimal`): Single-process core, engine,
+//!   TCP/UDP transport, WAL storage, and security primitives without the optional database, scripting, and HTTP adapters.
 //! - `standard` (*default*): Adds `enet` (reliable UDP + anti-amplification cookies), `http`
 //!   (`rustls` HTTPS gateway + loopback admin plane), `sqlite` (bundled WAL SQLite), and `lua`
 //!   (capability-sandboxed scripting).
 //! - `extended`: Adds `postgres` (`tokio-postgres`) and `luau` (sandboxed Roblox Luau VM).
-//! - `experimental`: Superset enabling experimental batch compute hooks.
+//! - `experimental`: Alias for `extended`.
 
 pub use comfort_core as core;
 pub use comfort_engine as engine;

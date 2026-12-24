@@ -257,7 +257,7 @@ impl FaultInjector {
     /// Checks whether the current operation should fail with an injected fault.
     pub fn check(&self, subsystem: &str) -> ComfortResult<()> {
         let n = self.ops_count.fetch_add(1, Ordering::SeqCst) + 1;
-        if self.fail_every > 0 && n % self.fail_every == 0 {
+        if self.fail_every > 0 && n.is_multiple_of(self.fail_every) {
             return Err(ComfortError::storage(format!(
                 "injected deterministic fault #{n} in {subsystem}"
             )));

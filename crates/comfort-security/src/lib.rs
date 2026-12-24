@@ -148,6 +148,30 @@ mod tests {
     }
 
     #[test]
+    fn a_session_token_can_only_be_rotated_once() {
+        let vault = AuthGuardVault::with_signing_key([42; 32], 64);
+        let account = AccountId::new(7).expect("account");
+        let token = vault
+            .issue_session(account, vec![Role::Player], 60_000, 1000)
+            .expect("issue");
+        let wire = std::str::from_utf8(token.expose_bytes()).expect("utf8");
+        let barrier = std::sync::Barrier::new(2);
+        let rotate = || {
+            barrier.wait();
+            vault.rotate_session(wire, 60_000, 2000)
+        };
+        let (first, second) = std::thread::scope(|scope| {
+            let first = scope.spawn(rotate);
+            let second = rotate();
+            (first.join().expect("rotation thread"), second)
+        });
+
+        assert_ne!(first.is_ok(), second.is_ok());
+        assert_eq!(vault.revoke_all_for_account(account, 3000), 1);
+        assert_eq!(format!("{vault:?}"), "AuthGuardVault { .. }");
+    }
+
+    #[test]
     fn argon2id_session_rotation_rbac_and_firewall_dry_run_work() {
         // Fast test params (4096 KiB, 1 iter) for unit test speed:
         let pvault = PasswordVault::new(4096, 1, 1).expect("pvault");

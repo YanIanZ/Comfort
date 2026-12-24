@@ -16,7 +16,7 @@ Comfort uses `rustls` (`ring` cryptographic backend) with zero OpenSSL dependenc
 
 ## ACME HTTP-01 & TLS-ALPN-01 Support (`AcmeChallengeStore`)
 
-`TlsCertManager::acme_store()` supports automated ACME certificate renewal workflows (against Let's Encrypt staging first, then production):
+`TlsCertManager::acme_store()` exposes challenge responders for an external ACME client. Run account registration, order validation, issuance and renewal through an ACME client until Comfort implements and qualifies those operations.
 - **HTTP-01**: `acme.register_http01(token, key_authorization, ttl_secs)` automatically serves `GET /.well-known/acme-challenge/<token>` from `comfort-adapter-http` with bounded 256-entry capacity and TTL expiry.
 - **TLS-ALPN-01 (RFC 8737)**: `acme.register_tls_alpn01(domain, key_authorization, ttl_secs)` generates an ephemeral X.509 certificate containing the critical `id-pe-acmeIdentifier` (`1.3.6.1.5.5.7.1.31`) SHA-256 extension and serves it exclusively when `ClientHello` negotiates ALPN `acme-tls/1`.
 

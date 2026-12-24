@@ -2,7 +2,7 @@
 //! with rotation/revocation, deny-by-default RBAC separating gameplay & admin privileges,
 //! secret-redacting [`SecretValue`] loader, and PII-redacting security audit log.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::fmt;
 use std::path::Path;
 use std::sync::Mutex;
@@ -235,7 +235,6 @@ impl AuthenticatedPrincipal {
 
 #[derive(Clone, Debug)]
 struct StoredToken {
-    token_id_hash: [u8; 32],
     mac_tag: [u8; 32],
     account_id: AccountId,
     roles: Vec<Role>,
@@ -255,19 +254,22 @@ pub struct SecurityAuditRecord {
     pub detail: String,
 }
 
-#[derive(Debug)]
 struct VaultInner {
     signing_key: [u8; 32],
     max_sessions: usize,
     sessions: HashMap<[u8; 32], StoredToken>,
-    by_account: HashMap<AccountId, HashSet<[u8; 32]>>,
     audits: VecDeque<SecurityAuditRecord>,
 }
 
 /// Session token issuer, rotator, revoker, and deny-by-default RBAC authorizer.
-#[derive(Debug)]
 pub struct AuthGuardVault {
     inner: Mutex<VaultInner>,
+}
+
+impl fmt::Debug for AuthGuardVault {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AuthGuardVault").finish_non_exhaustive()
+    }
 }
 
 impl AuthGuardVault {
@@ -285,7 +287,6 @@ impl AuthGuardVault {
                 signing_key,
                 max_sessions: max_sessions.max(64),
                 sessions: HashMap::new(),
-                by_account: HashMap::new(),
                 audits: VecDeque::with_capacity(1024),
             }),
         }
@@ -302,46 +303,27 @@ impl AuthGuardVault {
         if roles.is_empty() {
             return Err(ComfortError::validation("at least one role is required"));
         }
-        let mut raw_nonce = [0u8; 32];
-        rand::rngs::OsRng.fill_bytes(&mut raw_nonce);
-        let id_hash: [u8; 32] = Sha256::digest(raw_nonce).into();
-        let expires_at_ms = now_ms.saturating_add(ttl_ms.clamp(1_000, 86_400_000 * 7));
-
-        let mut g = match self.inner.lock() {
-            Ok(g) => g,
-            Err(p) => p.into_inner(),
-        };
-        g.sessions.retain(|_, s| s.expires_at_ms > now_ms);
-        if g.sessions.len() >= g.max_sessions {
+        let nonce = new_session_nonce()?;
+        let mut inner = self.inner.lock().unwrap_or_else(|err| err.into_inner());
+        inner
+            .sessions
+            .retain(|_, session| session.expires_at_ms > now_ms);
+        if inner.sessions.len() >= inner.max_sessions {
             return Err(ComfortError::overloaded("session vault capacity reached"));
         }
-        let tag = compute_token_mac(&g.signing_key, &raw_nonce, account_id, expires_at_ms);
-
-        g.sessions.insert(
-            id_hash,
-            StoredToken {
-                token_id_hash: id_hash,
-                mac_tag: tag,
-                account_id,
-                roles,
-                expires_at_ms,
-            },
-        );
-        g.by_account.entry(account_id).or_default().insert(id_hash);
+        let id = inner.unused_session_id(nonce)?;
+        let token = inner.insert_session(id, nonce, account_id, roles, ttl_ms, now_ms);
         push_audit(
-            &mut g.audits,
+            &mut inner.audits,
             now_ms,
             "auth.issue",
             account_id.to_string(),
             "issued session token".into(),
         );
-
-        let b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD;
-        let wire = format!("cf1.{}.{}", b64.encode(raw_nonce), b64.encode(tag));
-        Ok(SecretValue::new(wire.into_bytes()))
+        Ok(token)
     }
 
-    /// Validates token signature, revocation status, and expiration in constant time.
+    /// Validates the session token, using a constant-time comparison for its authentication tag.
     pub fn authenticate(
         &self,
         raw_token: &str,
@@ -377,7 +359,7 @@ impl AuthGuardVault {
             return Err(ComfortError::unauthorized("invalid token signature"));
         }
         if now_ms >= stored.expires_at_ms {
-            g.sessions.remove(&stored.token_id_hash);
+            g.sessions.remove(&id_hash);
             push_audit(
                 &mut g.audits,
                 now_ms,
@@ -426,46 +408,54 @@ impl AuthGuardVault {
         ttl_ms: u64,
         now_ms: u64,
     ) -> ComfortResult<SecretValue> {
-        let principal = self.authenticate(current_token, now_ms)?;
-        self.revoke_token(current_token, now_ms)?;
-        let fresh = self.issue_session(principal.account_id, principal.roles, ttl_ms, now_ms)?;
-        let mut g = match self.inner.lock() {
-            Ok(g) => g,
-            Err(p) => p.into_inner(),
+        let (current_nonce, current_tag) = parse_wire_token(current_token)?;
+        let current_id: [u8; 32] = Sha256::digest(current_nonce).into();
+        let nonce = new_session_nonce()?;
+        let mut inner = self.inner.lock().unwrap_or_else(|err| err.into_inner());
+        let stored = inner.sessions.get(&current_id).filter(|stored| {
+            stored.expires_at_ms > now_ms && stored.mac_tag.ct_eq(&current_tag).unwrap_u8() == 1
+        });
+        let Some(stored) = stored.cloned() else {
+            return Err(ComfortError::unauthorized(
+                "invalid or expired session token",
+            ));
         };
+
+        let id = inner.unused_session_id(nonce)?;
+        inner.sessions.remove(&current_id);
+        let fresh =
+            inner.insert_session(id, nonce, stored.account_id, stored.roles, ttl_ms, now_ms);
         push_audit(
-            &mut g.audits,
+            &mut inner.audits,
             now_ms,
             "auth.rotate",
-            principal.account_id.to_string(),
+            stored.account_id.to_string(),
             "rotated session token".into(),
         );
         Ok(fresh)
     }
 
-    /// Revokes a single bearer token immediately.
+    /// Revokes a single bearer token immediately if its authentication tag matches.
     pub fn revoke_token(&self, raw_token: &str, now_ms: u64) -> ComfortResult<bool> {
-        let (raw_nonce, _) = parse_wire_token(raw_token)?;
+        let (raw_nonce, wire_tag) = parse_wire_token(raw_token)?;
         let id_hash: [u8; 32] = Sha256::digest(raw_nonce).into();
-        let mut g = match self.inner.lock() {
-            Ok(g) => g,
-            Err(p) => p.into_inner(),
+        let mut inner = self.inner.lock().unwrap_or_else(|err| err.into_inner());
+        let Some(stored) = inner.sessions.get(&id_hash) else {
+            return Ok(false);
         };
-        if let Some(removed) = g.sessions.remove(&id_hash) {
-            if let Some(set) = g.by_account.get_mut(&removed.account_id) {
-                set.remove(&id_hash);
-            }
-            push_audit(
-                &mut g.audits,
-                now_ms,
-                "auth.revoke",
-                removed.account_id.to_string(),
-                "revoked session token".into(),
-            );
-            Ok(true)
-        } else {
-            Ok(false)
+        if stored.mac_tag.ct_eq(&wire_tag).unwrap_u8() != 1 {
+            return Ok(false);
         }
+        let account = stored.account_id;
+        inner.sessions.remove(&id_hash);
+        push_audit(
+            &mut inner.audits,
+            now_ms,
+            "auth.revoke",
+            account.to_string(),
+            "revoked session token".into(),
+        );
+        Ok(true)
     }
 
     /// Revokes all active sessions belonging to `account_id` (emergency credential compromise response).
@@ -474,12 +464,12 @@ impl AuthGuardVault {
             Ok(g) => g,
             Err(p) => p.into_inner(),
         };
-        let Some(hashes) = g.by_account.remove(&account_id) else {
+        let before = g.sessions.len();
+        g.sessions
+            .retain(|_, session| session.account_id != account_id);
+        let count = before - g.sessions.len();
+        if count == 0 {
             return 0;
-        };
-        let count = hashes.len();
-        for h in hashes {
-            g.sessions.remove(&h);
         }
         push_audit(
             &mut g.audits,
@@ -504,6 +494,50 @@ impl AuthGuardVault {
             .cloned()
             .collect()
     }
+}
+
+impl VaultInner {
+    fn unused_session_id(&self, nonce: [u8; 32]) -> ComfortResult<[u8; 32]> {
+        let id = Sha256::digest(nonce).into();
+        if self.sessions.contains_key(&id) {
+            return Err(ComfortError::overloaded("session identifier collision"));
+        }
+        Ok(id)
+    }
+
+    fn insert_session(
+        &mut self,
+        id: [u8; 32],
+        nonce: [u8; 32],
+        account_id: AccountId,
+        roles: Vec<Role>,
+        ttl_ms: u64,
+        now_ms: u64,
+    ) -> SecretValue {
+        let expires_at_ms = now_ms.saturating_add(ttl_ms.clamp(1_000, 86_400_000 * 7));
+        let tag = compute_token_mac(&self.signing_key, &nonce, account_id, expires_at_ms);
+        self.sessions.insert(
+            id,
+            StoredToken {
+                mac_tag: tag,
+                account_id,
+                roles,
+                expires_at_ms,
+            },
+        );
+
+        let b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD;
+        let wire = format!("cf1.{}.{}", b64.encode(nonce), b64.encode(tag));
+        SecretValue::new(wire.into_bytes())
+    }
+}
+
+fn new_session_nonce() -> ComfortResult<[u8; 32]> {
+    let mut nonce = [0; 32];
+    rand::rngs::OsRng
+        .try_fill_bytes(&mut nonce)
+        .map_err(|_| ComfortError::unauthorized("session entropy unavailable"))?;
+    Ok(nonce)
 }
 
 fn push_audit(
@@ -550,6 +584,9 @@ fn parse_wire_token(raw: &str) -> ComfortResult<([u8; 32], [u8; 32])> {
         .ok_or_else(|| ComfortError::unauthorized("malformed token"))?;
     if prefix != "cf1" || parts.next().is_some() {
         return Err(ComfortError::unauthorized("unsupported token prefix"));
+    }
+    if nonce_b64.len() != 43 || tag_b64.len() != 43 {
+        return Err(ComfortError::unauthorized("invalid token length"));
     }
     let b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD;
     let nonce_vec = b64

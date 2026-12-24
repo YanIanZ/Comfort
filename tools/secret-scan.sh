@@ -23,13 +23,18 @@ fi
 # 2. Scan source contents for high-risk credential patterns or private host IPs:
 PATTERN='(BEGIN (RSA |EC |OPENSSH |PRIVATE )?KEY|ghp_[A-Za-z0-9]{20,}|sk-[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|207\.180\.19\.74|103\.52\.212\.144)'
 
-if grep -RInE \
+if MATCHES="$(grep -RIlE \
   --exclude-dir=.git \
   --exclude-dir=target \
+  --exclude-dir=dist \
   --exclude=secret-scan.sh \
-  "$PATTERN" . ; then
-  echo "[secret-scan] FAIL: High-risk secret or private infrastructure literal found!" >&2
+  "$PATTERN" .)"; then
+  echo "[secret-scan] FAIL: High-risk pattern found in:" >&2
+  echo "$MATCHES" >&2
+  exit 1
+elif [[ $? -ne 1 ]]; then
+  echo "[secret-scan] FAIL: Scan could not read the workspace." >&2
   exit 1
 fi
 
-echo "[secret-scan] PASS: Clean public provenance & zero secrets detected."
+echo "[secret-scan] PASS: No configured secret patterns matched."

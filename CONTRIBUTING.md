@@ -13,7 +13,7 @@ Thank you for your interest in contributing to **Comfort Framework** and **Comfo
 ## Local Development Workflow
 
 ### Prerequisites
-- Rust `1.82+` (pinned `stable` via `rust-toolchain.toml`, `rustfmt`, `clippy`)
+- Rust `1.89+` (selected `stable` via `rust-toolchain.toml`, `rustfmt`, `clippy`)
 - C compiler (`clang` or `gcc`) only when building optional `bundled` SQLite or `luau` features
 
 ### Required Checks

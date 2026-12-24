@@ -1,4 +1,6 @@
-# Roadmap & Qualification Progress Ledger
+# Historical 1.0 milestones
+
+For current status and revised milestone evidence, see the [1.1 qualification ledger](https://github.com/YanIanZ/Comfort/blob/main/docs/roadmap/PROGRESS.md). The entries below record the original milestone claims.
 
 Statuses follow the V3 governance contract:
 - `DONE`: Implemented and verified locally with automated tests, smoke runs, or benchmarks.

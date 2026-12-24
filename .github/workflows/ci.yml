@@ -22,12 +22,15 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
+          toolchain: stable
           components: rustfmt, clippy
       - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
         with:
-          tool: mdbook
+          tool: mdbook@0.5.4
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           prefix-key: "lint-docs"
@@ -57,12 +60,18 @@ jobs:
         profile: [minimal, standard, extended, experimental]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           prefix-key: "feature-${{ matrix.profile }}"
       - name: Test profile ${{ matrix.profile }}
-        run: cargo test -p comfort --no-default-features --features "${{ matrix.profile }}" --lib --locked
+        run: |
+          cargo check -p comfort --no-default-features --features "${{ matrix.profile }}" --lib --locked
+          cargo test -p comfort --no-default-features --features "${{ matrix.profile }}" --lib --locked
 
   cross-platform-test:
     name: Test Suite (${{ matrix.os }})
@@ -77,7 +86,11 @@ jobs:
           - windows-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           prefix-key: "test-${{ matrix.os }}"
@@ -85,6 +98,8 @@ jobs:
         run: cargo test --workspace --all-targets --locked
       - name: Sandboxed Roblox Luau VM tests
         run: cargo test -p comfort-adapter-lua --features luau --locked
+      - name: Workspace documentation tests
+        run: cargo test --workspace --doc --locked
       - name: Smoke-test runnable examples
         run: |
           cargo run --locked -p comfort-example-minimal-server -- --smoke-test
@@ -96,14 +111,18 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           prefix-key: "fuzz-budget"
       - name: Verify cargo-fuzz targets compile cleanly
         env:
           RUSTFLAGS: ""
-        run: cargo check --manifest-path fuzz/Cargo.toml
+        run: cargo check --manifest-path fuzz/Cargo.toml --locked
       - name: Enforce release-minimal binary size budget (< 1.5 MiB)
         run: |
           cargo build --profile release-minimal --locked -p comfort-example-minimal-server
@@ -115,6 +134,29 @@ jobs:
           fi
       - name: Execute release benchmark smoke suite
         run: cargo run --release --locked -p comfort-benches
+
+  fuzz-smoke:
+    name: Bounded Protocol Fuzzing
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      RUSTFLAGS: ""
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: nightly-2026-12-20
+      - name: Install pinned cargo-fuzz
+        run: cargo install --locked cargo-fuzz --version 0.13.1
+      - name: Run protocol fuzz targets
+        run: |
+          for target in fuzz_frame_codec fuzz_enet_datagram; do
+            cargo +nightly-2026-12-20 fuzz run "$target" --sanitizer address -- \
+              -runs=20000 -max_len=4096 -rss_limit_mb=1024 -max_total_time=30
+          done
+          git diff --exit-code -- fuzz/Cargo.lock
 
   postgres-integration:
     name: Live PostgreSQL 16 Adapter Integration
@@ -135,7 +177,11 @@ jobs:
           --health-retries 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           prefix-key: "postgres-live"
@@ -153,6 +199,7 @@ jobs:
       - feature-matrix
       - cross-platform-test
       - fuzz-and-budget
+      - fuzz-smoke
       - postgres-integration
     steps:
       - name: Verify all required CI jobs passed
@@ -162,6 +209,7 @@ jobs:
             "${{ needs.feature-matrix.result }}" \
             "${{ needs.cross-platform-test.result }}" \
             "${{ needs.fuzz-and-budget.result }}" \
+            "${{ needs.fuzz-smoke.result }}" \
             "${{ needs.postgres-integration.result }}"; do
             if [ "$res" != "success" ]; then
               echo "Upstream CI job failed or was cancelled: $res" >&2
