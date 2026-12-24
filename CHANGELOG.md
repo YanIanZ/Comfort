@@ -4,6 +4,14 @@ All notable changes to **Comfort Framework** and **Comfort Engine** are document
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.0] - 2026-12-24
+
+### Qualified
+- Completed full **C0–C9**, **S0–S8**, and **P0–P6** qualification across all 16 workspace crates, adapters, examples, and benchmarks.
+- Verified second independent consumer (`ArenaMatchmaker` PvP escrow + reliable/unreliable ENet simulation) alongside `comfort-example-sandbox-game` and `comfort-example-https-gateway`.
+- Verified S7 security suite: live atomic `rustls` TLS 1.3 certificate rotation, ACME HTTP-01 & TLS-ALPN-01 responders, slowloris TLS deadline enforcement, client hostname verification, right-to-left CIDR `X-Forwarded-For` proxy spoofing mitigation, 10,000-IP bounded Shield memory & hysteresis pre-auth shedding with 100% authenticated session survival, Argon2id + session rotation + loopback admin RBAC, and seeded fuzz-corpus checks.
+- Recorded P0–P6 release metrics on `aarch64-apple-darwin` (`rustc 1.99.0`): `476 KiB` `release-minimal` binary, `5.29 ms` cold startup, `2.5 MiB` idle / `6.1 MiB` peak RSS, `12.46 us` p50 / `19.71 us` p99 tick latency (250 players), `20.49M frames/s` packet batching, and `32.22M checks/s` Shield admission throughput.
+
 ## [0.1.0] - 2026-12-24
 
 ### Added
