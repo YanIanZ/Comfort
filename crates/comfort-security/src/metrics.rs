@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 
 use comfort_core::ErrorKind;
 
-use crate::shield::ShieldSnapshot;
+use crate::shield::{ShieldEngine, ShieldSnapshot};
 
 const TICK_BUCKETS_US: [u64; 6] = [500, 1_000, 5_000, 15_000, 50_000, 100_000];
 
@@ -272,11 +272,6 @@ impl SentinelMetrics {
             let _ = writeln!(out, "comfort_shield_shedding {}", u8::from(s.mode_shedding));
             let _ = writeln!(out, "comfort_shield_tracked_ips {}", s.tracked_ips);
             let _ = writeln!(out, "comfort_shield_tracked_subnets {}", s.tracked_subnets);
-            let _ = writeln!(
-                out,
-                "comfort_shield_tracked_sessions {}",
-                s.tracked_sessions
-            );
             let _ = writeln!(out, "comfort_shield_admitted_total {}", s.admitted_total);
             let _ = writeln!(out, "comfort_shield_dropped_ip_total {}", s.dropped_ip_rate);
             let _ = writeln!(
@@ -286,16 +281,28 @@ impl SentinelMetrics {
             );
             let _ = writeln!(
                 out,
-                "comfort_shield_dropped_session_total {}",
-                s.dropped_session_rate
-            );
-            let _ = writeln!(
-                out,
                 "comfort_shield_dropped_preauth_total {}",
                 s.dropped_pre_auth_shed
             );
             let _ = writeln!(out, "comfort_shield_evictions_total {}", s.table_evictions);
         }
+        out
+    }
+
+    /// Renders Prometheus metrics including Shield's authenticated-session counters.
+    pub fn render_prometheus_with_shield(&self, shield: &ShieldEngine) -> String {
+        let (admission, sessions) = shield.snapshot_with_session_metrics();
+        let mut out = self.render_prometheus(Some(admission));
+        let _ = writeln!(
+            out,
+            "comfort_shield_tracked_sessions {}",
+            sessions.tracked_sessions
+        );
+        let _ = writeln!(
+            out,
+            "comfort_shield_dropped_session_total {}",
+            sessions.dropped_session_rate
+        );
         out
     }
 }

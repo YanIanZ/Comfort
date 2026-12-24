@@ -350,7 +350,22 @@ mod tests {
         assert!(shield
             .check_authenticated_session(sess, peer, 1, 3000)
             .is_err());
-        assert_eq!(shield.snapshot().dropped_session_rate, 1);
+        let (snapshot, sessions) = shield.snapshot_with_session_metrics();
+        let legacy = crate::shield::ShieldSnapshot {
+            mode_shedding: snapshot.mode_shedding,
+            tracked_ips: snapshot.tracked_ips,
+            tracked_subnets: snapshot.tracked_subnets,
+            admitted_total: snapshot.admitted_total,
+            dropped_ip_rate: snapshot.dropped_ip_rate,
+            dropped_subnet_rate: snapshot.dropped_subnet_rate,
+            dropped_pre_auth_shed: snapshot.dropped_pre_auth_shed,
+            table_evictions: snapshot.table_evictions,
+        };
+        assert_eq!(legacy, shield.snapshot());
+        assert_eq!(sessions.dropped_session_rate, 1);
+        let metrics = crate::metrics::SentinelMetrics::new().render_prometheus_with_shield(&shield);
+        assert!(metrics.contains("comfort_shield_tracked_sessions 1\n"));
+        assert!(metrics.contains("comfort_shield_dropped_session_total 1\n"));
     }
 
     #[test]

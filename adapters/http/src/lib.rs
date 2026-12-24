@@ -842,7 +842,7 @@ async fn process_admin_request(
                     tls_mgr.earliest_expiry_remaining_secs(i64::try_from(now / 1000).unwrap_or(0));
                 ctx.metrics.set_tls_expiry_remaining_secs(rem);
             }
-            let body = ctx.metrics.render_prometheus(Some(ctx.shield.snapshot()));
+            let body = ctx.metrics.render_prometheus_with_shield(&ctx.shield);
             finalize_plain(
                 StatusCode::OK,
                 "text/plain; version=0.0.4; charset=utf-8",
