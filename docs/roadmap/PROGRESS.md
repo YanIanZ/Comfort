@@ -32,8 +32,8 @@ Local release and container results are recorded in the [distribution audit](../
 
 [PR #6](https://github.com/YanIanZ/Comfort/pull/6) is merged. [PR #2](https://github.com/YanIanZ/Comfort/pull/2) and [PR #5](https://github.com/YanIanZ/Comfort/pull/5) passed the updated dependency and fuzz-lockfile policy before merge. PRs #1 and #3 failed the Rust 1.89 compatibility check. PR #4 added a second password-hash version while the implementation continued to use the version selected by Argon2. Those three PRs were closed. The remote branches are `main`, `1.0.0` (the `v1.0.0` release), and `1.1.0` (the alpha.1 development line).
 
-- Main `2dd175b`: [CI](https://github.com/YanIanZ/Comfort/actions/runs/51585420333) and [Security & Supply Chain Audit](https://github.com/YanIanZ/Comfort/actions/runs/51585420387) passed. A [release rehearsal](https://github.com/YanIanZ/Comfort/actions/runs/51586950003) was dispatched for that exact source after the dependency merges.
-- Alpha.2 implementation and verification are local. Source commitments below identify the code tested. The prerelease metadata does not indicate hosted verification of the alpha.2 branch.
+- Main `2dd175b`: [CI](https://github.com/YanIanZ/Comfort/actions/runs/51585420333) and [Security & Supply Chain Audit](https://github.com/YanIanZ/Comfort/actions/runs/51585420387) passed. The [four-platform release rehearsal](https://github.com/YanIanZ/Comfort/actions/runs/51586950003) passed on the same revision. Tagged attestation requires an approved tag.
+- [Draft PR #7](https://github.com/YanIanZ/Comfort/pull/7) contains the Alpha.2 implementation. Source commits below identify the code tested. See the [performance baseline](../audits/PERFORMANCE_BASELINE.md) for the 12-pair comparison.
 
 | Task | Owner | Status | Changed files | Commit | Test evidence and open work |
 | --- | --- | --- | --- | --- | --- |

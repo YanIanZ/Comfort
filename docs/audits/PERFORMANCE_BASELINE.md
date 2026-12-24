@@ -34,3 +34,20 @@ The same hardware, Rust version and commands were used for `1.1.0-alpha.1`. Both
 | Shield admissions | 41.07 M/s | 37.47 M/s | 32.56–41.66 M/s |
 
 The alpha p99, startup interval and admission-rate medians regressed in these samples. Controlled A/B runs and real socket workloads are pending before making performance claims. [Alpha raw output](../benchmarks/2026-12-24-f119ba4-apple-m2.txt).
+
+## Alpha.2 paired run
+
+Compared main `2dd175b` with alpha.2 `a5d6097`. Both benchmark binaries were built with Homebrew Rust 1.99.0 using `cargo build --release --locked -p comfort-benches`. On the same Apple M2 host, 12 serial pairs alternated binary order. Local build jobs had finished before sampling. Normal OS activity and the benchmark's process sampling overhead still apply.
+
+| Metric | Alpha.1 median (range) | Alpha.2 median (range) |
+| --- | ---: | ---: |
+| Minimal binary | 487,872 B | 487,856 B |
+| Startup sample | 2.014 ms (1.714–12.984) | 2.818 ms (1.690–7.188) |
+| Idle RSS | 2,512 KiB (2,496–2,528) | 2,512 KiB (2,496–2,544) |
+| Simulated tick p99 | 13.04 µs (8.50–42.21) | 9.65 µs (8.25–52.79) |
+| FrameCodec batching | 36.04 M frames/s (25.13–37.49) | 47.98 M frames/s (40.70–48.60) |
+| Shield admission | 41.90 M checks/s (27.09–44.68) | 41.47 M checks/s (29.48–45.27) |
+
+In this microbenchmark the FrameCodec median rose by about 33%, consistent with removing a temporary encode buffer. Startup median rose and the largest per-trial tick p99 increased. Startup and Shield ranges overlap and the interval includes `ps` overhead. The workload uses in-process simulated players. Real socket throughput, p99 under socket load, and Shield throughput under concurrent traffic remain open.
+
+[Raw paired trial output](../benchmarks/2026-12-24-alpha2-apple-m2.txt).
