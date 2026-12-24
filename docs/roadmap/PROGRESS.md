@@ -20,3 +20,9 @@ Hosted runs: [initial CI](https://github.com/YanIanZ/Comfort/actions/runs/515427
 - Both parser fuzz targets completed 20,000 address-sanitized inputs each. No crash was observed within those budgets.
 - cargo-deny and both cargo-audit runs passed. Gitleaks found no matches in the five baseline commits. That result covers the scanner's detection rules.
 - mdBook, Markdown link checks and actionlint passed locally. Candidate hosted results are tracked separately.
+
+## Draft PR qualification
+
+[Draft PR #6](https://github.com/YanIanZ/Comfort/pull/6) opened with owner approval. Run [51581801286](https://github.com/YanIanZ/Comfort/actions/runs/51581801286) passed the full Cargo audit and history secret scan. Its dependency-diff job failed because the GitHub dependency-review endpoint returned HTTP 403. The repair reports package additions and removals from both committed Cargo lockfiles and applies the advisory, license, bans and registry policy to both resulting graphs. The fuzz-only libFuzzer dependency includes an NCSA-licensed LLVM component, allowed for that exact version.
+
+Local release and container results are recorded in the [distribution audit](../audits/RELEASE_QUALIFICATION.md). Tagged attestation is still pending owner authorization for a release tag.

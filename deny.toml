@@ -19,6 +19,8 @@ allow = [
     "CDLA-Permissive-2.0",
 ]
 confidence-threshold = 0.8
+# libFuzzer includes LLVM code under the permissive NCSA license and is used only for fuzzing.
+exceptions = [{ crate = "libfuzzer-sys@0.4.13", allow = ["NCSA"] }]
 
 [bans]
 multiple-versions = "warn"

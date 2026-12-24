@@ -3,16 +3,17 @@ name = "comfort-fuzz"
 version = "0.0.0"
 publish = false
 edition = "2021"
+license = "Apache-2.0"
 
 [package.metadata]
 cargo-fuzz = true
 
 [dependencies]
 bytes = "1.7"
-comfort-adapter-enet = { path = "../adapters/enet" }
-comfort-adapter-http = { path = "../adapters/http" }
-comfort-net = { path = "../crates/comfort-net" }
-comfort-security = { path = "../crates/comfort-security" }
+comfort-adapter-enet = { path = "../adapters/enet", version = "=1.1.0-alpha.1" }
+comfort-adapter-http = { path = "../adapters/http", version = "=1.1.0-alpha.1" }
+comfort-net = { path = "../crates/comfort-net", version = "=1.1.0-alpha.1" }
+comfort-security = { path = "../crates/comfort-security", version = "=1.1.0-alpha.1" }
 libfuzzer-sys = "0.4"
 
 [[bin]]
