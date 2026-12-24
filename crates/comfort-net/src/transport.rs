@@ -12,7 +12,7 @@ use tokio::net::{TcpListener, TcpStream, UdpSocket};
 use tokio::sync::watch;
 
 use crate::codec::{BufferPool, FrameCodec, WireFrame, FRAME_HEADER_LEN};
-use crate::session::{ConnectionTable, SessionEnvelope, TransportMetrics};
+use crate::session::{ConnectionTable, SessionEnvelope, SessionRoute, TransportMetrics};
 
 fn unix_ms_now() -> u64 {
     SystemTime::now()
@@ -74,23 +74,50 @@ pub struct TransportHub {
     pool: Arc<BufferPool>,
     codec: FrameCodec,
     idle_timeout: Duration,
+    max_frame_bytes: usize,
 }
 
 impl TransportHub {
     /// Builds a transport hub from [`TransportConfig`] and per-IP connection quota.
     pub fn from_config(cfg: &TransportConfig, max_per_ip: u32) -> Self {
+        Self::with_queue_byte_limit(cfg, max_per_ip, cfg.queued_frame_budget_bytes())
+    }
+
+    /// Creates a shared hub with an explicit aggregate queued frame byte allowance.
+    ///
+    /// Use a smaller limit to reserve more headroom for application state:
+    ///
+    /// ```
+    /// use comfort_core::TransportConfig;
+    /// use comfort_net::TransportHub;
+    /// let hub = TransportHub::with_queue_byte_limit(&TransportConfig::default(), 16, 2 << 20);
+    /// assert_eq!(hub.queued_frame_bytes(), 0);
+    /// ```
+    pub fn with_queue_byte_limit(cfg: &TransportConfig, max_per_ip: u32, limit: usize) -> Self {
+        let table = ConnectionTable::new(
+            cfg.max_connections,
+            max_per_ip,
+            cfg.session_queue_capacity,
+            cfg.fair_quantum_frames,
+            cfg.idle_timeout_ms,
+        )
+        .with_queue_byte_limit(limit);
         Self {
-            table: Arc::new(Mutex::new(ConnectionTable::new(
-                cfg.max_connections,
-                max_per_ip,
-                cfg.session_queue_capacity,
-                cfg.fair_quantum_frames,
-                cfg.idle_timeout_ms,
-            ))),
-            pool: Arc::new(BufferPool::new(512, 2048, cfg.max_frame_bytes + 64)),
+            table: Arc::new(Mutex::new(table)),
+            pool: Arc::new(BufferPool::new(
+                512,
+                2048,
+                cfg.max_frame_bytes.saturating_add(64),
+            )),
             codec: FrameCodec::new(cfg.max_frame_bytes),
             idle_timeout: Duration::from_millis(cfg.idle_timeout_ms.max(1)),
+            max_frame_bytes: cfg.max_frame_bytes,
         }
+    }
+
+    /// Bytes currently charged to the shared inbound and outbound frame queues.
+    pub fn queued_frame_bytes(&self) -> usize {
+        self.with_table(|table| table.queued_bytes())
     }
 
     /// Returns the configured [`FrameCodec`].
@@ -119,6 +146,11 @@ impl TransportHub {
 
     /// Queues an outbound frame to `session_id`.
     pub fn send_to(&self, session_id: SessionId, frame: WireFrame) -> ComfortResult<()> {
+        if frame.payload.len() > self.max_frame_bytes {
+            return Err(ComfortError::limit_exceeded(
+                "outbound frame exceeds max_frame_bytes",
+            ));
+        }
         let mut guard = match self.table.lock() {
             Ok(g) => g,
             Err(p) => p.into_inner(),
@@ -173,6 +205,7 @@ pub async fn spawn_tcp_listener(
 ) -> ComfortResult<SocketAddr> {
     let listener = TcpListener::bind(bind_addr).await?;
     let local_addr = listener.local_addr()?;
+    let route = SessionRoute::Tcp(local_addr);
 
     tokio::spawn(async move {
         loop {
@@ -185,7 +218,7 @@ pub async fn spawn_tcp_listener(
                     };
                     let _ = stream.set_nodelay(true);
                     let now_ms = unix_ms_now();
-                    let session_id = match hub.with_table(|t| t.admit(peer_addr, now_ms)) {
+                    let session_id = match hub.with_table(|t| t.admit_on(route, peer_addr, now_ms)) {
                         Ok(id) => id,
                         Err(_) => {
                             drop(stream);
@@ -290,19 +323,25 @@ pub async fn spawn_udp_listener(
     let socket = Arc::new(UdpSocket::bind(bind_addr).await?);
     let local_addr = socket.local_addr()?;
     let worker_sock = Arc::clone(&socket);
+    let route = SessionRoute::Udp(local_addr);
 
     tokio::spawn(async move {
         let codec = hub.codec();
         let mut recv_buf = vec![0u8; 65_536];
         let mut flush_tick = tokio::time::interval(Duration::from_millis(5));
         flush_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut idle_tick = tokio::time::interval(Duration::from_millis(250));
+        idle_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
         'listener: loop {
             tokio::select! {
                 biased;
                 () = shutdown.cancelled() => break,
+                _ = idle_tick.tick() => {
+                    hub.with_table(|table| table.reap_listener_idle(route, unix_ms_now()));
+                }
                 _ = flush_tick.tick() => {
-                    let pending = hub.with_table(|t| t.drain_all_outbound(16));
+                    let pending = hub.with_table(|t| t.drain_listener_outbound(route, 16));
                     let mut send_buf = hub.buffer_pool().acquire();
                     for (peer_addr, frames) in pending {
                         let mut remaining = frames.as_slice();
@@ -333,7 +372,7 @@ pub async fn spawn_udp_listener(
                     if let Ok(frames) = codec.decode_datagram(Bytes::copy_from_slice(&recv_buf[..len])) {
                         let now_ms = unix_ms_now();
                         hub.with_table(|table| {
-                            if let Ok(session_id) = table.admit(peer_addr, now_ms) {
+                            if let Ok(session_id) = table.admit_on(route, peer_addr, now_ms) {
                                 for frame in frames {
                                     let _ = table.push_inbound(session_id, frame, now_ms);
                                 }
@@ -343,6 +382,7 @@ pub async fn spawn_udp_listener(
                 }
             }
         }
+        hub.with_table(|table| table.disconnect_listener(route));
     });
 
     Ok((local_addr, socket))

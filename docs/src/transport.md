@@ -27,3 +27,10 @@ Every generic TCP/UDP Comfort wire packet carries an 8-byte header:
 2. **`reference_wire::Enet13Host` (Standard ENet 1.3 Wire Interoperability)**:
    - Implements the binary wire protocol of [Reference ENet 1.3](https://github.com/lsalzman/enet) (`CONNECT`, `VERIFY_CONNECT`, `ACKNOWLEDGE`, `PING`, `SEND_RELIABLE`, `SEND_UNRELIABLE`, `DISCONNECT`).
    - Verified live over UDP loopback against compiled C `libenet 1.3.18` in `cargo test -p comfort-adapter-enet --test reference_enet`. Because standard ENet 1.3 allocates peer slots prior to the third-leg `ACKNOWLEDGE` without a stateless cookie, pair `Enet13Host` with `ShieldEngine` pre-auth rate limiting on public interfaces.
+
+### Shared hubs and listener ownership
+
+TCP and UDP listeners can share a transport hub. Each listener keeps its own sessions and
+reply path, even when a client uses the same source address and port for both protocols.
+Connection limits and frame queue bytes are shared across the hub. UDP listener shutdown
+and idle expiration reclaim that listener's queued frames and connection slots.

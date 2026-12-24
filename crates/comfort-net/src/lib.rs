@@ -123,6 +123,187 @@ mod tests {
         assert_eq!(batch[2].session_id, quiet_id);
     }
 
+    #[test]
+    fn shared_queue_budget_is_released_by_every_drain_and_disconnect_path() {
+        use comfort_core::ErrorKind;
+
+        let config = TransportConfig::default();
+        let frame = || WireFrame::new(1, Bytes::from_static(b"payload")).expect("frame");
+        let charge = std::mem::size_of::<WireFrame>() + frame().payload.len();
+        let hub = TransportHub::with_queue_byte_limit(&config, 16, charge * 2);
+        let (first, second) = hub.with_table(|table| {
+            let first = table.admit("127.0.0.1:12001".parse().unwrap(), 10).unwrap();
+            let second = table.admit("127.0.0.1:12002".parse().unwrap(), 10).unwrap();
+            table.push_inbound(first, frame(), 10).unwrap();
+            (first, second)
+        });
+
+        hub.send_to(second, frame()).unwrap();
+        assert_eq!(hub.queued_frame_bytes(), charge * 2);
+        assert_eq!(
+            hub.send_to(first, frame()).unwrap_err().kind(),
+            ErrorKind::Overloaded
+        );
+        hub.with_table(|table| {
+            assert_eq!(
+                table.push_inbound(second, frame(), 10).unwrap_err().kind(),
+                ErrorKind::Overloaded
+            );
+            assert_eq!(table.poll_fair_inbound(1).len(), 1);
+            table.push_inbound(second, frame(), 10).unwrap();
+            assert_eq!(table.drain_outbound(second, 1), [frame()]);
+        });
+        assert_eq!(hub.queued_frame_bytes(), charge);
+        hub.send_to(first, frame()).unwrap();
+        hub.with_table(|table| {
+            assert_eq!(table.drain_all_outbound(1).len(), 1);
+            table.disconnect(second).unwrap();
+        });
+        assert_eq!(hub.queued_frame_bytes(), 0);
+        let oversized = WireFrame::new(1, vec![0; config.max_frame_bytes + 1]).unwrap();
+        assert_eq!(
+            hub.send_to(first, oversized).unwrap_err().kind(),
+            ErrorKind::LimitExceeded
+        );
+        assert_eq!(hub.queued_frame_bytes(), 0);
+        assert_eq!(hub.metrics().inbound_backpressure_drops, 1);
+        assert_eq!(hub.metrics().outbound_backpressure_drops, 1);
+    }
+
+    #[test]
+    fn bounded_queue_detaches_a_frame_from_its_backing_buffer() {
+        use std::sync::Arc;
+
+        struct Backing(Arc<[u8]>);
+        impl AsRef<[u8]> for Backing {
+            fn as_ref(&self) -> &[u8] {
+                &self.0
+            }
+        }
+
+        let buffer: Arc<[u8]> = Arc::from([42; 8192]);
+        let weak = Arc::downgrade(&buffer);
+        let payload = Bytes::from_owner(Backing(buffer)).slice(0..1);
+        let hub = TransportHub::with_queue_byte_limit(&TransportConfig::default(), 16, 128);
+        hub.with_table(|table| {
+            let session = table.admit("127.0.0.1:12001".parse().unwrap(), 10).unwrap();
+            table
+                .push_inbound(session, WireFrame::new(1, payload).unwrap(), 10)
+                .unwrap();
+            assert!(weak.upgrade().is_none());
+            assert_eq!(table.poll_fair_inbound(1)[0].frame.payload.as_ref(), &[42]);
+        });
+    }
+
+    #[test]
+    fn udp_expiry_reclaims_only_its_sessions_and_releases_shared_quota() {
+        use crate::session::SessionRoute;
+        use comfort_core::ErrorKind;
+
+        let config = TransportConfig {
+            idle_timeout_ms: 500,
+            ..TransportConfig::default()
+        };
+        let hub = TransportHub::from_config(&config, 2);
+        hub.with_table(|table| {
+            let udp = SessionRoute::Udp("127.0.0.1:9000".parse().unwrap());
+            let tcp = SessionRoute::Tcp("127.0.0.1:9000".parse().unwrap());
+            let peer = "127.0.0.1:12001".parse().unwrap();
+            let udp_id = table.admit_on(udp, peer, 100).unwrap();
+            let tcp_id = table.admit_on(tcp, peer, 100).unwrap();
+            let mapped = "[::ffff:127.0.0.1]:12002".parse().unwrap();
+            assert_eq!(
+                table.admit_on(udp, mapped, 101).unwrap_err().kind(),
+                ErrorKind::RateLimited
+            );
+            table
+                .push_inbound(
+                    udp_id,
+                    WireFrame::new(1, Bytes::from_static(b"queued")).unwrap(),
+                    100,
+                )
+                .unwrap();
+            table.reap_listener_idle(udp, 601);
+            assert!(table.get(udp_id).is_none());
+            assert!(table.get(tcp_id).is_some());
+            assert_eq!(table.queued_bytes(), 0);
+            assert!(table.poll_fair_inbound(16).is_empty());
+            assert_eq!(table.metrics().idle_reaped_total, 1);
+            assert!(table.admit_on(udp, mapped, 602).is_ok());
+        });
+    }
+
+    #[tokio::test]
+    async fn tcp_and_udp_share_budget_without_sharing_session_identity_or_replies() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::{TcpStream, UdpSocket};
+
+        let config = TransportConfig::default();
+        let frame_charge = std::mem::size_of::<WireFrame>() + 3;
+        let hub = TransportHub::with_queue_byte_limit(&config, 16, frame_charge * 2);
+        let tcp_shutdown = ShutdownController::new();
+        let udp_shutdown = ShutdownController::new();
+        let bind = "127.0.0.1:0".parse().expect("loopback");
+        let tcp_addr = spawn_tcp_listener(bind, hub.clone(), tcp_shutdown.clone())
+            .await
+            .expect("TCP listener");
+        let (udp_addr, _) = spawn_udp_listener(bind, hub.clone(), udp_shutdown.clone())
+            .await
+            .expect("UDP listener");
+
+        let mut tcp = TcpStream::connect(tcp_addr).await.expect("TCP client");
+        let udp = UdpSocket::bind(tcp.local_addr().expect("client address"))
+            .await
+            .expect("UDP client with the same source address");
+        let mut tcp_wire = BytesMut::new();
+        let mut udp_wire = BytesMut::new();
+        let codec = hub.codec();
+        let tcp_frame = WireFrame::new(1, Bytes::from_static(b"tcp")).unwrap();
+        let udp_frame = WireFrame::new(2, Bytes::from_static(b"udp")).unwrap();
+        codec.encode(&tcp_frame, &mut tcp_wire).unwrap();
+        codec.encode(&udp_frame, &mut udp_wire).unwrap();
+        tcp.write_all(&tcp_wire).await.unwrap();
+        udp.send_to(&udp_wire, udp_addr).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while hub.queued_frame_bytes() < frame_charge * 2 {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        })
+        .await
+        .expect("both protocols enqueued");
+
+        let inbound = hub.poll_fair_inbound(2);
+        assert_eq!(inbound.len(), 2);
+        assert_eq!(inbound[0].peer_addr, inbound[1].peer_addr);
+        assert_ne!(inbound[0].session_id, inbound[1].session_id);
+        for envelope in inbound {
+            hub.send_to(envelope.session_id, envelope.frame).unwrap();
+        }
+
+        let mut tcp_response = vec![0; tcp_wire.len()];
+        let mut udp_response = [0; 64];
+        let (udp_len, from) = tokio::time::timeout(Duration::from_secs(2), async {
+            tcp.read_exact(&mut tcp_response).await.unwrap();
+            udp.recv_from(&mut udp_response).await.unwrap()
+        })
+        .await
+        .expect("responses on the correct listeners");
+        assert_eq!(tcp_response.as_slice(), tcp_wire.as_ref());
+        assert_eq!(&udp_response[..udp_len], udp_wire.as_ref());
+        assert_eq!(from, udp_addr);
+        assert_eq!(hub.queued_frame_bytes(), 0);
+
+        udp_shutdown.trigger();
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while hub.metrics().active_sessions != 1 {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        })
+        .await
+        .expect("UDP shutdown removes only its sessions");
+        tcp_shutdown.trigger();
+    }
+
     #[tokio::test]
     async fn tcp_listener_closes_idle_connections_without_an_engine() {
         use tokio::io::AsyncReadExt;

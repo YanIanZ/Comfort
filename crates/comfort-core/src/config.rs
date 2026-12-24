@@ -182,8 +182,8 @@ impl ComfortConfig {
         Ok(())
     }
 
-    /// Computes a conservative upper bound (in MiB) of simultaneous in-flight request, WebSocket,
-    /// password-hashing, and transport session state permitted by this configuration.
+    /// Estimates configured request, WebSocket, password hashing and transport frame allowances
+    /// in MiB. This estimate covers selected admission buffers.
     pub fn estimated_worst_case_memory_mib(&self) -> usize {
         let http_bytes = self.gateway.max_concurrent_requests.saturating_mul(
             self.gateway
@@ -194,11 +194,7 @@ impl ComfortConfig {
             .gateway
             .max_websocket_connections
             .saturating_mul(self.gateway.max_ws_frame_bytes);
-        let transport_bytes = self
-            .transport
-            .max_connections
-            .saturating_mul(self.transport.session_queue_capacity)
-            .saturating_mul(256);
+        let transport_bytes = self.transport.queued_frame_budget_bytes();
         let password_bytes = self
             .resource_budget
             .max_concurrent_password_ops
@@ -254,6 +250,19 @@ pub struct TransportConfig {
     pub fair_quantum_frames: usize,
     /// Idle session timeout in milliseconds.
     pub idle_timeout_ms: u64,
+}
+
+impl TransportConfig {
+    /// Shared inbound and outbound frame queue allowance, including per-frame storage charges.
+    /// Capacity is based on 256 bytes per configured session slot and permits one maximum-size
+    /// frame even in small deployments.
+    pub fn queued_frame_budget_bytes(&self) -> usize {
+        self.max_connections
+            .max(1)
+            .saturating_mul(self.session_queue_capacity.max(1))
+            .saturating_mul(256)
+            .max(self.max_frame_bytes.saturating_add(128))
+    }
 }
 
 impl Default for TransportConfig {
@@ -437,7 +446,7 @@ impl Default for StorageConfig {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ResourceBudgetConfig {
-    /// Hard deployment admission buffer ceiling in MiB.
+    /// Ceiling for the admission buffer allowance estimated during configuration validation.
     pub max_deployment_memory_mib: usize,
     /// Maximum concurrent Argon2id password hash/verify executions.
     pub max_concurrent_password_ops: usize,
