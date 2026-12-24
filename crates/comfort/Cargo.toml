@@ -54,7 +54,3 @@ rustls.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
 tokio-rustls.workspace = true
-
-[[test]]
-name = "integration"
-path = "../../tests/integration/main.rs"

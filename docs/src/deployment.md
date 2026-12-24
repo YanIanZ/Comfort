@@ -1,18 +1,46 @@
-# Deployment: Docker, systemd & Reverse Proxy (C8)
+# Deployment with Docker, systemd and a reverse proxy
 
-## Deployment Profiles
+## Local container qualification
 
-Comfort supports three primary deployment topologies:
+The checked-in image builds the minimal TCP and HTTPS gateway examples and runs as UID
+10001. Run both smoke tests in an isolated container.
 
-### 1. Single-Process Embedded TLS (Simplest)
-Comfort terminates TLS 1.3 directly on `public_bind` (`0.0.0.0:8443`), serves UDP/ENet gameplay on `0.0.0.0:17091`, persists state to local WAL SQLite (`/var/lib/comfort/world.sqlite3`), and exposes health/Prometheus metrics strictly on loopback (`127.0.0.1:9100`).
+```sh
+docker build -f deploy/docker/Dockerfile -t comfort-qualification .
+docker run --rm --network none --entrypoint comfort-minimal comfort-qualification --smoke-test
+docker run --rm --network none comfort-qualification --smoke-test
+```
 
-### 2. Behind a Trusted Reverse Proxy (`deploy/proxy/`)
-Nginx (`deploy/proxy/nginx-https.conf`) or Caddy (`deploy/proxy/Caddyfile`) terminates public port `443` and forwards HTTP/WebSocket traffic over loopback.
-- Set `trusted_proxies = ["127.0.0.1/32"]` in `comfort.toml`.
-- Block external direct access to Comfort's upstream HTTP port in your host firewall so attackers cannot bypass the proxy and spoof `X-Forwarded-For`.
-- **Critical UDP Note**: HTTP reverse proxies (`Nginx`, `Caddy`, standard HTTP CDN proxies) **do not** proxy or encrypt UDP/ENet gameplay port `17091/udp`. Game clients connect directly to UDP `17091` (or through a dedicated L4 UDP spectrum/scrubbing proxy).
+The gateway example uses an ephemeral self-signed certificate and a demo account on
+loopback. The Compose file packages the example. Production Compose ingress, credentials,
+persistent paths and startup behavior require an application that integrates those settings.
 
-### 3. Hardened Container or `systemd` Service
-- **Docker**: `deploy/docker/Dockerfile` builds a multi-stage minimal image running as unprivileged UID `10001` with `read_only: true`, `cap_drop: [ALL]`, `no-new-privileges:true`, and loopback-bound port `127.0.0.1:9100:9100` in `deploy/docker/docker-compose.yml`. *(Container runtime build untested on local dev run; verified via Cargo locked build)*.
-- **systemd**: `deploy/systemd/comfort-server.service` uses `LoadCredential=` for TLS keys, `ProtectSystem=strict`, `PrivateDevices=yes`, `MemoryDenyWriteExecute=yes`, and zero-downtime `ExecReload` via `/admin/tls/reload`. *(Linux systemd unit syntax provided as reference; untested on macOS host)*.
+## Application deployment
+
+An application using Comfort should configure its listeners explicitly and provide its own
+credential and account store. Keep the management API on loopback. Bind the gameplay
+listener and public gateway separately, and expose only the application ports you intend to
+serve. With embedded TLS, load an operator-provisioned certificate or integrate the
+[ACME lifecycle](https-tls.md) and verify a renewal before enabling HSTS.
+
+For a reverse proxy, configure `gateway.trusted_proxies` with the exact proxy address or
+CIDR, configure the proxy to replace forwarding headers, and restrict direct access to
+Comfort's upstream listener. HTTP reverse proxies carry HTTP and WebSockets. Gameplay UDP
+needs its own L4 listener or an upstream UDP service with compatible forwarding behavior.
+
+The container and systemd examples show process isolation options. Confirm the application
+uses the mounted credential and data paths, exposes readiness, handles termination, and
+persists state across restart in the chosen environment. Validate firewall and certificate
+rollback in staging before enabling public ingress.
+
+## Assemble the documentation site
+
+From the repository root, build an mdBook and Rustdoc bundle locally.
+
+```sh
+bash tools/build-pages.sh
+```
+
+The GitHub Pages upload directory is `dist/pages`, with the public API reference under
+`dist/pages/api/comfort`. The bundle includes `.nojekyll`. Publishing the bundle requires
+owner approval.
