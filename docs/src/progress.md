@@ -18,7 +18,7 @@ Statuses follow the V3 governance contract:
 | **C6**: Hardened HTTPS gateway and mandatory Security & Shield roadmap `S0–S8` | `DONE` | `crates/comfort-security`, `adapters/http`, `examples/https-gateway` (`--smoke-test` PASS) |
 | **C7**: Independent second consumer (`ArenaMatchmaker`), extension contracts, read-only Wureta compatibility guide | `DONE` | `tests/integration/main.rs` (`c7_second_consumer_*` PASS), `docs/src/compatibility.md` |
 | **C8**: Complete mdBook docs, Docker/systemd/proxy profiles, reproducible release workflow, cross-platform CI | `DONE` | `docs/src/*`, `deploy/{docker,systemd,proxy}`, `.github/workflows/{ci,security,release}.yml` |
-| **C9**: Benchmarks, fuzz targets, fault injection, secret audit, `1.0.0` qualification & owner push approval gate | `REVIEW` | Local verification complete; awaiting owner approval for Apache-2.0 license & first public push to `YanIanZ/Comfort` |
+| **C9**: Benchmarks, fuzz targets, fault injection, secret audit, `1.0.0` qualification & owner push approval gate | `DONE` | Verified locally; Apache-2.0 license and public release `v1.0.0` approved by owner (`YanIanZ/Comfort`) |
 
 ## Security & Networking Milestones (`S0–S8`)
 

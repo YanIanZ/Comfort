@@ -6,7 +6,7 @@ It delivers an authoritative simulation runtime, pre-validated TCP/UDP/ENet netw
 
 - **Repository**: `https://github.com/YanIanZ/Comfort`
 - **Version**: `1.0.0` (qualified from `0.1.0`; see [`CHANGELOG.md`](CHANGELOG.md) and [`docs/src/progress.md`](docs/src/progress.md))
-- **License**: Proposed `Apache-2.0` ([`LICENSE`](LICENSE) — pending owner approval prior to first public push)
+- **License**: `Apache-2.0` ([`LICENSE`](LICENSE))
 
 ---
 
@@ -129,4 +129,4 @@ See [`SECURITY.md`](SECURITY.md) for vulnerability reporting and [`docs/src/thre
 
 - **Developer Guide (`mdBook`)**: [`docs/src/SUMMARY.md`](docs/src/SUMMARY.md)
 - **Contributing**: [`CONTRIBUTING.md`](CONTRIBUTING.md) | **Code of Conduct**: [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md)
-- **License**: Proposed `Apache-2.0` ([`LICENSE`](LICENSE)).
+- **License**: `Apache-2.0` ([`LICENSE`](LICENSE)).
