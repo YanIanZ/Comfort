@@ -38,28 +38,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - A5 before/after in `docs/benchmarks/2026-12-26-a5-memory.md`: median peak RSS -272 KiB (-4.3%) with 250 players; idle RSS unchanged. Per-session target requires B2 LoadLab measurement.
 
-## [1.2.0-alpha.5] - 2026-12-26
-
-### Changed (A5 Comfort Memory)
-
-- `Inventory` now lazily allocates its slot backing storage on the first item deposit; empty inventories have zero heap allocation. `try_remove` on an unallocated inventory fails cleanly without allocating. Behavior contract (atomic add/remove/transfer, capacity, stack rules) unchanged.
-
-### Performance Evidence
-
-- A5 before/after in `docs/benchmarks/2026-12-26-a5-memory.md`: median peak RSS -272 KiB (-4.3%) with 250 players; idle RSS unchanged. Per-session target requires B2 LoadLab measurement.
-
-## [1.2.0-alpha.4] - 2026-12-26
-
-### Added (A4 Comfort Bridge)
-
-- New `comfort-protocol` crate: transport-independent, versioned binary gameplay protocol with `TransportCapabilities` (reliability, ordering, datagram, max payload, encryption, backpressure, lifecycle; presets for TCP/UDP/ENet/secure WebSocket), `GameplayProtocol` codec (magic + version + flags + session ID + sequence + bounded payload), structured `MessageId` and `ProtocolError`, and handshake-based version/capability negotiation.
-- Exposed as `comfort::protocol` in the SDK facade.
-
-### Design
-
-- Message ID carried in the payload's first two bytes (wire-explicit, extensible without version bumps); handshake flag marks pre-session messages; sequence numbers required for unreliable/unordered transports.
-- WebTransport is not implemented; capability descriptions and versioned framing are the clean extension point (roadmap 1.7).
-
 ## [1.2.0-alpha.4] - 2026-12-26
 
 ### Added (A4 Comfort Bridge)
@@ -81,28 +59,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Performance Evidence
 
 - A3 before/after in `docs/benchmarks/2026-12-26-a3-nexus.md`. Median tick p50 -7%; codec batching 26.6-38.0M fps (historical band). Full socket-level effect measured in B2 LoadLab.
-
-## [1.2.0-alpha.3] - 2026-12-26
-
-### Changed (A3 Comfort Nexus)
-
-- Remove one allocation + copy per received UDP datagram: the listener now decodes from a pooled `BytesMut` (bounded `BufferPool`) instead of allocating a fresh `Bytes` per packet. Buffer is recycled after processing.
-
-### Performance Evidence
-
-- A3 before/after in `docs/benchmarks/2026-12-26-a3-nexus.md`. Median tick p50 -7%; codec batching 26.6-38.0M fps (historical band). Full socket-level effect measured in B2 LoadLab.
-
-## [1.2.0-alpha.2] - 2026-12-26
-
-### Changed (A2 Comfort Reactor)
-
-- Make `ComfortEngine::step_worlds_parallel` worker assignment deterministic: tasks are sorted by `WorldId` before chunking instead of relying on HashMap iteration order.
-- Add per-world execution budget (`MAX_WORLDS_PER_TASK`) and formalize worker-cap (`MAX_PARALLEL_WORKERS`) and parallel-dispatch threshold (`PARALLEL_THRESHOLD`) constants.
-- Add deterministic multi-world equivalence test (`parallel_world_equivalence.rs`) covering world insertion-order independence.
-
-### Performance Evidence
-
-- A2 before/after in `docs/benchmarks/2026-12-26-a2-multicore.md`. Single-world bench is within trial noise (sort overhead); multi-world scaling measured in B2.
 
 ## [1.2.0-alpha.2] - 2026-12-26
 

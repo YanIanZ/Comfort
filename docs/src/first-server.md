@@ -76,3 +76,7 @@ cargo run -p comfort-example-sandbox-game
 # 3. Hardened TLS 1.3 HTTPS login gateway + loopback admin /readyz verification
 cargo run -p comfort-example-https-gateway -- --smoke-test
 ```
+
+## Browser multiplayer preview
+
+Run `cargo run -p comfort-example-web-sandbox` and open http://127.0.0.1:8080/ in two tabs. See the [browser quickstart](web.md). This is a built-in example, not a new CLI scaffolding template.

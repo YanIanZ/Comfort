@@ -35,3 +35,7 @@ reply path, even when a client uses the same source address and port for both pr
 Connection limits and frame queue bytes are shared across the hub. UDP listener shutdown
 and idle expiration reclaim that listener's queued frames and connection slots.
 The UDP send path rejects frames that exceed its 1,200-byte packet limit before queuing them.
+
+## HyperCore gameplay protocol
+
+`comfort-protocol` adds transport capability presets, version negotiation, session identifiers, sequence numbers and bounded binary gameplay framing. Its 16-byte header is distinct from the 8-byte generic transport header above. UDP receive processing now reuses pooled `BytesMut` buffers. See [browser protocol usage](web.md). WebTransport is not implemented in 1.2.

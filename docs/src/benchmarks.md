@@ -90,3 +90,7 @@ re-verified all six tiers with `DeploymentConfig`, shared transport frame-queue 
 and the plugin registry integrated: at 5,000 simultaneous sessions, 237,421 replies completed
 with zero errors, drops, or rejections (`5.82 ms` tick p99, `0.31 ms` SQLite p99,
 `92,672 KiB` peak RSS, `74.5%` peak CPU, and `1,117,749` payload bytes/sec).
+
+## HyperCore 1.2 evidence
+
+A1 median simulated tick p50 improved from 7.71 to 5.12 µs (34%); p99 was inconclusive. A5 peak RSS decreased by 272 KiB (4.3%) in a 250-player workload. Beta.1 SDK core is reported at approximately 3.3 KiB gzip. These are separate workload measurements, not a fresh integrated Beta.1 benchmark. The 10,000-session B2 objective and per-session memory/scaling targets remain unverified. See [raw benchmark reports](https://github.com/YanIanZ/Comfort/tree/main/docs/benchmarks).

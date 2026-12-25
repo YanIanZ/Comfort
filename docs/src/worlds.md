@@ -21,3 +21,7 @@ Worlds are partitioned into fixed `chunk_size x chunk_size` `Chunk` grids of com
 - Register items once in `ItemRegistry` with `max_stack`, `tradeable`, and `placeable_solid`.
 - `inventory.try_add(&registry, item_id, qty)` performs a read-only capacity pass before mutating any slot—if an inventory lacks space for all `qty` units, zero slots are modified.
 - `sender_inv.try_transfer_to(&mut receiver_inv, &registry, item_id, qty)` enforces `def.tradeable` and preserves exact item conservation on both success and error paths.
+
+## Lazy inventory backing storage (1.2 Alpha.5)
+
+Empty inventories allocate no slot backing storage until the first deposit. Removal from an unallocated inventory fails without allocation. Existing atomic add, remove and transfer contracts remain unchanged.
