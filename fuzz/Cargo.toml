@@ -10,10 +10,10 @@ cargo-fuzz = true
 
 [dependencies]
 bytes = "1.7"
-comfort-adapter-enet = { path = "../adapters/enet", version = "=1.2.0-alpha.4" }
-comfort-adapter-http = { path = "../adapters/http", version = "=1.2.0-alpha.4" }
-comfort-net = { path = "../crates/comfort-net", version = "=1.2.0-alpha.4" }
-comfort-security = { path = "../crates/comfort-security", version = "=1.2.0-alpha.4" }
+comfort-adapter-enet = { path = "../adapters/enet", version = "=1.2.0-alpha.5" }
+comfort-adapter-http = { path = "../adapters/http", version = "=1.2.0-alpha.5" }
+comfort-net = { path = "../crates/comfort-net", version = "=1.2.0-alpha.5" }
+comfort-security = { path = "../crates/comfort-security", version = "=1.2.0-alpha.5" }
 libfuzzer-sys = "0.4"
 
 [[bin]]
