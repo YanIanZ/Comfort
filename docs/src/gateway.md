@@ -24,3 +24,7 @@ Never trust `X-Forwarded-For` blindly:
 `ComfortConfig::validate()` rejects any non-loopback `gateway.admin_bind` unless `allow_non_loopback_admin = true`.
 - `GET /healthz` and `GET /readyz` expose minimal JSON probes (`{"status":"ok"}`, `{"ready":true}`).
 - `GET /metrics`, `POST /admin/tls/reload`, and `POST /admin/shield/override` require `Authorization: Bearer <token>` authorized via `AuthGuardVault` with admin-specific `Permission` grants.
+
+## Browser gameplay preview
+
+The web sandbox uses the existing gateway and binary gameplay protocol. Local HTTP/WS is for loopback development only. Configure TLS/WSS and explicit origin policies for remote play; see [browser quickstart](web.md).
