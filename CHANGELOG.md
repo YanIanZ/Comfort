@@ -4,6 +4,26 @@ All notable changes to **Comfort Framework** and **Comfort Engine** are document
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.0-rc.1] - 2026-12-26
+
+### RC1 Qualification Hardening
+
+- WebSocket Origin allowlist (`gateway.ws_allowed_origins`): fail-closed per-origin
+  validation on every RFC 6455 upgrade (403 for unlisted browser origins; native
+  Origin-less clients unaffected). Wildcard allowlists rejected at config validation.
+- Browser security headers on all gateway responses: `referrer-policy: no-referrer` and
+  `content-security-policy` (default-src 'none'; script-src/style-src 'inline';
+  connect-src 'self'; frame-ancestors 'none'; base-uri 'none').
+- `web-sandbox` dev origin allowlist (127.0.0.1:8080 / localhost:8080).
+- `fuzz/corpus/` gitignored.
+
+### Verification
+
+- Workspace: 85+ tests green (all-targets/all-features), fmt, clippy -D warnings, doc,
+  doc-tests, cargo-deny, cargo-audit (workspace + fuzz locks) all clean.
+- Live e2e: native/allowlisted WS handshake 101, cross-origin 403; CSP headers verified.
+- Local ASAN fuzz: 200,000 runs per target, zero crashes.
+
 ## [1.2.0-beta.2] - 2026-12-26
 
 ### B2 Comfort LoadLab 2

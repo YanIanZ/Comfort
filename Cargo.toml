@@ -26,7 +26,7 @@ members = [
 exclude = ["fuzz"]
 
 [workspace.package]
-version = "1.2.0-beta.2"
+version = "1.2.0-rc.1"
 edition = "2021"
 rust-version = "1.89"
 license = "Apache-2.0"  # A2NC additional restriction applies; see LICENSE
@@ -38,20 +38,20 @@ categories = ["game-development", "network-programming", "asynchronous"]
 
 [workspace.dependencies]
 # Internal workspace crates
-comfort = { path = "crates/comfort", version = "1.2.0-beta.2", default-features = false }
-comfort-core = { path = "crates/comfort-core", version = "1.2.0-beta.2" }
-comfort-testkit = { path = "crates/comfort-testkit", version = "1.2.0-beta.2" }
-comfort-net = { path = "crates/comfort-net", version = "1.2.0-beta.2" }
-comfort-protocol = { path = "crates/comfort-protocol", version = "1.2.0-beta.2" }
-comfort-storage = { path = "crates/comfort-storage", version = "1.2.0-beta.2" }
-comfort-security = { path = "crates/comfort-security", version = "1.2.0-beta.2" }
-comfort-engine = { path = "crates/comfort-engine", version = "1.2.0-beta.2" }
-comfort-adapter-enet = { path = "adapters/enet", version = "1.2.0-beta.2" }
-comfort-adapter-http = { path = "adapters/http", version = "1.2.0-beta.2" }
-comfort-adapter-sqlite = { path = "adapters/sqlite", version = "1.2.0-beta.2" }
-comfort-adapter-postgres = { path = "adapters/postgres", version = "1.2.0-beta.2" }
-comfort-adapter-lua = { path = "adapters/lua", version = "1.2.0-beta.2", default-features = false }
-comfort-adapter-wasm = { path = "adapters/wasm", version = "1.2.0-beta.2" }
+comfort = { path = "crates/comfort", version = "1.2.0-rc.1", default-features = false }
+comfort-core = { path = "crates/comfort-core", version = "1.2.0-rc.1" }
+comfort-testkit = { path = "crates/comfort-testkit", version = "1.2.0-rc.1" }
+comfort-net = { path = "crates/comfort-net", version = "1.2.0-rc.1" }
+comfort-protocol = { path = "crates/comfort-protocol", version = "1.2.0-rc.1" }
+comfort-storage = { path = "crates/comfort-storage", version = "1.2.0-rc.1" }
+comfort-security = { path = "crates/comfort-security", version = "1.2.0-rc.1" }
+comfort-engine = { path = "crates/comfort-engine", version = "1.2.0-rc.1" }
+comfort-adapter-enet = { path = "adapters/enet", version = "1.2.0-rc.1" }
+comfort-adapter-http = { path = "adapters/http", version = "1.2.0-rc.1" }
+comfort-adapter-sqlite = { path = "adapters/sqlite", version = "1.2.0-rc.1" }
+comfort-adapter-postgres = { path = "adapters/postgres", version = "1.2.0-rc.1" }
+comfort-adapter-lua = { path = "adapters/lua", version = "1.2.0-rc.1", default-features = false }
+comfort-adapter-wasm = { path = "adapters/wasm", version = "1.2.0-rc.1" }
 
 # Core data & serialization
 bytes = "1.7"

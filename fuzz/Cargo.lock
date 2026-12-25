@@ -151,7 +151,7 @@ checksum = "0c9ea0ac24bc397ab3c98583a3c9ba74fa56b09a4449bbe172b9b1ddb016027a"
 
 [[package]]
 name = "comfort-adapter-enet"
-version = "1.2.0-beta.2"
+version = "1.2.0-rc.1"
 dependencies = [
  "bytes",
  "comfort-core",
@@ -165,7 +165,7 @@ dependencies = [
 
 [[package]]
 name = "comfort-adapter-http"
-version = "1.2.0-beta.2"
+version = "1.2.0-rc.1"
 dependencies = [
  "base64",
  "bytes",
@@ -192,7 +192,7 @@ dependencies = [
 
 [[package]]
 name = "comfort-core"
-version = "1.2.0-beta.2"
+version = "1.2.0-rc.1"
 dependencies = [
  "bytes",
  "serde",
@@ -216,7 +216,7 @@ dependencies = [
 
 [[package]]
 name = "comfort-net"
-version = "1.2.0-beta.2"
+version = "1.2.0-rc.1"
 dependencies = [
  "bytes",
  "comfort-core",
@@ -226,7 +226,7 @@ dependencies = [
 
 [[package]]
 name = "comfort-security"
-version = "1.2.0-beta.2"
+version = "1.2.0-rc.1"
 dependencies = [
  "argon2",
  "base64",
