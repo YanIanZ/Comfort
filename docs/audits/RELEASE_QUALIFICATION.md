@@ -79,3 +79,15 @@ image pulled and both binaries smoke-tested inside the container).
 Note: the release workflow attests artifacts but does not create a GitHub Release object;
 artifacts remain attached to the workflow run.
 
+## Comfort 1.2.0-rc.1 public API compatibility (2026-12-26)
+
+Compared every `pub` item across all crate `src/lib.rs` roots between `v1.1.0-rc.1` and
+`v1.2.0-rc.1` (git show + regex extraction, additive check):
+
+- SDK facade (`comfort`): 0 removed, +1 added (`comfort::protocol`, new A4 crate).
+- comfort-core, comfort-engine, comfort-net, comfort-security, comfort-storage,
+  comfort-adapter-{http,enet,sqlite,postgres}: 0 removed items.
+- No crate `src/lib.rs` file was removed between the tags.
+
+Result: the 1.2 release preserves the 1.x public API surface (strictly additive).
+
