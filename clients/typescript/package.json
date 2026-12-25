@@ -4,11 +4,11 @@
   "description": "Comfort Framework TypeScript client SDK (B1 preview). Apache-2.0 with A2NC restriction; see repository LICENSE.",
   "license": "Apache-2.0",
   "type": "module",
-  "main": "dist/index.js",
-  "types": "dist/index.d.ts",
+  "main": "dist/src/index.js",
+  "types": "dist/src/index.d.ts",
   "scripts": {
     "build": "tsc",
-    "test": "node --test dist/tests/",
+    "test": "node --test dist/tests/protocol.test.js",
     "pretest": "tsc -p tsconfig.test.json"
   },
   "files": [
