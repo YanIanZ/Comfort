@@ -4,7 +4,9 @@ All notable changes to **Comfort Framework** and **Comfort Engine** are document
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased] - B1 Comfort Web (feat/comfort-1.2-beta1-web)
+## [1.2.0-beta.1] - 2026-12-26
+
+### B1 Comfort Web
 
 ### Added
 - `examples/web-sandbox`: playable browser multiplayer sandbox. Rust server serves
