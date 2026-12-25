@@ -42,6 +42,7 @@
 pub use comfort_core as core;
 pub use comfort_engine as engine;
 pub use comfort_net as net;
+pub use comfort_protocol as protocol;
 pub use comfort_security as security;
 pub use comfort_storage as storage;
 
