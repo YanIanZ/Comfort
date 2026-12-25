@@ -35,6 +35,7 @@ testkit = ["dep:comfort-testkit"]
 comfort-core.workspace = true
 comfort-engine.workspace = true
 comfort-net.workspace = true
+comfort-protocol.workspace = true
 comfort-security.workspace = true
 comfort-storage.workspace = true
 

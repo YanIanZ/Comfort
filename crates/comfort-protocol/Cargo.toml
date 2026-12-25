@@ -1,0 +1,20 @@
+[package]
+name = "comfort-protocol"
+readme = "README.md"
+description = "Versioned transport-independent binary gameplay protocol and transport capability descriptions for Comfort Framework"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+comfort-core.workspace = true
+bytes.workspace = true
+
+[lints]
+workspace = true

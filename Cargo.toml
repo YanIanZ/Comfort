@@ -7,6 +7,7 @@ members = [
     "crates/comfort-core",
     "crates/comfort-testkit",
     "crates/comfort-net",
+    "crates/comfort-protocol",
     "crates/comfort-storage",
     "crates/comfort-security",
     "crates/comfort-engine",
@@ -40,6 +41,7 @@ comfort = { path = "crates/comfort", version = "1.2.0-alpha.3", default-features
 comfort-core = { path = "crates/comfort-core", version = "1.2.0-alpha.3" }
 comfort-testkit = { path = "crates/comfort-testkit", version = "1.2.0-alpha.3" }
 comfort-net = { path = "crates/comfort-net", version = "1.2.0-alpha.3" }
+comfort-protocol = { path = "crates/comfort-protocol", version = "1.2.0-alpha.3" }
 comfort-storage = { path = "crates/comfort-storage", version = "1.2.0-alpha.3" }
 comfort-security = { path = "crates/comfort-security", version = "1.2.0-alpha.3" }
 comfort-engine = { path = "crates/comfort-engine", version = "1.2.0-alpha.3" }
