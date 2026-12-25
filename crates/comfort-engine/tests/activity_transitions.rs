@@ -28,7 +28,7 @@ fn activity_transitions_publish_static_phase_names_without_reordering() {
         for event in drained {
             if let GameEvent::ActivityPhaseChanged { phase, .. } = event {
                 observed.push((t, phase));
-        }
+            }
         }
     }
 
