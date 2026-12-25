@@ -391,6 +391,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "comfort-example-web-sandbox"
+version = "1.2.0-alpha.5"
+dependencies = [
+ "bytes",
+ "comfort",
+ "comfort-core",
+ "comfort-protocol",
+ "http",
+ "tokio",
+]
+
+[[package]]
 name = "comfort-loadlab"
 version = "1.2.0-alpha.5"
 dependencies = [

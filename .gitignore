@@ -34,3 +34,7 @@ Thumbs.db
 .vscode/
 .claude/
 .workflow/
+
+# TypeScript build artifacts
+clients/typescript/dist/
+clients/typescript/node_modules/
