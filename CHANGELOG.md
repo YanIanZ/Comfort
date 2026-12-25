@@ -4,6 +4,18 @@ All notable changes to **Comfort Framework** and **Comfort Engine** are document
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.0-alpha.2] - 2026-12-26
+
+### Changed (A2 Comfort Reactor)
+
+- Make `ComfortEngine::step_worlds_parallel` worker assignment deterministic: tasks are sorted by `WorldId` before chunking instead of relying on HashMap iteration order.
+- Add per-world execution budget (`MAX_WORLDS_PER_TASK`) and formalize worker-cap (`MAX_PARALLEL_WORKERS`) and parallel-dispatch threshold (`PARALLEL_THRESHOLD`) constants.
+- Add deterministic multi-world equivalence test (`parallel_world_equivalence.rs`) covering world insertion-order independence.
+
+### Performance Evidence
+
+- A2 before/after in `docs/benchmarks/2026-12-26-a2-multicore.md`. Single-world bench is within trial noise (sort overhead); multi-world scaling measured in B2.
+
 ## [1.2.0-alpha.1] - 2026-12-25
 
 ### Changed (A1 Comfort Reactor)
