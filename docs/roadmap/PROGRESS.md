@@ -133,5 +133,5 @@ TCP connect deadline and zero queue drops.
 | Milestone | Status | Changed files | Commit | Evidence |
 | --- | --- | --- | --- | --- |
 | Baseline 1.1.1 | VERIFIED | docs/benchmarks/2026-12-25-baseline-1.1.1.md | eec3d01 | Cold + 3 warm trials, all recorded; tick p50 7.46-11.21 us, p99 8.38-14.67 us, Shield 15.3-39.7M checks/s, minimal binary 487,856 B |
-| A1 Reactor scheduler | VERIFIED LOCALLY | crates/comfort-engine/src/runtime.rs, gameplay.rs, tests/activity_transitions.rs, docs/benchmarks/2026-12-25-a1-reactor.md | (this branch) | Reusable activity-transition scratch, &'static str phase names. 81/81 default + 73/73 all-features + 10/10 doc tests, fmt/clippy clean. Median tick p50 -34% (7.71 -> 5.12 us); p99 inconclusive in 3 trials, documented honestly |
+| A1 Reactor scheduler | MERGED (0893931) | crates/comfort-engine/src/runtime.rs, gameplay.rs, tests/activity_transitions.rs, docs/benchmarks/2026-12-25-a1-reactor.md | 84e7aed / 0893931 | Reusable activity-transition scratch, &'static str phase names. 81/81 default + 73/73 all-features + 10/10 doc tests, fmt/clippy clean. Median tick p50 -34% (7.71 -> 5.12 us); p99 inconclusive in 3 trials, documented honestly |
 | Roadmap 1.2 | WRITTEN | docs/roadmap/COMFORT_1.2_ROADMAP.md, RELEASE_GATES.md, PERFORMANCE_BUDGET.md | eec3d01 | A1-A5/B1-B2/RC1/stable plan with gates |

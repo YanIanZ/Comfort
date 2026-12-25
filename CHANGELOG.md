@@ -4,6 +4,22 @@ All notable changes to **Comfort Framework** and **Comfort Engine** are document
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.0-alpha.1] - 2026-12-25
+
+### Changed (A1 Comfort Reactor)
+
+- Remove per-tick allocation from `ComfortEngine::step_tick` activity scheduling: transitions now use a reusable preallocated scratch buffer, and `GameEvent::ActivityPhaseChanged` carries a static phase name instead of an allocated `String`.
+
+### Performance Evidence
+
+- Reproduced 1.1.1 baseline (cold + 3 warm trials) in `docs/benchmarks/2026-12-25-baseline-1.1.1.md`.
+- A1 before/after in `docs/benchmarks/2026-12-25-a1-reactor.md`: median tick p50 7.71 us -> 5.12 us (-34%); p99 inconclusive across trials and documented honestly.
+
+### Added
+
+- `crates/comfort-engine/tests/activity_transitions.rs` deterministic equivalence regression test.
+- `docs/roadmap/COMFORT_1.2_ROADMAP.md`, `docs/roadmap/RELEASE_GATES.md`, `docs/roadmap/PERFORMANCE_BUDGET.md` (HyperCore milestone plan and gates).
+
 ## [1.1.0-rc.1] - 2026-12-25
 
 - Complete `mdBook` chapters, strict `RUSTDOCFLAGS="-D warnings"` Rustdoc API reference (resolving `comfort` CLI/library doc target collision and broken intra-doc links), and `.github/workflows/pages.yml` GitHub Pages bundle validation workflow (`dist/pages`).
