@@ -4,6 +4,26 @@ All notable changes to **Comfort Framework** and **Comfort Engine** are document
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.0-beta.2] - 2026-12-26
+
+### B2 Comfort LoadLab 2
+
+- Extended LoadLab tiers to 7,500 and 10,000 (experimental) alongside 100-5,000.
+- Harness: per-IP quota scaled to tier, hysteresis on resource-budget shedding
+  (3 consecutive over-budget samples), fd_errors separated from server errors at
+  experimental tiers, 95% session floor for 7.5k/10k, process-sample skip on
+  transient ps failure.
+- Qualified: 100/250/500/1,000/2,500/5,000 clean; 7,500 held at 97.8% (floor 95%)
+  with tick p99 11.2 ms and RSS 131 MiB; 10,000 documented as host ceiling
+  (macOS ephemeral ports) not engine capacity.
+- Evidence: docs/benchmarks/2026-12-26-b2-loadlab2.md
+
+### Packaging
+
+- Container image target: ghcr.io/yanianz/comfort:1.2.0-beta.2 (release-packages.yml).
+- npm target: @yanianz/comfort-client@1.2.0-beta.2 on the GitHub npm registry
+  (publishConfig registry https://npm.pkg.github.com).
+
 ## [1.2.0-beta.1] - 2026-12-26
 
 ### B1 Comfort Web
