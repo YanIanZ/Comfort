@@ -1,4 +1,8 @@
-# Historical 1.0 milestones
+# Current roadmap and historical milestones
+
+The 1.2.0-beta.1 workspace records A1–A5 and B1 as merged. B2 LoadLab, RC qualification and stable release remain pending. See the [HyperCore roadmap](https://github.com/YanIanZ/Comfort/blob/main/docs/roadmap/COMFORT_1.2_ROADMAP.md) and [progress ledger](https://github.com/YanIanZ/Comfort/blob/main/docs/roadmap/PROGRESS.md).
+
+## Historical 1.0 milestones
 
 For current status and revised milestone evidence, see the [1.1 qualification ledger](https://github.com/YanIanZ/Comfort/blob/main/docs/roadmap/PROGRESS.md). The entries below record the original milestone claims.
 
