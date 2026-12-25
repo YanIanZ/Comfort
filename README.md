@@ -1,146 +1,183 @@
+<div align="center">
+
 # Comfort Framework
 
-**Comfort Framework**, powered by **Comfort Engine**, is an independent, lightweight, memory-safe multiplayer game server framework and SDK written in Rust.
+**One Engine. Any Platform.**
 
-It provides an authoritative simulation runtime, TCP and UDP transports, WAL/SQLite/PostgreSQL adapters, opt-in scripting, a TLS 1.3 HTTPS gateway and bounded traffic admission. The default deployment runs as a single native process.
+A lightweight, modular multiplayer game server framework powered by Rust.
 
-- **Repository**: `https://github.com/YanIanZ/Comfort`
-- **Version**: `1.1.1` (current stable patch of 1.1). See the [1.1 qualification roadmap](docs/roadmap/COMFORT_1.1_ROADMAP.md).
-- **License**: `Apache-2.0` ([`LICENSE`](LICENSE))
+[![Version](https://img.shields.io/badge/version-1.2.0--beta.1-2563eb)](CHANGELOG.md)
+[![Rust](https://img.shields.io/badge/Rust-1.89%2B-orange)](Cargo.toml)
+[![License](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
+[![Web](https://img.shields.io/badge/Web-SDK%20Preview-0d9488)](clients/typescript)
 
----
+[Quickstart](#quickstart) · [Architecture](#architecture) · [Performance](#performance) · [Roadmap](#roadmap) · [Documentation](#documentation)
 
-## Architecture Overview
+</div>
+
+## Overview
+
+Comfort is an independent server framework and SDK for authoritative multiplayer games. It combines simulation, networking, persistence, scripting and defense-in-depth admission in a modular Rust workspace. The default deployment is a single native process; optional adapters extend it without requiring a distributed stack.
+
+**HyperCore (1.2)** introduces a shared gameplay protocol, scheduler and memory improvements, and the first browser multiplayer preview. Comfort 2.0 aims to unify native and browser game development around the same authoritative engine.
+
+> **Release status:** The current workspace is 1.2.0-beta.1. Browser APIs are previews. Stable 1.2 qualification, expanded load testing and release publication are separate milestones.
+
+## Capabilities
+
+| Area | Capabilities |
+| --- | --- |
+| Simulation | Authoritative ticks, worlds, spatial interest, collision, commands, dialogs and parallel world execution |
+| Networking | TCP, Comfort reliable UDP, reference ENet subset, HTTPS, HTTP/2 and WebSocket |
+| Comfort Bridge | Versioned binary gameplay framing, capability negotiation and structured protocol errors |
+| Persistence | Embedded WAL, SQLite and optional PostgreSQL; CAS storage and idempotent economy operations |
+| Security | Comfort Shield, bounded queues, rate limits, TLS 1.3, ACME, Argon2id and RBAC |
+| Extensibility | Rust modules, optional Lua/Luau and capability-bounded WASM plugins |
+| Web preview | TypeScript client SDK, Canvas 2D multiplayer example, chat, reconnect and touch input |
+| Developer tools | Comfort CLI, deterministic testkit, LoadLab and reproducible benchmarks |
+
+## Quickstart
+
+Install Rust 1.89 or newer and a native C compiler/linker. Optional Luau builds also require a C++ toolchain.
+
+```bash
+git clone https://github.com/YanIanZ/Comfort.git
+cd Comfort
+cargo run -p comfort-example-minimal-server -- --smoke-test
+```
+
+### Run a browser multiplayer game
+
+```bash
+cargo run -p comfort-example-web-sandbox
+```
+
+Open [http://127.0.0.1:8080](http://127.0.0.1:8080/) in two browser tabs. Use WASD, arrow keys or touch to move. The example includes a 32 × 32 tile world, chat, latency display and reconnection. The server computes player positions and validates movement input.
+
+- [Web sandbox guide](examples/web-sandbox/README.md)
+- [TypeScript SDK preview](clients/typescript)
+- [Shared gameplay protocol](crates/comfort-protocol)
+
+The example binds to loopback and uses HTTP/WS for local development. Configure TLS and WSS before remote deployment. Native/browser codec interoperability is tested; full cross-transport gameplay qualification remains separate.
+
+### More examples
+
+```bash
+cargo run -p comfort-example-sandbox-game
+cargo run -p comfort-example-https-gateway -- --smoke-test
+cargo run -p comfort-example-web-sandbox -- --smoke-test
+```
+
+## Architecture
 
 ```mermaid
 flowchart TD
-    Game["Downstream Multiplayer Game / Server"] -->|"use comfort::prelude::*"| Facade["comfort (Public SDK Facade)"]
-
-    Facade --> Engine["comfort-engine<br/>Tick Loop, Worlds, AOI, Collision, Commands, Dialogs"]
-    Facade --> Net["comfort-net<br/>BufferPool, FrameCodec, Batching, Quantum Fairness, TCP/UDP"]
-    Facade --> Storage["comfort-storage<br/>CAS KeyValueStore, Idempotent EconomyLedger, SHA-256 WAL"]
-    Facade --> Security["comfort-security<br/>rustls Hot-Reload, ACME, CIDR Proxy, Shield, Argon2id, RBAC, Sentinel"]
-
-    Facade -.->|"feature: enet"| AdapterEnet["comfort-adapter-enet<br/>Stateless HMAC Cookies & Reliable UDP"]
-    Facade -.->|"feature: http"| AdapterHttp["comfort-adapter-http<br/>Hyper + rustls HTTPS/WS & Loopback Admin"]
-    Facade -.->|"feature: sqlite"| AdapterSqlite["comfort-adapter-sqlite<br/>Worker-Isolated WAL SQLite"]
-    Facade -.->|"feature: postgres"| AdapterPg["comfort-adapter-postgres<br/>Async PostgreSQL & Ordered Locks"]
-    Facade -.->|"feature: lua / luau"| AdapterLua["comfort-adapter-lua<br/>Fuel, Memory & Subprocess Sandboxed Scripting"]
-    Facade -.->|"feature: wasm"| AdapterWasm["comfort-adapter-wasm<br/>wasmi Fuel & Linear-Memory WASM Sandbox"]
-    Facade -.->|"feature: testkit"| Testkit["comfort-testkit<br/>ManualClock, DeterministicRng, SimulatedNetwork"]
-
-    AdapterEnet --> Net
-    AdapterHttp --> Security
-    AdapterHttp --> Net
-    AdapterSqlite --> Storage
-    AdapterPg --> Storage
-    AdapterLua --> Engine
-    AdapterWasm --> AdapterLua
-
-    Engine --> Net
-    Engine --> Storage
-    Engine --> Security
-
-    Net --> Core["comfort-core<br/>Typed IDs, Validated Config, Structured Errors, BoundedLogger, ModuleManager"]
-    Storage --> Core
-    Security --> Core
-    Engine --> Core
-    Testkit --> Core
+    Native["Native clients"] --> Net["TCP / UDP / ENet"]
+    Browser["Browser clients"] --> HTTP["HTTPS / WebSocket"]
+    Net --> Shield["Comfort Shield & bounded admission"]
+    HTTP --> Shield
+    Shield --> Bridge["Comfort Bridge / gameplay protocol"]
+    Bridge --> Engine["Comfort Engine / Reactor"]
+    Engine --> World["Worlds / entities / spatial interest"]
+    Engine --> Storage["WAL / SQLite / PostgreSQL"]
+    Engine --> Modules["Rust / Lua / Luau / WASM"]
+    Core["Comfort Core / SDK facade"] --- Engine
+    Tools["CLI / Testkit / LoadLab"] -.-> Engine
 ```
 
-### Defense-in-Depth Admission & Tick Pipeline
+Conceptual target architecture; individual adapters and examples may expose different integration paths. See [architecture documentation](ARCHITECTURE.md) and [ADRs](docs/adr/) for implementation details.
 
-```mermaid
-flowchart LR
-    Client["Untrusted Client<br/>(TCP / UDP / HTTPS / WS)"] --> FW["Firewall Fallback &<br/>Concurrency Semaphore"]
-    FW --> PreVal["Zero-Prealloc Header Guard<br/>& UDP HMAC Cookie / Proxy CIDR"]
-    PreVal --> Shield["Comfort Shield<br/>Bounded LRU+TTL & Hysteresis"]
-    Shield --> Queue["Bounded Session Queue &<br/>Quantum Fair Scheduler"]
-    Queue --> Tick["ComfortEngine::step_tick<br/>Authoritative Worlds & Modules"]
-    Tick --> Persist["Async Persistence<br/>WAL / SQLite / PostgreSQL"]
-```
-
-See [`ARCHITECTURE.md`](ARCHITECTURE.md) and [`docs/adr/`](docs/adr/) for full design rationale.
-
----
-
-## Prerequisites & Supported Platforms
-
-- **Rust**: `1.89+` (`stable` selected in [`rust-toolchain.toml`](rust-toolchain.toml), `rustfmt`, `clippy`).
-- **Native toolchain**: Install your platform C compiler and linker for `ring`. Bundled SQLite also uses C, and Luau uses C++. TLS uses `rustls` with the ring backend.
-- **Platforms**:
-  - **macOS (`aarch64-apple-darwin`)**: Verified locally + GitHub Actions CI.
-  - **Linux (`x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`)**: Configured in CI & Docker (`deploy/docker/Dockerfile`).
-  - **Windows (`x86_64-pc-windows-msvc`)**: Configured in GitHub Actions cross-platform CI.
-
----
-
-## Quickstart & Runnable Examples
-
-All examples compile and self-verify out of the box with zero external daemons:
-
-```bash
-# 1. Minimal TCP server (476 KiB stripped minimal binary) — runs end-to-end client roundtrip
-cargo run -p comfort-example-minimal-server -- --smoke-test
-
-# 2. Independent 2D Tile Sandbox Game — worlds, collision, quests, scripting, dialog validation, SQLite trade
-cargo run -p comfort-example-sandbox-game
-
-# 3. Hardened TLS 1.3 HTTPS Gateway — Argon2id login, HSTS, ACME responder & loopback /readyz probe
-cargo run -p comfort-example-https-gateway -- --smoke-test
-
-# 4. Run full unit, integration, second-consumer (C7), property, fault-injection & security (S7) test suite
-cargo test --workspace --all-targets
-
-# 5. Run reproducible P0-P6 performance benchmarks
-cargo run --release -p comfort-benches
-```
-
----
+| Component | Responsibility |
+| --- | --- |
+| `comfort-core` | Typed IDs, configuration, errors and module lifecycle |
+| `comfort-engine` | Simulation, gameplay and world execution |
+| `comfort-net` | Transport, framing, buffers and fairness |
+| `comfort-protocol` | Shared gameplay wire protocol |
+| `comfort-security` | Admission, TLS and authentication primitives |
+| `comfort-storage` | Persistence and economy contracts |
+| `comfort` | Public SDK facade |
 
 ## Cargo Feature Profiles (`comfort` Facade)
 
 | Feature / Profile | Default | Description |
-|---|---|---|
-| `standard` | **Yes** | Enables `enet`, `http`, `sqlite`, and `lua` (`3.0 MiB` stripped gateway binary). |
-| `minimal` | No | Core, engine, TCP/UDP, WAL storage, and Shield (`476 KiB` stripped `release-minimal`). |
-| `extended` | No | `standard` + `postgres` (`tokio-postgres`) + `luau` (sandboxed Roblox Luau VM) + `wasm` (`wasmi` WebAssembly plugin sandbox). |
-| `experimental` | No | Alias for `extended`. |
-| `enet` | Via `standard` | Comfort reliable/sequenced UDP with stateless anti-amplification cookies. The same crate exposes the separate `Enet13Host` API for the reference ENet subset. |
-| `http` | Via `standard` | `hyper` + `tokio-rustls` HTTPS and HTTP/2 gateway with RFC 8555 ACME lifecycle, WebSocket upgrades (`wss://`), and a loopback admin API. |
-| `sqlite` | Via `standard` | Bundled `WAL`-mode SQLite persistence & atomic economy ledger. |
-| `postgres` | No | Async PostgreSQL persistence with verified TLS (`tokio-postgres-rustls`) and ordered account locking. |
-| `lua` | Via `standard` | Pure-Rust fuel- and memory-bounded `ComfortScriptVm`, bounded `PluginRegistry`, and out-of-process `SubprocessPluginSandbox`. |
-| `luau` | No | Capability-sandboxed Roblox Luau bytecode VM (`mlua`). |
-| `wasm` | No | Capability-sandboxed WebAssembly plugin runtime (`wasmi` 2.0, zero-WASI deny-by-default imports). |
-| `testkit` | No | Deterministic `ManualClock`, `DeterministicRng`, `SimulatedNetwork`, `FaultInjector`. |
+|## Performance
+
+Performance is measured, not assumed. The following are repository-reported results from specific historical candidates and workloads, not a fresh Beta.1 benchmark.
+
+| Measurement | Recorded result |
+| --- | ---: |
+| Minimal stripped binary (1.1 baseline) | 487,856 bytes |
+| Reactor median simulated tick p50 (A1) | 7.71 → 5.12 µs (−34%) |
+| Peak RSS, 250-player workload (A5) | −272 KiB (−4.3%) |
+| TypeScript SDK core (B1) | ~3.3 KiB gzip |
+| Prior isolated Linux ARM64 LoadLab (1.1) | 5,000 concurrent TCP sessions |
+| Prior LoadLab tick p99 | 5.82 ms |
+| Prior LoadLab peak RSS | 92,672 KiB |
+
+A1 p99 improvement was inconclusive; multicore scaling and per-session memory targets require further qualification. Simulated ticks and socket workloads are not directly comparable. These figures do not establish production capacity.
+
+[Benchmark reports](docs/benchmarks/) · [Methodology](docs/src/benchmarks.md) · [Performance budget](docs/roadmap/PERFORMANCE_BUDGET.md)
+
+## Roadmap
+
+| Milestone | Focus | Status |
+| --- | --- | --- |
+| 1.2 Alpha.1–5 | Reactor, multicore, Nexus, Bridge, memory | Implemented |
+| 1.2 Beta.1 | Comfort Web preview | Implemented |
+| 1.2 Beta.2 | LoadLab 2, mixed transports, scaling | Planned |
+| 1.2 RC.1 / Stable | Security, compatibility, soak and release | Planned |
+| 1.3–1.5 | Gameplay SDK, extensibility, persistence | Planned |
+| 1.6–1.8 | Adaptive runtime, web networking, distributed engine | Planned |
+| 1.9–2.0 | Universal platform consolidation | Planned |
+
+The 10,000-session LoadLab objective is experimental. WebTransport and production-grade universal gameplay are future work.
+
+[HyperCore roadmap](docs/roadmap/COMFORT_1.2_ROADMAP.md) · [Progress ledger](docs/roadmap/PROGRESS.md) · [Release gates](docs/roadmap/RELEASE_GATES.md)
+
+## Security and deployment
+
+- Comfort Shield provides bounded admission and application-layer defenses; it cannot prevent upstream link saturation.
+- Direct Comfort UDP gameplay is not encrypted. Use HTTPS for credentials and appropriate secure transport for sensitive data.
+- Standard HTTP CDNs do not proxy raw UDP. Use suitable upstream L4 protection for public UDP services.
+- Keep administrative endpoints isolated and configure TLS, origin validation, quotas and resource limits for production.
+- Native Rust modules are trusted in-process code; scripting isolation has distinct documented boundaries.
+
+See [security policy](SECURITY.md) and [threat model](docs/src/threat-model.md).
+
+## Development
+
+```bash
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+cargo test --workspace --all-targets --all-features --locked
+cargo test --workspace --doc --all-features --locked
+cargo run --release -p comfort-benches
+```
+
+Supported CI targets include macOS ARM64, Linux x64/ARM64 and Windows x64. Consult the qualification ledger for evidence on specific revisions.
+
+## Documentation
+
+| Resource | Link |
+| --- | --- |
+| Developer guide | [mdBook](docs/src/SUMMARY.md) |
+| Architecture | [ARCHITECTURE.md](ARCHITECTURE.md) |
+| Release history | [CHANGELOG.md](CHANGELOG.md) |
+| Contribution guide | [CONTRIBUTING.md](CONTRIBUTING.md) |
+| Code of conduct | [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) |
+
+## License
+
+Comfort is currently licensed under the [Apache License 2.0](LICENSE), as declared in the workspace manifest.
+
+The proposed **A2NC (Apache 2.0 No Claude)** license is not currently in effect. Any future adoption requires a separate licensing change, rights review and updated package metadata. Existing Apache-2.0 grants remain unaffected.
 
 ---
 
-## Historical Measurements (Apple M2, `aarch64-apple-darwin`, Rust 1.99.0)
+<div align="center">
 
-- **Stripped Minimal Binary (`release-minimal`)**: `476 KiB` (`624 KiB` standard `--release`)
-- **Engine Startup Sample**: `5.29 ms`
-- **Process RSS**: `2.5 MiB` idle -> `6.1 MiB` end-of-workload sample
-- **Simulated 250-Player Tick Latency**: `p50 = 12.46 us`, `p95 = 16.33 us`, `p99 = 19.71 us`
-- **`ShieldEngine` 50k-IP Churn Throughput**: `32.2M checks/sec` with bounded memory
+**Comfort Framework · Powered by Comfort Engine**
 
-See [`docs/src/benchmarks.md`](docs/src/benchmarks.md) for full methodology and caveats.
+Built for efficient, secure and extensible multiplayer development.
 
----
-
-## Security Boundaries & Operational Limitations
-
-1. **Not "DDoS-Proof" Against Link Saturation**: Comfort bounds configured queues and applies stateless UDP cookies, rate limits, deadlines, and hysteresis pre-auth shedding, but **no application or host firewall can stop volumetric L3/L4 floods that saturate upstream ISP/NIC bandwidth**. Pair production deployments with upstream network scrubbing.
-2. **Direct UDP gameplay is unencrypted**: `comfort-adapter-http` encrypts its own HTTP traffic. The Comfort UDP handshake uses cookies for address validation. Send credentials over HTTPS.
-3. **HTTP CDNs Do Not Proxy Raw UDP**: Standard HTTP reverse proxies/CDNs protect TCP `443`/`8443` only and do not protect direct UDP game ports unless paired with dedicated L4 UDP scrubbing and origin firewall rules (`deploy/`).
-
-See [`SECURITY.md`](SECURITY.md) for vulnerability reporting and [`docs/src/threat-model.md`](docs/src/threat-model.md) for the complete S0–S8 security model.
-
----
-
-## Documentation, Contributing & License
-
-- **Developer Guide (`mdBook`)**: [`docs/src/SUMMARY.md`](docs/src/SUMMARY.md)
-- **Contributing**: [`CONTRIBUTING.md`](CONTRIBUTING.md) | **Code of Conduct**: [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md)
-- **License**: `Apache-2.0` ([`LICENSE`](LICENSE)).
+</div>
