@@ -91,7 +91,10 @@ pub struct ItemStack {
 /// Bounded slot-based player inventory guaranteeing atomic all-or-nothing additions, removals, and trades.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Inventory {
+    /// Lazy-allocated slots (A5): empty until the first item deposit.
     slots: Vec<Option<ItemStack>>,
+    /// Fixed slot capacity (1..=256).
+    slot_count: u8,
 }
 
 impl Inventory {
@@ -103,7 +106,8 @@ impl Inventory {
             ));
         }
         Ok(Self {
-            slots: vec![None; slot_count],
+            slots: Vec::new(),
+            slot_count: slot_count as u8,
         })
     }
 
@@ -122,6 +126,18 @@ impl Inventory {
         &self.slots
     }
 
+    /// Fixed slot capacity.
+    pub fn slot_count(&self) -> usize {
+        usize::from(self.slot_count)
+    }
+
+    /// Ensures the backing storage is allocated with `slot_count` empty slots.
+    fn ensure_allocated(&mut self) {
+        if self.slots.is_empty() {
+            self.slots = vec![None; usize::from(self.slot_count)];
+        }
+    }
+
     /// Atomically adds `quantity` of `item_id` if full capacity exists; mutates nothing on overflow.
     pub fn try_add(
         &mut self,
@@ -132,6 +148,7 @@ impl Inventory {
         if quantity == 0 {
             return Err(ComfortError::validation("item quantity must be > 0"));
         }
+        self.ensure_allocated();
         let def = registry
             .get(item_id)
             .ok_or_else(|| ComfortError::not_found(format!("unregistered item {item_id}")))?;

@@ -4,6 +4,16 @@ All notable changes to **Comfort Framework** and **Comfort Engine** are document
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.0-alpha.5] - 2026-12-26
+
+### Changed (A5 Comfort Memory)
+
+- `Inventory` now lazily allocates its slot backing storage on the first item deposit; empty inventories have zero heap allocation. `try_remove` on an unallocated inventory fails cleanly without allocating. Behavior contract (atomic add/remove/transfer, capacity, stack rules) unchanged.
+
+### Performance Evidence
+
+- A5 before/after in `docs/benchmarks/2026-12-26-a5-memory.md`: median peak RSS -272 KiB (-4.3%) with 250 players; idle RSS unchanged. Per-session target requires B2 LoadLab measurement.
+
 ## [1.2.0-alpha.4] - 2026-12-26
 
 ### Added (A4 Comfort Bridge)
