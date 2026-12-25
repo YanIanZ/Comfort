@@ -214,7 +214,9 @@ pub struct GameplayProtocol {
 
 impl Default for GameplayProtocol {
     fn default() -> Self {
-        Self { max_version: PROTOCOL_VERSION }
+        Self {
+            max_version: PROTOCOL_VERSION,
+        }
     }
 }
 
@@ -229,11 +231,7 @@ impl GameplayProtocol {
     /// Wire layout: magic(4) version(1) flags(1) session(4) sequence(4) len(2) payload.
     /// Flags bit 7 marks handshake messages (allowed before a session exists).
     /// The payload carries the message ID in its first two bytes.
-    pub fn encode(
-        &self,
-        msg: &GameplayMessage,
-        dst: &mut bytes::BytesMut,
-    ) -> ComfortResult<()> {
+    pub fn encode(&self, msg: &GameplayMessage, dst: &mut bytes::BytesMut) -> ComfortResult<()> {
         if msg.payload.len() > MAX_MESSAGE_BYTES {
             return Err(ComfortError::limit_exceeded(
                 "gameplay message exceeds MAX_MESSAGE_BYTES",
@@ -241,7 +239,10 @@ impl GameplayProtocol {
         }
         let len = u16::try_from(msg.payload.len())
             .map_err(|_| ComfortError::limit_exceeded("gameplay message exceeds u16"))?;
-        let flags = if matches!(msg.message_id, MessageId::Handshake | MessageId::HandshakeAck) {
+        let flags = if matches!(
+            msg.message_id,
+            MessageId::Handshake | MessageId::HandshakeAck
+        ) {
             0x80
         } else {
             0x00
@@ -259,7 +260,9 @@ impl GameplayProtocol {
     /// Decodes one gameplay message from `src` (must contain exactly one message).
     pub fn decode(&self, src: &[u8]) -> ComfortResult<GameplayMessage> {
         if src.len() < PROTOCOL_HEADER_LEN {
-            return Err(ComfortError::validation("gameplay message shorter than header"));
+            return Err(ComfortError::validation(
+                "gameplay message shorter than header",
+            ));
         }
         let magic = u32::from_be_bytes([src[0], src[1], src[2], src[3]]);
         if magic != PROTOCOL_MAGIC {
@@ -267,7 +270,9 @@ impl GameplayProtocol {
         }
         let version = src[4];
         if version == 0 || version > self.max_version {
-            return Err(ComfortError::validation("unsupported gameplay protocol version"));
+            return Err(ComfortError::validation(
+                "unsupported gameplay protocol version",
+            ));
         }
         let flags = src[5];
         let session_id = u32::from_be_bytes([src[6], src[7], src[8], src[9]]);
@@ -280,13 +285,14 @@ impl GameplayProtocol {
         }
         let payload = bytes::Bytes::copy_from_slice(&src[PROTOCOL_HEADER_LEN..]);
         if payload_len < 2 {
-            return Err(ComfortError::validation("gameplay message missing message id"));
+            return Err(ComfortError::validation(
+                "gameplay message missing message id",
+            ));
         }
         let raw_id = u16::from_be_bytes([payload[0], payload[1]]);
         let message_id = MessageId::from_u16(raw_id)
             .ok_or_else(|| ComfortError::validation("unknown gameplay message id"))?;
-        if flags & 0x80 == 0
-            && matches!(message_id, MessageId::Handshake | MessageId::HandshakeAck)
+        if flags & 0x80 == 0 && matches!(message_id, MessageId::Handshake | MessageId::HandshakeAck)
         {
             return Err(ComfortError::validation(
                 "handshake message without handshake flag",
@@ -331,7 +337,9 @@ impl GameplayProtocol {
     /// Decodes a handshake payload into (version, capabilities).
     pub fn decode_handshake(payload: &[u8]) -> ComfortResult<(u8, TransportCapabilities)> {
         if payload.len() != 6 {
-            return Err(ComfortError::validation("handshake payload length mismatch"));
+            return Err(ComfortError::validation(
+                "handshake payload length mismatch",
+            ));
         }
         let version = payload[0];
         let cap_byte = payload[1];
@@ -395,8 +403,7 @@ mod tests {
             .expect("hs");
         let decoded = protocol.decode(&dst).expect("decode hs");
         assert_eq!(decoded.message_id, MessageId::Handshake);
-        let (version, caps) =
-            GameplayProtocol::decode_handshake(&decoded.payload).expect("caps");
+        let (version, caps) = GameplayProtocol::decode_handshake(&decoded.payload).expect("caps");
         assert_eq!(version, PROTOCOL_VERSION);
         assert_eq!(caps, TransportCapabilities::udp());
     }
