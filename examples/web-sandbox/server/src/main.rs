@@ -75,6 +75,12 @@ async fn async_main(smoke: bool) -> ComfortResult<()> {
             "127.0.0.1:8080".parse().expect("valid bind")
         },
         admin_bind: "127.0.0.1:0".parse().expect("valid bind"),
+        // Browser Origin allowlist. Loopback dev pages served from this server send
+        // Origin `http://127.0.0.1:8080` (or the smoke port); native clients send none.
+        ws_allowed_origins: vec![
+            "http://127.0.0.1:8080".to_string(),
+            "http://localhost:8080".to_string(),
+        ],
         ..GatewayConfig::default()
     };
 
