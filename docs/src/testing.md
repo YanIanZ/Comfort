@@ -20,3 +20,7 @@ Covered adversarial test scenarios (`crates/comfort/tests/integration.rs` and pe
 5. Forged `X-Forwarded-For` header from untrusted peer ignored; attacker-prepended `X-Forwarded-For` behind trusted proxy stripped via right-to-left CIDR traversal.
 6. 10,000-IP spoofed pre-auth flood bounded strictly to `limiter_table_capacity` (`<= 128` entries) while authenticated player sessions achieve **100% (20/20)** admission success during `OverloadMode::SheddingPreAuth`, followed by clean hysteresis recovery once utilization drops below `70%`.
 7. Seeded fuzz-corpus regression checks across `FrameCodec`, `BoundedWsCodec`, and `TrustedProxyPolicy`, plus `cargo-fuzz` targets in `fuzz/fuzz_targets/`.
+
+## HyperCore web qualification
+
+Run `cargo run -p comfort-example-web-sandbox -- --smoke-test`. Beta.1 reports 90 Rust tests and seven TypeScript codec tests passing, plus native/browser codec interoperability. Full browser/device and mixed-transport gameplay tests remain separate release gates.
