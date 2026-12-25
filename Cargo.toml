@@ -90,7 +90,7 @@ rand = "0.8"
 base64 = "0.23"
 
 # Storage adapters
-rusqlite = { version = "0.41", features = ["bundled"] }
+rusqlite = { version = "0.44", features = ["bundled"] }
 tokio-postgres = "0.7"
 tokio-postgres-rustls = { version = "0.14", default-features = false, features = ["ring"] }
 
