@@ -17,6 +17,7 @@ This document defines the component boundaries, invariants, threading model, and
 | `crates/comfort-core` | Zero-I/O foundation: `PlayerId`/`AccountId`/`SessionId`/`WorldId`/`IdempotencyKey`/`VersionToken`, validated `ComfortConfig`, `ComfortError` (`ErrorKind`), secret-redacting `BoundedLogger`, topological `ModuleManager`, and instance-owned `TypedRegistry`. |
 | `crates/comfort-testkit` | `ManualClock`, SplitMix64/Xoshiro256** `DeterministicRng`, MTU/loss/jitter `SimulatedNetwork`, and `FaultInjector`. |
 | `crates/comfort-net` | Size-capped `BufferPool`, zero-prealloc `FrameCodec` with MTU packet batching, `ConnectionTable` with per-IP quotas and quantum round-robin `poll_fair_inbound`, async TCP/UDP listeners, and `ShutdownController`. |
+| `crates/comfort-protocol` | Transport-independent gameplay framing, capability negotiation and structured protocol errors. |
 | `crates/comfort-storage` | `KeyValueStore` (optimistic CAS) and `EconomyLedger` (`u64` conservation, `IdempotencyKey`, `StorageActor` authorization, `StorageAuditEntry`), plus SHA-256 checksummed crash-recoverable `WalStorage`. |
 | `crates/comfort-security` | `TlsCertManager` (`rustls` 1.3/1.2, atomic PEM reload, X.509 expiry status, `AcmeChallengeStore` HTTP-01 & TLS-ALPN-01), `TrustedProxyPolicy` CIDR sanitizer, `ShieldEngine` (LRU+TTL IP/`/24`/`/64`/session buckets, `ReplayWindow`, hysteresis shedding), dry-run `FirewallPlanner` (`nftables`), `PasswordVault` (Argon2id), `AuthGuardVault` (HMAC-SHA256 tokens + deny-by-default RBAC), and `SentinelMetrics` (Prometheus). |
 | `crates/comfort-engine` | Fixed-timestep `ComfortEngine`, chunked `WorldInstance`, `SpatialInterestGrid` (`SmallVec`), swept `Aabb2D` collision, 4-wide SoA radial AOI filter, `ItemRegistry`, atomic `Inventory`, `CommandRouter`, validated `DialogSpec` DSL, `EventBus`, `QuestTracker`, and `ScheduledActivity`. |
@@ -60,3 +61,7 @@ sequenceDiagram
 - [`docs/adr/0004-storage-and-economy-invariants.md`](docs/adr/0004-storage-and-economy-invariants.md)
 - [`docs/adr/0005-polyglot-and-scripting-boundaries.md`](docs/adr/0005-polyglot-and-scripting-boundaries.md)
 - [`docs/adr/0006-wasm-runtime-evaluation.md`](docs/adr/0006-wasm-runtime-evaluation.md)
+
+## HyperCore web preview
+
+The browser example uses the HTTP adapter and shared gameplay framing; the TypeScript SDK is a preview. The server validates movement inputs and owns positions. Full native/browser shared-world gameplay, durable session recovery and browser/device qualification remain future verification work. See [browser development](docs/src/web.md).
