@@ -1,5 +1,6 @@
 [package]
 name = "comfort-adapter-wasm"
+readme = "README.md"
 description = "Capability-sandboxed WebAssembly (wasmi) plugin runtime with instruction fuel, linear memory ceilings, and deny-by-default imports for Comfort Framework"
 version.workspace = true
 edition.workspace = true

@@ -1,5 +1,6 @@
 [package]
 name = "comfort-engine"
+readme = "README.md"
 description = "Authoritative tick runtime, chunked world state, spatial interest grid, AABB collision, inventory, typed commands, dialog DSL, events, and quests for Comfort Framework"
 version.workspace = true
 edition.workspace = true

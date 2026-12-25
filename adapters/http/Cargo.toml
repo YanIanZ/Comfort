@@ -1,5 +1,6 @@
 [package]
 name = "comfort-adapter-http"
+readme = "README.md"
 description = "Hardened Hyper + rustls HTTPS/HTTP gateway, bounded body/header/WebSocket framing, ACME HTTP-01 endpoint, and loopback admin plane"
 version.workspace = true
 edition.workspace = true

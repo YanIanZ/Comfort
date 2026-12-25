@@ -1,5 +1,6 @@
 [package]
 name = "comfort"
+readme = "README.md"
 description = "Comfort Framework — lightweight, secure multiplayer game server engine and SDK"
 version.workspace = true
 edition.workspace = true

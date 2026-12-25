@@ -1,5 +1,6 @@
 [package]
 name = "comfort-adapter-lua"
+readme = "README.md"
 description = "Capability-sandboxed gameplay scripting adapter with instruction fuel, memory ceilings, and optional Roblox Luau VM for Comfort Framework"
 version.workspace = true
 edition.workspace = true

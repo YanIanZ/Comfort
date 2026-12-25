@@ -1,5 +1,6 @@
 [package]
 name = "comfort-adapter-sqlite"
+readme = "README.md"
 description = "Bundled WAL-mode SQLite persistence and atomic economy adapter for Comfort Framework"
 version.workspace = true
 edition.workspace = true

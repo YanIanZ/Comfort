@@ -1,5 +1,6 @@
 [package]
 name = "comfort-testkit"
+readme = "README.md"
 description = "Deterministic clocks, seeded PRNG, simulated packet networks, and fault-injection harnesses for Comfort Framework"
 version.workspace = true
 edition.workspace = true

@@ -1,5 +1,6 @@
 [package]
 name = "comfort-security"
+readme = "README.md"
 description = "TLS hot-reload, ACME challenges, trusted proxy CIDR sanitization, bounded anti-DDoS Shield, nftables dry-run planner, Argon2id RBAC Vault, and Sentinel metrics"
 version.workspace = true
 edition.workspace = true

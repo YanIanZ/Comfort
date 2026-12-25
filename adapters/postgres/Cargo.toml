@@ -1,5 +1,6 @@
 [package]
 name = "comfort-adapter-postgres"
+readme = "README.md"
 description = "Async PostgreSQL persistence and deadlock-free double-entry economy adapter for Comfort Framework"
 version.workspace = true
 edition.workspace = true

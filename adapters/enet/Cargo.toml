@@ -1,5 +1,6 @@
 [package]
 name = "comfort-adapter-enet"
+readme = "README.md"
 description = "Memory-safe reliable/sequenced UDP protocol adapter with stateless anti-amplification cookies for Comfort Framework"
 version.workspace = true
 edition.workspace = true

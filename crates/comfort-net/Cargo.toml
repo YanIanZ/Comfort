@@ -1,5 +1,6 @@
 [package]
 name = "comfort-net"
+readme = "README.md"
 description = "Bounded buffer pools, zero-prealloc frame codecs, fair session scheduling, and generic TCP/UDP transports for Comfort Framework"
 version.workspace = true
 edition.workspace = true

@@ -1,5 +1,6 @@
 [package]
 name = "comfort-core"
+readme = "README.md"
 description = "Foundational typed IDs, configuration, errors, bounded logging, and module lifecycle for Comfort Framework"
 version.workspace = true
 edition.workspace = true

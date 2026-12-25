@@ -1,5 +1,6 @@
 [package]
 name = "comfort-storage"
+readme = "README.md"
 description = "Lock-free-across-await storage interfaces, idempotent economy ledger, authorization audit, and SHA-256 WAL crash recovery for Comfort Framework"
 version.workspace = true
 edition.workspace = true
