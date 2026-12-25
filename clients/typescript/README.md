@@ -59,3 +59,7 @@ npm test
 
 Preview SDK for Comfort 1.2. Not a stable production contract yet; expect
 breaking changes through the 1.2 release candidates.
+
+## License
+
+Apache-2.0 with the A2NC additional restriction. See the repository root LICENSE file.
