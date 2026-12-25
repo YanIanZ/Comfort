@@ -17,14 +17,14 @@ Enable via the `comfort` facade:
 
 ```toml
 [dependencies]
-comfort = { version = "1.1.0-rc.1", features = ["lua"] }
+comfort = { version = "1.1.1", features = ["lua"] }
 ```
 
 Or directly:
 
 ```toml
 [dependencies]
-comfort-adapter-lua = "1.1.0-rc.1"
+comfort-adapter-lua = "1.1.1"
 ```
 
 ## Part of Comfort Framework

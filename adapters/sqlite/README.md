@@ -19,14 +19,14 @@ Enable via the `comfort` facade:
 
 ```toml
 [dependencies]
-comfort = { version = "1.1.0-rc.1", features = ["sqlite"] }
+comfort = { version = "1.1.1", features = ["sqlite"] }
 ```
 
 Or directly:
 
 ```toml
 [dependencies]
-comfort-adapter-sqlite = "1.1.0-rc.1"
+comfort-adapter-sqlite = "1.1.1"
 ```
 
 ## Part of Comfort Framework

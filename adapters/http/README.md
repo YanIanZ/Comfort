@@ -20,7 +20,7 @@ Enable via the `comfort` facade:
 
 ```toml
 [dependencies]
-comfort = { version = "1.1.0-rc.1", features = ["http"] }
+comfort = { version = "1.1.1", features = ["http"] }
 ```
 
 Runnable example:

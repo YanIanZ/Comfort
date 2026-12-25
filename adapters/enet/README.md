@@ -20,14 +20,14 @@ Enable via the `comfort` facade:
 
 ```toml
 [dependencies]
-comfort = { version = "1.1.0-rc.1", features = ["enet"] }
+comfort = { version = "1.1.1", features = ["enet"] }
 ```
 
 Or directly:
 
 ```toml
 [dependencies]
-comfort-adapter-enet = "1.1.0-rc.1"
+comfort-adapter-enet = "1.1.1"
 ```
 
 ## Part of Comfort Framework
