@@ -15,6 +15,10 @@
 - [Worlds, Spatial Interest, Inventory & Collision](worlds.md)
 - [Commands, Dialogs, Events, Quests & Scripting](scripting.md)
 
+# Web Development
+
+- [Browser Multiplayer & TypeScript SDK](web.md)
+
 # Networking & Security (S0–S8)
 
 - [Threat Model & Residual Risks](threat-model.md)
