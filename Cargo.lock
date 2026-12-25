@@ -227,9 +227,9 @@ dependencies = [
  "comfort-core",
  "comfort-net",
  "comfort-testkit",
- "hmac 0.12.1",
+ "hmac",
  "rand 0.8.8",
- "sha2 0.10.9",
+ "sha2",
  "subtle",
  "tokio",
 ]
@@ -255,7 +255,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha1",
- "sha2 0.10.9",
+ "sha2",
  "tokio",
  "tokio-rustls",
  "x509-parser",
@@ -281,7 +281,7 @@ dependencies = [
  "comfort-security",
  "comfort-storage",
  "serde_json",
- "sha2 0.10.9",
+ "sha2",
  "tokio",
  "tokio-postgres",
  "tokio-postgres-rustls",
@@ -296,7 +296,7 @@ dependencies = [
  "comfort-storage",
  "rusqlite",
  "serde_json",
- "sha2 0.10.9",
+ "sha2",
  "tokio",
 ]
 
@@ -439,16 +439,16 @@ dependencies = [
  "bytes",
  "comfort-core",
  "comfort-testkit",
- "hmac 0.12.1",
+ "hmac",
  "password-hash",
  "rand 0.8.8",
  "rcgen",
  "rustls",
  "rustls-pki-types",
  "serde",
- "sha2 0.10.9",
+ "sha2",
  "subtle",
- "webpki-roots 0.26.11",
+ "webpki-roots",
  "x509-parser",
  "zeroize",
 ]
@@ -463,7 +463,7 @@ dependencies = [
  "comfort-testkit",
  "serde",
  "serde_json",
- "sha2 0.10.9",
+ "sha2",
  "tokio",
 ]
 
@@ -804,15 +804,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8fe4badf6aa94b0c8888a01da97c6c5b5757556ca683880f3bc77ff3ca3d2aae"
 dependencies = [
  "hashbrown 0.17.2",
-]
-
-[[package]]
-name = "hmac"
-version = "0.12.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6c49c37c09c17a53d937dfbb742eb3a961d65a994e6bcdcf37e7399d0cc8ab5e"
-dependencies = [
- "digest 0.10.7",
 ]
 
 [[package]]
@@ -1250,11 +1241,11 @@ dependencies = [
  "byteorder",
  "bytes",
  "fallible-iterator 0.2.0",
- "hmac 0.13.0",
+ "hmac",
  "md-5",
  "memchr",
  "rand 0.10.5",
- "sha2 0.11.3",
+ "sha2",
  "stringprep",
 ]
 
@@ -1531,24 +1522,13 @@ dependencies = [
 
 [[package]]
 name = "sha1"
-version = "0.10.7"
+version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a978451301f4db1d02937a4ab3ccce137717b81826e79b7d49ffe3244a13c3b8"
+checksum = "aacc4cc499359472b4abe1bf11d0b12e688af9a805fa5e3016f9a386dc2d0214"
 dependencies = [
  "cfg-if",
- "cpufeatures 0.2.17",
- "digest 0.10.7",
-]
-
-[[package]]
-name = "sha2"
-version = "0.10.9"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a7507d819769d01a365ab707794a4084392c824f54a7a6a7862f8c3d0892b283"
-dependencies = [
- "cfg-if",
- "cpufeatures 0.2.17",
- "digest 0.10.7",
+ "cpufeatures 0.3.2",
+ "digest 0.11.3",
 ]
 
 [[package]]
@@ -1844,7 +1824,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4c2ad44aa0ae96db89c4742212ed41645b2f597311ff6e1945542a4d9fadc2fb"
 dependencies = [
  "rustls",
- "sha2 0.11.3",
+ "sha2",
  "tokio",
  "tokio-postgres",
  "tokio-rustls",
@@ -2137,15 +2117,6 @@ checksum = "d7d179596ff5ec0f6de4db64d54011bde6289cc49603d3a6e4ce3f329207ab88"
 dependencies = [
  "js-sys",
  "wasm-bindgen",
-]
-
-[[package]]
-name = "webpki-roots"
-version = "0.26.11"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "521bc38abb08001b01866da9f51eb7c5d647a19260e00054a8c7fd5f9e57f7a9"
-dependencies = [
- "webpki-roots 1.0.12",
 ]
 
 [[package]]

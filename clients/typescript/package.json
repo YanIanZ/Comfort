@@ -1,7 +1,7 @@
 {
   "name": "@comfort/client",
   "version": "1.2.0-alpha.5",
-  "description": "Comfort Framework TypeScript client SDK (B1 preview)",
+  "description": "Comfort Framework TypeScript client SDK (B1 preview). Apache-2.0 with A2NC restriction; see repository LICENSE.",
   "license": "Apache-2.0",
   "type": "module",
   "main": "dist/index.js",

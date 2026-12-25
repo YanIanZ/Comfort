@@ -6,7 +6,7 @@ It provides an authoritative simulation runtime, TCP and UDP transports, WAL/SQL
 
 - **Repository**: `https://github.com/YanIanZ/Comfort`
 - **Version**: `1.1.1` (current stable patch of 1.1). See the [1.1 qualification roadmap](docs/roadmap/COMFORT_1.1_ROADMAP.md).
-- **License**: `Apache-2.0` ([`LICENSE`](LICENSE))
+- **License**: `Apache-2.0` + A2NC restriction ([`LICENSE`](LICENSE))
 
 ---
 
@@ -143,4 +143,4 @@ See [`SECURITY.md`](SECURITY.md) for vulnerability reporting and [`docs/src/thre
 
 - **Developer Guide (`mdBook`)**: [`docs/src/SUMMARY.md`](docs/src/SUMMARY.md)
 - **Contributing**: [`CONTRIBUTING.md`](CONTRIBUTING.md) | **Code of Conduct**: [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md)
-- **License**: `Apache-2.0` ([`LICENSE`](LICENSE)).
+- **License**: `Apache-2.0` + A2NC restriction ([`LICENSE`](LICENSE)).
