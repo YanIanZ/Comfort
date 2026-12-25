@@ -436,6 +436,9 @@ pub struct GatewayConfig {
     pub trusted_proxies: Vec<String>,
     /// Allowed CORS origins (empty = same-origin only / deny cross-origin credentials).
     pub cors_allowed_origins: Vec<String>,
+    /// Allowed `Origin` header values for WebSocket upgrades. Empty = reject all cross-origin
+    /// upgrades (loopback dev clients send no Origin header and are accepted).
+    pub ws_allowed_origins: Vec<String>,
 }
 
 impl Default for GatewayConfig {
@@ -458,6 +461,7 @@ impl Default for GatewayConfig {
             tls_key_path: None,
             trusted_proxies: Vec::new(),
             cors_allowed_origins: Vec::new(),
+            ws_allowed_origins: Vec::new(),
         }
     }
 }

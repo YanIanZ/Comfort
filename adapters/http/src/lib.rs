@@ -28,7 +28,7 @@ use comfort_net::ShutdownController;
 use comfort_security::auth::{AuthGuardVault, Permission};
 use comfort_security::firewall::AppFirewallFallback;
 use comfort_security::metrics::SentinelMetrics;
-use comfort_security::proxy::{CorsPolicy, TrustedProxyPolicy};
+use comfort_security::proxy::{CorsPolicy, TrustedProxyPolicy, WebSocketOriginPolicy};
 use comfort_security::shield::{OperatorShieldOverride, ShieldEngine};
 use comfort_security::tls::{TlsCertManager, ALPN_ACME_TLS_1};
 use http::{HeaderMap, Method, Request, Response, StatusCode};
@@ -369,6 +369,9 @@ pub async fn spawn_gateway_with_limits(
         &ctx.config.trusted_proxies,
     )?);
     let cors_policy = Arc::new(CorsPolicy::new(ctx.config.cors_allowed_origins.clone())?);
+    let ws_origin_policy = Arc::new(WebSocketOriginPolicy::new(
+        ctx.config.ws_allowed_origins.clone(),
+    )?);
 
     let tls_acceptor = match &ctx.tls {
         Some(mgr) => {
@@ -441,6 +444,7 @@ pub async fn spawn_gateway_with_limits(
                     let conn_ws_permits = Arc::clone(&ws_permits);
                     let conn_proxy = Arc::clone(&proxy_policy);
                     let conn_cors = Arc::clone(&cors_policy);
+                    let conn_ws_origins = Arc::clone(&ws_origin_policy);
                     let conn_tls = tls_acceptor.clone();
                     let conn_requests = Arc::clone(&request_permits);
 
@@ -459,6 +463,7 @@ pub async fn spawn_gateway_with_limits(
                             let h = Arc::clone(&conn_handler);
                             let p = Arc::clone(&conn_proxy);
                             let cors = Arc::clone(&conn_cors);
+                            let ws_origins = Arc::clone(&conn_ws_origins);
                             async move {
                                 Ok::<_, std::convert::Infallible>(
                                     process_public_request(
@@ -470,6 +475,7 @@ pub async fn spawn_gateway_with_limits(
                                         &ws_sem,
                                         p,
                                         cors,
+                                        ws_origins,
                                         &requests,
                                         limits,
                                     )
@@ -562,6 +568,7 @@ async fn process_public_request(
     ws_permits: &Arc<Semaphore>,
     proxy_policy: Arc<TrustedProxyPolicy>,
     cors_policy: Arc<CorsPolicy>,
+    ws_origin_policy: Arc<WebSocketOriginPolicy>,
     requests: &Semaphore,
     limits: GatewayLimits,
 ) -> Response<BoxBody> {
@@ -676,6 +683,18 @@ async fn process_public_request(
             return build_error_response(
                 StatusCode::BAD_REQUEST,
                 "invalid RFC 6455 WebSocket upgrade headers",
+            );
+        }
+        let origin_hdr = req
+            .headers()
+            .get(http::header::ORIGIN)
+            .and_then(|v| v.to_str().ok());
+        if !ws_origin_policy.allows(origin_hdr) {
+            ctx.metrics.inc_http_rejected();
+            ctx.metrics.record_error(ErrorKind::Validation);
+            return build_error_response(
+                StatusCode::FORBIDDEN,
+                "WebSocket origin not allowed by gateway policy",
             );
         }
         let Ok(ws_permit) = Arc::clone(ws_permits).try_acquire_owned() else {
@@ -932,7 +951,15 @@ fn finalize_security_headers(
         .header(http::header::CONTENT_TYPE, resp.content_type)
         .header("x-content-type-options", "nosniff")
         .header("x-frame-options", "DENY")
-        .header("cache-control", "no-store");
+        .header("cache-control", "no-store")
+        .header("referrer-policy", "no-referrer")
+        .header(
+            "content-security-policy",
+            concat!(
+                "default-src 'none'; script-src 'inline'; style-src 'inline'; ",
+                "connect-src 'self'; frame-ancestors 'none'; base-uri 'none';"
+            ),
+        );
 
     if ctx.tls.is_some() && ctx.config.enable_hsts {
         builder = builder.header(
@@ -1153,6 +1180,21 @@ impl BoundedWsCodec {
 #[cfg(test)]
 mod tests {
     use comfort_core::{AccountId, ShieldConfig};
+    #[test]
+    fn ws_origin_policy_blocks_unlisted_and_accepts_native_or_listed() {
+        // Empty allowlist: native (no Origin) passes, browsers rejected.
+        let default = WebSocketOriginPolicy::new(Vec::new()).unwrap();
+        assert!(default.allows(None));
+        assert!(!default.allows(Some("https://evil.example")));
+
+        // Explicit allowlist: exact browser origin passes, others fail.
+        let listed =
+            WebSocketOriginPolicy::new(vec!["https://sandbox.comfort.dev".to_string()]).unwrap();
+        assert!(listed.allows(Some("https://sandbox.comfort.dev")));
+        assert!(listed.allows(None));
+        assert!(!listed.allows(Some("https://evil.example")));
+    }
+
     use comfort_security::auth::Role;
     use comfort_security::tls::{
         build_secure_client_config, generate_self_signed_pem, AcmeChallengeStore, ALPN_ACME_TLS_1,

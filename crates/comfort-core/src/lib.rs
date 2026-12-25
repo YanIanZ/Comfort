@@ -69,6 +69,7 @@ mod tests {
             tls_key_path: d.tls_key_path,
             trusted_proxies: d.trusted_proxies,
             cors_allowed_origins: d.cors_allowed_origins,
+            ws_allowed_origins: d.ws_allowed_origins,
         };
         let config = ComfortConfig {
             server_name: defaults.server_name,

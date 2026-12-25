@@ -221,3 +221,71 @@ impl CorsPolicy {
             .map(String::as_str)
     }
 }
+
+/// Safe-by-default WebSocket `Origin` validation policy.
+///
+/// Browsers always send `Origin` on WebSocket upgrades; non-browser clients (native
+/// Comfort connections) typically do not. An empty allowlist rejects every cross-origin
+/// upgrade and accepts only Origin-less (native) clients, which is the secure default
+/// for loopback development and same-origin deployments. Production web deployments
+/// must list their exact browser origins (scheme + host + port), never a wildcard.
+#[derive(Clone, Debug, Default)]
+pub struct WebSocketOriginPolicy {
+    allowed_origins: Vec<String>,
+}
+
+impl WebSocketOriginPolicy {
+    /// Builds a WebSocket Origin allowlist, rejecting insecure wildcard `"*"` entries.
+    pub fn new(origins: Vec<String>) -> ComfortResult<Self> {
+        for o in &origins {
+            if o.trim() == "*" {
+                return Err(ComfortError::config(
+                    "wildcard '*' WebSocket origin is disallowed by secure gateway policy; list explicit origins",
+                ));
+            }
+        }
+        Ok(Self {
+            allowed_origins: origins,
+        })
+    }
+
+    /// Returns `true` when the upgrade may proceed.
+    ///
+    /// `None` (no `Origin` header) is accepted for native clients; a present `Origin`
+    /// must match one allowlisted value exactly (case-insensitive, trimmed).
+    pub fn allows(&self, request_origin: Option<&str>) -> bool {
+        match request_origin {
+            None => true,
+            Some(origin) => self
+                .allowed_origins
+                .iter()
+                .any(|o| o.eq_ignore_ascii_case(origin.trim())),
+        }
+    }
+}
+
+#[cfg(test)]
+mod ws_origin_tests {
+    use super::*;
+
+    #[test]
+    fn empty_allowlist_accepts_native_and_rejects_browser_origins() {
+        let policy = WebSocketOriginPolicy::new(Vec::new()).unwrap();
+        assert!(policy.allows(None), "Origin-less native client must pass");
+        assert!(!policy.allows(Some("https://evil.example")));
+    }
+
+    #[test]
+    fn allowlisted_origin_matches_case_insensitively_and_trims() {
+        let policy = WebSocketOriginPolicy::new(vec!["https://game.example".to_string()]).unwrap();
+        assert!(policy.allows(Some("https://game.example")));
+        assert!(policy.allows(Some("  HTTPS://GAME.EXAMPLE  ")));
+        assert!(!policy.allows(Some("https://game.example.evil.tld")));
+        assert!(!policy.allows(Some("http://game.example")));
+    }
+
+    #[test]
+    fn wildcard_allowlist_is_rejected() {
+        assert!(WebSocketOriginPolicy::new(vec!["*".to_string()]).is_err());
+    }
+}
