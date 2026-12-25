@@ -6,16 +6,14 @@
 
 A lightweight, modular multiplayer game server framework powered by Rust.
 
-<<<<<<< HEAD
 [![Version](https://img.shields.io/badge/version-1.2.0--beta.1-2563eb)](CHANGELOG.md)
 [![Rust](https://img.shields.io/badge/Rust-1.89%2B-orange)](Cargo.toml)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 [![Web](https://img.shields.io/badge/Web-SDK%20Preview-0d9488)](clients/typescript)
-=======
+
 - **Repository**: `https://github.com/YanIanZ/Comfort`
-- **Version**: `1.1.1` (current stable patch of 1.1). See the [1.1 qualification roadmap](docs/roadmap/COMFORT_1.1_ROADMAP.md).
+- **Version**: `1.2.0-beta.1` (HyperCore B1). See the [1.2 roadmap](docs/roadmap/COMFORT_1.2_ROADMAP.md).
 - **License**: `Apache-2.0` + A2NC restriction ([`LICENSE`](LICENSE))
->>>>>>> origin/main
 
 [Quickstart](#quickstart) · [Architecture](#architecture) · [Performance](#performance) · [Roadmap](#roadmap) · [Documentation](#documentation)
 
@@ -186,9 +184,7 @@ The proposed **A2NC (Apache 2.0 No Claude)** license is not currently in effect.
 
 Built for efficient, secure and extensible multiplayer development.
 
-<<<<<<< HEAD
 </div>
-=======
 ---
 
 ## Security Boundaries & Operational Limitations
@@ -206,4 +202,3 @@ See [`SECURITY.md`](SECURITY.md) for vulnerability reporting and [`docs/src/thre
 - **Developer Guide (`mdBook`)**: [`docs/src/SUMMARY.md`](docs/src/SUMMARY.md)
 - **Contributing**: [`CONTRIBUTING.md`](CONTRIBUTING.md) | **Code of Conduct**: [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md)
 - **License**: `Apache-2.0` + A2NC restriction ([`LICENSE`](LICENSE)).
->>>>>>> origin/main
