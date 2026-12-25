@@ -52,6 +52,13 @@ pub struct TickReport {
 pub type FrameHandlerFn =
     Box<dyn FnMut(&mut EngineState, SessionEnvelope) -> ComfortResult<()> + Send + Sync + 'static>;
 
+/// Upper bound on worker threads used by parallel world stepping (A2).
+const MAX_PARALLEL_WORKERS: usize = 8;
+/// Minimum batch size before paying parallel dispatch overhead (A2).
+const PARALLEL_THRESHOLD: usize = 16;
+/// Maximum worlds assigned to one worker task per dispatch (A2 per-world budget).
+const MAX_WORLDS_PER_TASK: usize = 32;
+
 /// Authoritative mutable domain state accessible inside tick modules and frame handlers.
 #[derive(Debug)]
 pub struct EngineState {
@@ -207,8 +214,14 @@ impl EngineState {
                 .push((index, pid, player.body, dx, dy));
         }
 
+        // A2: deterministic task order — HashMap iteration order is random, so sort
+        // by world ID before chunking. This makes worker assignment reproducible
+        // across runs (required for deterministic simulation equivalence).
+        let mut world_ids: Vec<&WorldId> = by_world.keys().copied().collect();
+        world_ids.sort_unstable();
         let mut tasks = Vec::with_capacity(by_world.len());
-        for (id, commands) in by_world {
+        for id in world_ids {
+            let commands = by_world.remove(id).expect("world id from keys");
             let world = self
                 .worlds
                 .get(id)
@@ -229,10 +242,12 @@ impl EngineState {
             }
             Ok(results)
         };
+        // A2: per-task world budget bounds the worst-case task size.
+        let task_count = tasks.len().div_ceil(MAX_WORLDS_PER_TASK).max(1);
         let workers = std::thread::available_parallelism()
-            .map_or(1, |count| count.get().min(8))
-            .min(tasks.len());
-        let mut flat = if workers <= 1 || moves.len() < 16 {
+            .map_or(1, |count| count.get().min(MAX_PARALLEL_WORKERS))
+            .min(task_count);
+        let mut flat = if workers <= 1 || moves.len() < PARALLEL_THRESHOLD {
             calculate(&tasks)?
         } else {
             std::thread::scope(|scope| {
