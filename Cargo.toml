@@ -20,6 +20,7 @@ members = [
     "examples/minimal-server",
     "examples/sandbox-game",
     "examples/https-gateway",
+    "examples/web-sandbox/server",
     "benches",
 ]
 exclude = ["fuzz"]

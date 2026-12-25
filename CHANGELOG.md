@@ -4,6 +4,28 @@ All notable changes to **Comfort Framework** and **Comfort Engine** are document
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased] - B1 Comfort Web (feat/comfort-1.2-beta1-web)
+
+### Added
+- `examples/web-sandbox`: playable browser multiplayer sandbox. Rust server serves
+  the static Canvas 2D client and drives an authoritative 32x32 tile world over
+  WebSocket using `comfort-protocol` binary framing (handshake negotiation,
+  session ids, player input, entity state, chat, ping/pong, join/leave).
+- Browser client (`examples/web-sandbox/client/public`): dependency-free HTML + JS,
+  keyboard + touch input, chat, latency display, and automatic reconnection.
+  The client is never authoritative; the server validates and clamps all input.
+- TypeScript client SDK preview (`clients/typescript`): connection, negotiation,
+  typed messages, entity snapshots, structured `ProtocolError`, reconnection
+  lifecycle. 7/7 codec tests pass; core is ~3.3 KiB gzip.
+- Native-client interoperability test (`examples/web-sandbox/server/tests/`):
+  verifies native comfort-protocol frames decode identically to browser frames.
+
+### Security
+- Handshake must complete within 10 seconds; chat bounded to 200 bytes;
+  movement input validated as finite f32 and clamped server-side; path traversal
+  rejected before filesystem access. Shield, rate limiting, and the isolated
+  loopback admin plane remain enabled.
+
 ## [1.2.0-alpha.5] - 2026-12-26
 
 ### Changed (A5 Comfort Memory)
@@ -146,6 +168,28 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Improve `ShieldEngine` with connection admission (`check_connection_admission`), adaptive pre-auth throttling, per-session rate tracking, and IPv4-mapped / IPv6 `/64` rotation verification; verified IPv4 + IPv6 `nftables` dry-run, dynamic timeout sets, idempotent reapply, and rollback in an isolated Linux namespace.
 - Add pure-Rust standard ENet 1.3 wire interoperability (`comfort_adapter_enet::reference_wire::Enet13Host`) verified live against C `libenet 1.3.18`, alongside exponential RTO backoff, fair per-peer outbound draining, and 20%-loss / 25ms-jitter / reconnect tests on `EnetEndpoint`.
 - Deduplicated `base64` and `x509-parser` dependency trees across both Cargo lockfiles.
+
+## [Unreleased] - B1 Comfort Web (feat/comfort-1.2-beta1-web)
+
+### Added
+- `examples/web-sandbox`: playable browser multiplayer sandbox. Rust server serves
+  the static Canvas 2D client and drives an authoritative 32x32 tile world over
+  WebSocket using `comfort-protocol` binary framing (handshake negotiation,
+  session ids, player input, entity state, chat, ping/pong, join/leave).
+- Browser client (`examples/web-sandbox/client/public`): dependency-free HTML + JS,
+  keyboard + touch input, chat, latency display, and automatic reconnection.
+  The client is never authoritative; the server validates and clamps all input.
+- TypeScript client SDK preview (`clients/typescript`): connection, negotiation,
+  typed messages, entity snapshots, structured `ProtocolError`, reconnection
+  lifecycle. 7/7 codec tests pass; core is ~3.3 KiB gzip.
+- Native-client interoperability test (`examples/web-sandbox/server/tests/`):
+  verifies native comfort-protocol frames decode identically to browser frames.
+
+### Security
+- Handshake must complete within 10 seconds; chat bounded to 200 bytes;
+  movement input validated as finite f32 and clamped server-side; path traversal
+  rejected before filesystem access. Shield, rate limiting, and the isolated
+  loopback admin plane remain enabled.
 
 ## [1.1.0-alpha.1] - 2026-12-24
 

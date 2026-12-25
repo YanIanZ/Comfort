@@ -1,0 +1,22 @@
+{
+  "name": "@comfort/client",
+  "version": "1.2.0-alpha.5",
+  "description": "Comfort Framework TypeScript client SDK (B1 preview)",
+  "license": "Apache-2.0",
+  "type": "module",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "scripts": {
+    "build": "tsc",
+    "test": "node --test dist/tests/",
+    "pretest": "tsc"
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "typescript": "^5.6.0"
+  }
+}
