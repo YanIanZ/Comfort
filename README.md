@@ -6,10 +6,16 @@
 
 A lightweight, modular multiplayer game server framework powered by Rust.
 
+<<<<<<< HEAD
 [![Version](https://img.shields.io/badge/version-1.2.0--beta.1-2563eb)](CHANGELOG.md)
 [![Rust](https://img.shields.io/badge/Rust-1.89%2B-orange)](Cargo.toml)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 [![Web](https://img.shields.io/badge/Web-SDK%20Preview-0d9488)](clients/typescript)
+=======
+- **Repository**: `https://github.com/YanIanZ/Comfort`
+- **Version**: `1.1.1` (current stable patch of 1.1). See the [1.1 qualification roadmap](docs/roadmap/COMFORT_1.1_ROADMAP.md).
+- **License**: `Apache-2.0` + A2NC restriction ([`LICENSE`](LICENSE))
+>>>>>>> origin/main
 
 [Quickstart](#quickstart) · [Architecture](#architecture) · [Performance](#performance) · [Roadmap](#roadmap) · [Documentation](#documentation)
 
@@ -180,4 +186,24 @@ The proposed **A2NC (Apache 2.0 No Claude)** license is not currently in effect.
 
 Built for efficient, secure and extensible multiplayer development.
 
+<<<<<<< HEAD
 </div>
+=======
+---
+
+## Security Boundaries & Operational Limitations
+
+1. **Not "DDoS-Proof" Against Link Saturation**: Comfort bounds configured queues and applies stateless UDP cookies, rate limits, deadlines, and hysteresis pre-auth shedding, but **no application or host firewall can stop volumetric L3/L4 floods that saturate upstream ISP/NIC bandwidth**. Pair production deployments with upstream network scrubbing.
+2. **Direct UDP gameplay is unencrypted**: `comfort-adapter-http` encrypts its own HTTP traffic. The Comfort UDP handshake uses cookies for address validation. Send credentials over HTTPS.
+3. **HTTP CDNs Do Not Proxy Raw UDP**: Standard HTTP reverse proxies/CDNs protect TCP `443`/`8443` only and do not protect direct UDP game ports unless paired with dedicated L4 UDP scrubbing and origin firewall rules (`deploy/`).
+
+See [`SECURITY.md`](SECURITY.md) for vulnerability reporting and [`docs/src/threat-model.md`](docs/src/threat-model.md) for the complete S0–S8 security model.
+
+---
+
+## Documentation, Contributing & License
+
+- **Developer Guide (`mdBook`)**: [`docs/src/SUMMARY.md`](docs/src/SUMMARY.md)
+- **Contributing**: [`CONTRIBUTING.md`](CONTRIBUTING.md) | **Code of Conduct**: [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md)
+- **License**: `Apache-2.0` + A2NC restriction ([`LICENSE`](LICENSE)).
+>>>>>>> origin/main
