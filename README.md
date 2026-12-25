@@ -8,7 +8,8 @@ A lightweight, modular multiplayer game server framework powered by Rust.
 
 [![Version](https://img.shields.io/badge/version-1.2.0--beta.1-2563eb)](CHANGELOG.md)
 [![Rust](https://img.shields.io/badge/Rust-1.89%2B-orange)](Cargo.toml)
-[![License](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
+[![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
+[![Restriction: A2NC 1.0](https://img.shields.io/badge/Restriction-A2NC_1.0-red.svg)](LICENSE)
 [![Web](https://img.shields.io/badge/Web-SDK%20Preview-0d9488)](clients/typescript)
 
 - **Repository**: `https://github.com/YanIanZ/Comfort`
