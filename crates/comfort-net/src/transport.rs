@@ -4,7 +4,6 @@ use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use bytes::Bytes;
 use comfort_core::{ComfortError, ComfortResult, SessionId, TransportConfig};
 use smallvec::{IntoIter, SmallVec};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -369,7 +368,12 @@ pub async fn spawn_udp_listener(
                     let Ok((len, peer_addr)) = res else {
                         continue;
                     };
-                    if let Ok(frames) = codec.decode_datagram(Bytes::copy_from_slice(&recv_buf[..len])) {
+                    // A3: decode from a pooled buffer instead of allocating a fresh
+                    // Bytes per datagram (removes one alloc + copy per received packet).
+                    let mut datagram_buf = hub.buffer_pool().acquire();
+                    datagram_buf.extend_from_slice(&recv_buf[..len]);
+                    let datagram = datagram_buf.split().freeze();
+                    if let Ok(frames) = codec.decode_datagram(datagram) {
                         let now_ms = unix_ms_now();
                         hub.with_table(|table| {
                             if let Ok(session_id) = table.admit_on(route, peer_addr, now_ms) {
@@ -379,6 +383,7 @@ pub async fn spawn_udp_listener(
                             }
                         });
                     }
+                    hub.buffer_pool().recycle(datagram_buf);
                 }
             }
         }
