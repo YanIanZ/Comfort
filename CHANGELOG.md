@@ -14,6 +14,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - A3 before/after in `docs/benchmarks/2026-12-26-a3-nexus.md`. Median tick p50 -7%; codec batching 26.6-38.0M fps (historical band). Full socket-level effect measured in B2 LoadLab.
 
+## [1.2.0-alpha.3] - 2026-12-26
+
+### Changed (A3 Comfort Nexus)
+
+- Remove one allocation + copy per received UDP datagram: the listener now decodes from a pooled `BytesMut` (bounded `BufferPool`) instead of allocating a fresh `Bytes` per packet. Buffer is recycled after processing.
+
+### Performance Evidence
+
+- A3 before/after in `docs/benchmarks/2026-12-26-a3-nexus.md`. Median tick p50 -7%; codec batching 26.6-38.0M fps (historical band). Full socket-level effect measured in B2 LoadLab.
+
 ## [1.2.0-alpha.2] - 2026-12-26
 
 ### Changed (A2 Comfort Reactor)
