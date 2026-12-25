@@ -16,6 +16,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Message ID carried in the payload's first two bytes (wire-explicit, extensible without version bumps); handshake flag marks pre-session messages; sequence numbers required for unreliable/unordered transports.
 - WebTransport is not implemented; capability descriptions and versioned framing are the clean extension point (roadmap 1.7).
 
+## [1.2.0-alpha.4] - 2026-12-26
+
+### Added (A4 Comfort Bridge)
+
+- New `comfort-protocol` crate: transport-independent, versioned binary gameplay protocol with `TransportCapabilities` (reliability, ordering, datagram, max payload, encryption, backpressure, lifecycle; presets for TCP/UDP/ENet/secure WebSocket), `GameplayProtocol` codec (magic + version + flags + session ID + sequence + bounded payload), structured `MessageId` and `ProtocolError`, and handshake-based version/capability negotiation.
+- Exposed as `comfort::protocol` in the SDK facade.
+
+### Design
+
+- Message ID carried in the payload's first two bytes (wire-explicit, extensible without version bumps); handshake flag marks pre-session messages; sequence numbers required for unreliable/unordered transports.
+- WebTransport is not implemented; capability descriptions and versioned framing are the clean extension point (roadmap 1.7).
+
 ## [1.2.0-alpha.3] - 2026-12-26
 
 ### Changed (A3 Comfort Nexus)
