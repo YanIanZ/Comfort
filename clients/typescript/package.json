@@ -9,7 +9,7 @@
   "scripts": {
     "build": "tsc",
     "test": "node --test dist/tests/",
-    "pretest": "tsc"
+    "pretest": "tsc -p tsconfig.test.json"
   },
   "files": [
     "dist",
