@@ -3,7 +3,6 @@
 use comfort_core::ItemId;
 use comfort_engine::{Inventory, ItemRegistry};
 
-
 fn registry_with(apple: ItemId) -> ItemRegistry {
     let mut reg = ItemRegistry::new();
     reg.register(comfort_engine::ItemDef {
