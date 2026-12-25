@@ -127,3 +127,11 @@ TCP connect deadline and zero queue drops.
 | Task | Owner | Status | Changed files | Commit reference | Evidence and next action |
 | --- | --- | --- | --- | --- | --- |
 | H7 SQLite disk exhaustion | GPT 6.3 Astra + YanIanZ | VERIFIED LOCALLY + HOSTED | `adapters/sqlite/src/lib.rs`, `adapters/sqlite/tests/sqlite_diskfull.rs`, `tools/sqlite-diskfull-fixture/README.md` | `91fc60f` | SQLite `PRAGMA max_page_count` emulates ENOSPC at the pager layer. Writes fail closed once the emulated volume is full, failed transactions roll back atomically (balance conservation and receipt count verified after the failure), and raising the limit recovers with exact idempotent replay. Hosted CI, Security and Pages workflows all pass on `91fc60f`. Production capacity claims remain out of scope per repo policy. |
+
+## Comfort 1.2 HyperCore (branch feat/comfort-1.2-alpha1-reactor)
+
+| Milestone | Status | Changed files | Commit | Evidence |
+| --- | --- | --- | --- | --- |
+| Baseline 1.1.1 | VERIFIED | docs/benchmarks/2026-12-25-baseline-1.1.1.md | eec3d01 | Cold + 3 warm trials, all recorded; tick p50 7.46-11.21 us, p99 8.38-14.67 us, Shield 15.3-39.7M checks/s, minimal binary 487,856 B |
+| A1 Reactor scheduler | VERIFIED LOCALLY | crates/comfort-engine/src/runtime.rs, gameplay.rs, tests/activity_transitions.rs, docs/benchmarks/2026-12-25-a1-reactor.md | (this branch) | Reusable activity-transition scratch, &'static str phase names. 81/81 default + 73/73 all-features + 10/10 doc tests, fmt/clippy clean. Median tick p50 -34% (7.71 -> 5.12 us); p99 inconclusive in 3 trials, documented honestly |
+| Roadmap 1.2 | WRITTEN | docs/roadmap/COMFORT_1.2_ROADMAP.md, RELEASE_GATES.md, PERFORMANCE_BUDGET.md | eec3d01 | A1-A5/B1-B2/RC1/stable plan with gates |

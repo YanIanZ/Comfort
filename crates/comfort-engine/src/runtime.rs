@@ -6,8 +6,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use comfort_core::{
-    BoundedLogger, ComfortConfig, ComfortError, ComfortResult, DeploymentConfig, LogLevel, Module,
-    ModuleManager, PlayerId, ResourceBudgetConfig, SessionId, TickNumber, TypedRegistry, WorldId,
+    ActivityId, BoundedLogger, ComfortConfig, ComfortError, ComfortResult, DeploymentConfig,
+    LogLevel, Module, ModuleManager, PlayerId, ResourceBudgetConfig, SessionId, TickNumber,
+    TypedRegistry, WorldId,
 };
 use comfort_net::{SessionEnvelope, ShutdownController, TransportHub};
 use comfort_security::metrics::SentinelMetrics;
@@ -284,6 +285,7 @@ pub struct ComfortEngine {
     shutdown: ShutdownController,
     frame_handler: Option<FrameHandlerFn>,
     inbound_scratch: Vec<SessionEnvelope>,
+    activity_transitions_scratch: Vec<(ActivityId, ActivityPhase)>,
     started: bool,
 }
 
@@ -340,6 +342,7 @@ impl ComfortEngine {
             shutdown: ShutdownController::new(),
             frame_handler: None,
             inbound_scratch: Vec::new(),
+            activity_transitions_scratch: Vec::new(),
             started: false,
         })
     }
@@ -441,23 +444,25 @@ impl ComfortEngine {
             self.inbound_scratch.clear();
         }
 
-        // Advance scheduled activities:
-        let mut transitions = Vec::new();
+        // Advance scheduled activities (reusable scratch: no per-tick allocation):
+        let transitions = &mut self.activity_transitions_scratch;
+        transitions.clear();
         for act in &mut self.state.activities {
             if let Some(new_phase) = act.advance(tick) {
-                let phase_name = match new_phase {
-                    ActivityPhase::Warmup => "warmup",
-                    ActivityPhase::Active => "active",
-                    ActivityPhase::Completed => "completed",
-                };
-                transitions.push((act.id.clone(), phase_name.to_owned()));
+                transitions.push((act.id.clone(), new_phase));
             }
         }
-        for (activity_id, phase) in transitions {
-            let _ = self
-                .state
-                .events
-                .publish(GameEvent::ActivityPhaseChanged { activity_id, phase });
+        for (activity_id, phase) in transitions.iter() {
+            let (activity_id, phase) = (activity_id.clone(), *phase);
+            let phase_name = match phase {
+                ActivityPhase::Warmup => "warmup",
+                ActivityPhase::Active => "active",
+                ActivityPhase::Completed => "completed",
+            };
+            let _ = self.state.events.publish(GameEvent::ActivityPhaseChanged {
+                activity_id,
+                phase: phase_name,
+            });
         }
 
         self.modules.tick_all(tick, &mut self.state.registry)?;
