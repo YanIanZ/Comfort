@@ -95,7 +95,7 @@ tokio-postgres = "0.7"
 tokio-postgres-rustls = { version = "0.14", default-features = false, features = ["ring"] }
 
 # Optional scripting & sandboxing
-mlua = { version = "0.10", features = ["luau", "send"] }
+mlua = { version = "0.12", features = ["luau", "send"] }
 wasmi = { version = "2.0", default-features = false, features = ["stable", "std", "validate", "auto-dispatch"] }
 
 [workspace.lints.rust]
