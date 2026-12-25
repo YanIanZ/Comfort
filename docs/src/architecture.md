@@ -6,6 +6,7 @@ Comfort strictly separates foundational types, transport framing, persistence, s
 flowchart TD
     Facade["comfort (Public SDK Facade)"] --> Engine["comfort-engine"]
     Facade --> Net["comfort-net"]
+    Facade --> Protocol["comfort-protocol"]
     Facade --> Storage["comfort-storage"]
     Facade --> Security["comfort-security"]
     Facade -.-> Enet["comfort-adapter-enet"]
@@ -40,3 +41,7 @@ flowchart TD
 3. **ADR-0003**: Transport Fairness, Stateless UDP Anti-Amplification Cookies, and Bounded Shield
 4. **ADR-0004**: Lock-Free-Across-Await Storage, Idempotent Economy Conservation, and WAL Recovery
 5. **ADR-0005**: Polyglot Optimization Rules and Capability-Sandboxed Scripting
+
+## HyperCore boundaries
+
+The gameplay protocol is separate from the existing transport frame codec. Browser clients use the HTTP/WebSocket adapter and the shared gameplay framing. Native/browser codec compatibility is tested; full shared-world interoperability remains a qualification task. See [Web development](web.md).
