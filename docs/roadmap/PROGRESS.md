@@ -121,3 +121,9 @@ TCP connect deadline and zero queue drops.
 - Independent code review, branch protection, and signed tag provenance.
 - Staging ACME provider, host-level budget enforcement, longer soak tests, plugin isolation
   completion, and the WASM runtime selection.
+
+## Disk-exhaustion qualification (H7 residual gate closed)
+
+| Task | Owner | Status | Changed files | Commit reference | Evidence and next action |
+| --- | --- | --- | --- | --- | --- |
+| H7 SQLite disk exhaustion | GPT 6.3 Astra + YanIanZ | VERIFIED LOCALLY + HOSTED | `adapters/sqlite/src/lib.rs`, `adapters/sqlite/tests/sqlite_diskfull.rs`, `tools/sqlite-diskfull-fixture/README.md` | `91fc60f` | SQLite `PRAGMA max_page_count` emulates ENOSPC at the pager layer. Writes fail closed once the emulated volume is full, failed transactions roll back atomically (balance conservation and receipt count verified after the failure), and raising the limit recovers with exact idempotent replay. Hosted CI, Security and Pages workflows all pass on `91fc60f`. Production capacity claims remain out of scope per repo policy. |
