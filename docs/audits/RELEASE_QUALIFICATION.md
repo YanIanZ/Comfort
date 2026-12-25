@@ -55,3 +55,27 @@ On `feat/comfort-1.1-rc1-release-candidate`:
    - Both binaries passed `--smoke-test`.
 4. **Isolated Linux ARM64 Docker Container (`deploy/docker/Dockerfile`)**: Built `comfort-rc1-qualification:local` (`rust:1.89-bookworm` -> `debian:bookworm-slim`, `UID 10001:10001`) and verified `--network none` smoke tests for both `/usr/local/bin/comfort-minimal --smoke-test` (`9 µs`) and `/usr/local/bin/comfort-gateway --smoke-test`.
 5. **Owner-Gated External Release Steps**: Hosted 4-platform `release.yml` execution on the final RC commit, signed `v1.1.0` tag SLSA provenance attestation, GitHub Pages publication, and `crates.io` publication remain gated on explicit owner approval.
+
+## Comfort 1.2.0-rc.1 release artifact verification (2026-12-26)
+
+Tag `v1.2.0-rc.1` (commit `4b08cda`, signed tag). Hosted [Reproducible Release & SBOM
+run 51856667449](https://github.com/YanIanZ/Comfort/actions/runs/51856667449) passed on
+all four targets (linux x64/arm64, macOS arm64, windows x64) with build-provenance
+attestation. Downloaded artifacts verified:
+
+- All 16 files (4 binaries + 4 SBOMs + 4 SHA256SUMS per-target) matched their SHA-256
+  digests locally (recomputed, 16/16 OK).
+- macOS ARM64 runtime smoke: minimal-server `--smoke-test` PASSED (1 frame in 8 us),
+  gateway `--smoke-test` PASSED (TLS 1.3 + Argon2id + HSTS + Admin /readyz).
+- CycloneDX SBOMs parse: 104-105 components (minimal) and 145-147 components (gateway)
+  per target; 1001 components total.
+
+[Release Packages run 51856667502](https://github.com/YanIanZ/Comfort/actions/runs/51856667502)
+published `@yanianz/comfort-client@1.2.0-rc.1` to the GitHub npm registry (verified via
+registry metadata: dist-tags.latest = 1.2.0-rc.1) and the multi-arch container image
+`ghcr.io/yanianz/comfort:1.2.0-rc.1` (linux/amd64 + linux/arm64 manifest verified;
+image pulled and both binaries smoke-tested inside the container).
+
+Note: the release workflow attests artifacts but does not create a GitHub Release object;
+artifacts remain attached to the workflow run.
+
