@@ -346,8 +346,8 @@ pub enum GameEvent {
     ActivityPhaseChanged {
         /// Activity ID.
         activity_id: ActivityId,
-        /// New phase name.
-        phase: String,
+        /// New phase (static name: "warmup", "active", "completed").
+        phase: &'static str,
     },
     /// Extensible downstream custom event.
     Custom {
