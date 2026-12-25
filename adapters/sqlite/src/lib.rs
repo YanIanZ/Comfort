@@ -61,7 +61,7 @@ enum SqliteCmd {
         reply: oneshot::Sender<ComfortResult<Vec<String>>>,
     },
     Balance {
-        account: AccountId,
+        account_id: i64,
         reply: oneshot::Sender<ComfortResult<u64>>,
     },
     EconomyMutate {
@@ -87,7 +87,8 @@ pub struct SqliteStorage {
 }
 
 impl SqliteStorage {
-    /// Opens an on-disk SQLite database in `WAL` mode with bounded request queue capacity.
+    /// Opens an on-disk SQLite database in WAL mode with full commit synchronization
+    /// and bounded request queue capacity.
     pub fn open(path: impl AsRef<Path>, queue_capacity: usize) -> ComfortResult<Self> {
         let mut conn = Connection::open(path.as_ref())
             .map_err(|e| ComfortError::storage(format!("sqlite open failed: {e}")))?;
@@ -106,7 +107,7 @@ impl SqliteStorage {
     fn init_connection(conn: &mut Connection) -> ComfortResult<()> {
         conn.execute_batch(
             "PRAGMA journal_mode = WAL;
-             PRAGMA synchronous = NORMAL;
+             PRAGMA synchronous = FULL;
              PRAGMA foreign_keys = ON;
              PRAGMA busy_timeout = 5000;
 
@@ -310,11 +311,11 @@ impl SqliteStorage {
                 })();
                 let _ = reply.send(res);
             }
-            SqliteCmd::Balance { account, reply } => {
+            SqliteCmd::Balance { account_id, reply } => {
                 let res = conn
                     .query_row(
                         "SELECT balance FROM comfort_balances WHERE account_id = ?1",
-                        params![i64::try_from(account.get()).unwrap_or(i64::MAX)],
+                        params![account_id],
                         |r| r.get::<_, i64>(0),
                     )
                     .optional()
@@ -387,10 +388,9 @@ impl SqliteStorage {
             .optional()
             .map_err(|e| ComfortError::storage(e.to_string()))?
         {
-            let mut receipt: LedgerReceipt = serde_json::from_str(&existing_json)
+            let receipt: LedgerReceipt = serde_json::from_str(&existing_json)
                 .map_err(|e| ComfortError::storage(e.to_string()))?;
-            receipt.replayed = true;
-            return Ok(receipt);
+            return receipt.into_replay(kind, from, to, amount);
         }
 
         let mut from_after = None;
@@ -592,7 +592,9 @@ impl KeyValueStore for SqliteStorage {
 impl EconomyLedger for SqliteStorage {
     fn balance(&self, account: AccountId) -> BoxFuture<'_, ComfortResult<u64>> {
         Box::pin(async move {
-            self.dispatch(|reply| SqliteCmd::Balance { account, reply })
+            let account_id = i64::try_from(account.get())
+                .map_err(|_| ComfortError::validation("account ID exceeds SQLite i64"))?;
+            self.dispatch(|reply| SqliteCmd::Balance { account_id, reply })
                 .await
         })
     }
@@ -689,6 +691,155 @@ mod tests {
     use super::*;
 
     #[tokio::test]
+    async fn sqlite_recovers_committed_transfer_and_discards_killed_transaction() {
+        const CHILD_DB: &str = "COMFORT_SQLITE_KILL_TEST_PATH";
+        let sender = AccountId::new(101).expect("sender");
+        let recipient = AccountId::new(102).expect("recipient");
+        let transfer_key = || IdempotencyKey::parse("kill-test-transfer").expect("key");
+
+        if let Some(path) = std::env::var_os(CHILD_DB) {
+            let path = std::path::PathBuf::from(path);
+            let store = SqliteStorage::open(&path, 8).expect("open writer");
+            store
+                .credit(
+                    StorageActor::System,
+                    sender,
+                    100,
+                    IdempotencyKey::parse("kill-test-credit").expect("key"),
+                    "seed",
+                )
+                .await
+                .expect("commit seed");
+            store
+                .transfer(
+                    StorageActor::System,
+                    sender,
+                    recipient,
+                    25,
+                    transfer_key(),
+                    "transfer",
+                )
+                .await
+                .expect("commit transfer");
+
+            let mut conn = Connection::open(&path).expect("open independent writer");
+            let tx = conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .expect("open transaction");
+            tx.execute(
+                "UPDATE comfort_balances SET balance = 0 WHERE account_id = 101",
+                [],
+            )
+            .expect("stage uncommitted update");
+            std::fs::write(path.with_extension("ready"), []).expect("signal transaction is open");
+            loop {
+                std::thread::park();
+            }
+        }
+
+        let dir = std::env::temp_dir().join(format!("comfort_sqlite_kill_{}", std::process::id()));
+        std::fs::create_dir(&dir).expect("new temporary directory");
+        let path = dir.join("state.db");
+        let mut child =
+            std::process::Command::new(std::env::current_exe().expect("test executable"))
+                .args([
+                    "--exact",
+                    "tests::sqlite_recovers_committed_transfer_and_discards_killed_transaction",
+                ])
+                .env(CHILD_DB, &path)
+                .stdout(std::process::Stdio::null())
+                .spawn()
+                .expect("run SQLite writer");
+        let ready = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            while !path.with_extension("ready").exists() {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await;
+        let terminated = child.kill();
+        let status = child.wait().expect("reap writer");
+        ready.expect("write reached the test deadline");
+        terminated.expect("force writer termination");
+        assert!(!status.success());
+
+        let store = SqliteStorage::open(&path, 8).expect("recover SQLite WAL");
+        let receipt = store
+            .transfer(
+                StorageActor::System,
+                sender,
+                recipient,
+                25,
+                transfer_key(),
+                "retry",
+            )
+            .await
+            .expect("replay committed transfer");
+        assert!(receipt.replayed);
+        assert_eq!(store.balance(sender).await.expect("sender balance"), 75);
+        assert_eq!(
+            store.balance(recipient).await.expect("recipient balance"),
+            25
+        );
+        assert_eq!(
+            store
+                .recent_audits(10)
+                .await
+                .expect("commit audit trail")
+                .len(),
+            2
+        );
+        let backup_path = dir.join("restored.db");
+        {
+            let conn = Connection::open(&path).expect("open backup source");
+            conn.execute(
+                "VACUUM INTO ?1",
+                [backup_path.to_str().expect("backup path")],
+            )
+            .expect("create consistent database backup");
+        }
+        let restored = SqliteStorage::open(&backup_path, 8).expect("reopen SQLite backup");
+        let recovered_receipt = restored
+            .transfer(
+                StorageActor::System,
+                sender,
+                recipient,
+                25,
+                transfer_key(),
+                "retry backup",
+            )
+            .await
+            .expect("replay from backup");
+        assert!(recovered_receipt.replayed);
+        assert_eq!(
+            restored
+                .balance(sender)
+                .await
+                .expect("restored sender balance"),
+            75
+        );
+        assert_eq!(
+            restored
+                .balance(recipient)
+                .await
+                .expect("restored recipient balance"),
+            25
+        );
+        drop(restored);
+        drop(store);
+
+        for attempt in 0..20 {
+            let result = std::fs::remove_dir_all(&dir);
+            if result.is_ok() {
+                break;
+            }
+            if attempt == 19 {
+                result.expect("clean up SQLite fixture");
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    }
+
+    #[tokio::test]
     async fn sqlite_cas_and_atomic_transfer_preserve_invariants() {
         let db = SqliteStorage::open_in_memory(64).expect("open sqlite");
         let v1 = db
@@ -740,6 +891,26 @@ mod tests {
             .await
             .expect("retry");
         assert!(tx1_retry.replayed);
+        let mismatch = db
+            .transfer(
+                StorageActor::Player { account_id: a1 },
+                a1,
+                a2,
+                501,
+                IdempotencyKey::parse("sql-tx-1").expect("key"),
+                "trade",
+            )
+            .await
+            .expect_err("changed amount with an existing key");
+        assert_eq!(mismatch.kind(), comfort_core::ErrorKind::Conflict);
+        let out_of_range = AccountId::new(u64::MAX).expect("nonzero ID");
+        assert_eq!(
+            db.balance(out_of_range)
+                .await
+                .expect_err("SQLite account domain")
+                .kind(),
+            comfort_core::ErrorKind::Validation,
+        );
         assert_eq!(db.balance(a1).await.expect("b1"), 1000);
         assert_eq!(db.balance(a2).await.expect("b2"), 500);
     }

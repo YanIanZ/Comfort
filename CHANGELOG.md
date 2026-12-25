@@ -4,6 +4,45 @@ All notable changes to **Comfort Framework** and **Comfort Engine** are document
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.0-rc.1] - 2026-12-25
+
+- Complete `mdBook` chapters, strict `RUSTDOCFLAGS="-D warnings"` Rustdoc API reference (resolving `comfort` CLI/library doc target collision and broken intra-doc links), and `.github/workflows/pages.yml` GitHub Pages bundle validation workflow (`dist/pages`).
+- Verify `cargo package --workspace --locked` across all 13 publishable crates in topological order (`comfort-core` through `comfort-adapter-wasm` and `comfort`), confirming Apache-2.0 `LICENSE` and packaged integration fixtures in every `.crate` archive.
+- Verify two-pass byte-for-byte reproducible `1.1.0-rc.1` release binaries, CycloneDX 1.3 SBOMs (`97` components minimal / `138` components gateway), `SHA256SUMS.txt`, isolated Linux ARM64 `deploy/docker/Dockerfile` (`UID 10001`, `--network none`) smoke tests, and uncontended 6-trial Apple M2 benchmarks (`487,856 B` `release-minimal` binary, `2,512 KiB` median idle RSS, `1.82 ms` / `15 µs` pure engine startup, `5.77 µs` median tick `p99`, and `38.90M checks/sec` median Shield throughput).
+
+## [1.1.0-beta.2] - 2026-12-25
+
+- Re-qualify `comfort-loadlab` across all six progressive concurrency tiers (`100`, `250`, `500`, `1,000`, `2,500`, and `5,000` simultaneous TCP sessions) on the integrated `DeploymentConfig` + shared transport queue-budget + WASM/plugin stack in isolated Linux ARM64 (`0` errors, `0` drops, `5.82 ms` tick `p99`, `92,672 KiB` peak RSS, `74.5%` CPU at `5,000` sessions).
+- Verify native runtime execution across macOS ARM64 (`aarch64-apple-darwin`, including live PostgreSQL `16.13` TLS + `pg_terminate_backend` reconnect and C `libenet 1.3.18` wire interop) and isolated Linux ARM64 (`aarch64-unknown-linux-gnu` on `rustc 1.89.0`, including dual-stack `nftables` apply/reapply/rollback) and record verified vs pending/unverified targets in `docs/audits/PLATFORM_QUALIFICATION.md`.
+
+## [1.1.0-beta.1] - 2026-12-25
+
+- Add optional capability-sandboxed WebAssembly plugin runtime (`comfort-adapter-wasm` / `comfort::adapters::wasm`, powered by `wasmi 2.0.6` per ADR 0006) enforcing instruction fuel budgets, `StoreLimitsBuilder` linear memory/table/instance caps, zero-WASI deny-by-default imports, bounded host-output accounting, and `PluginRegistry` hook integration while keeping `minimal` free of WASM dependencies.
+- Add out-of-process subprocess plugin fault isolation (`comfort-adapter-lua::subprocess::SubprocessPluginSandbox`) isolating child crashes, hangs (wall-clock `kill()` deadline), stdout floods, and capability spoofing from the authoritative `ComfortEngine` process.
+- Expand `comfort-cli` (`comfort`) with `comfort doctor`, `comfort firewall-plan`, `DeploymentConfig`-aware `comfort config check`, and runnable `--template minimal|sandbox|https-gateway` project scaffolding verified end-to-end by automated execution tests.
+- Add runnable Rustdoc examples (`cargo test --workspace --all-features --doc`) across `comfort`, `comfort-core`, `comfort-engine`, `comfort-security`, `comfort-storage`, `comfort-adapter-lua`, and `comfort-adapter-wasm`.
+
+## [1.1.0-alpha.3] - 2026-12-25
+
+- Add bounded on-disk WAL ceilings (`WalStorage::open_wal_with_max_bytes`), crash-safe atomic WAL compaction (`WalStorage::compact`), and mid-record `ENOSPC` torn-write recovery tests preserving double-entry balance conservation and idempotency receipts.
+- Reuse inbound tick and spatial query buffers, store validated world identifiers inline, and support deterministic batched movement across independent worlds.
+- Require verified TLS for remote PostgreSQL traffic and support custom CA roots. Redact the PostgreSQL DSN in debug output.
+- Preserve compare-and-swap, ledger balances, and receipt replay across independent PostgreSQL connections. Verify recovery after PostgreSQL backend termination and forced process termination for SQLite and embedded WAL. Enable full SQLite commit synchronization and validate a restored SQLite snapshot. Reject retries that reuse a receipt key for another transaction.
+- Enforce a shared transport frame queue byte allowance. Isolate TCP and UDP replies, reclaim queued bytes on disconnect, expire idle UDP sessions, and reject oversized UDP frames before enqueuing.
+- Preserve the v1.0 Rust configuration and Shield snapshot struct layouts. Expose custom deployment limits and authenticated-session counters through additive APIs.
+- Integrate the SDK/CLI, package qualification, LoadLab, and WAL termination branches into a single Alpha.3 candidate. Migrate LoadLab to DeploymentConfig so load tests enforce deployment-wide resource budgets.
+- Add a bounded, deny-by-default plugin registry (comfort-adapter-lua::plugin) with capability-checked manifests, per-plugin hook budgets, registry-wide limits, lifecycle status, and dispatch output caps.
+
+## [1.1.0-alpha.2] - 2026-12-24
+
+- Default the gateway to TLS 1.3. Deployments with TLS 1.2 clients can explicitly set `gateway.allow_tls12 = true`.
+- Add complete RFC 8555 ACME client (`AcmeClient`, `AcmeAccountKey`, `spawn_acme_renewal_worker`) supporting `ES256` JWS, `badNonce` recovery, HTTP-01 and RFC 8737 TLS-ALPN-01 challenges, multi-domain PKCS#10 CSR issuance, atomic SNI rotation, mode `0600` key persistence, and automated expiry-window renewal.
+- Add first-class RFC 6455 Secure WebSocket (`wss://` / `ws://`) gateway upgrades (`spawn_gateway_with_ws`, `WsSession`) with dedicated connection budgets, `max_response_body_bytes` caps, and RFC 8737 `acme-tls/1` immediate handshake termination.
+- Enforce deployment-wide `ResourceBudgetConfig` (worst-case memory ceiling, `max_worlds`, `max_players_per_world`, and `PasswordVault` Argon2id concurrency/PHC parameter bounds).
+- Improve `ShieldEngine` with connection admission (`check_connection_admission`), adaptive pre-auth throttling, per-session rate tracking, and IPv4-mapped / IPv6 `/64` rotation verification; verified IPv4 + IPv6 `nftables` dry-run, dynamic timeout sets, idempotent reapply, and rollback in an isolated Linux namespace.
+- Add pure-Rust standard ENet 1.3 wire interoperability (`comfort_adapter_enet::reference_wire::Enet13Host`) verified live against C `libenet 1.3.18`, alongside exponential RTO backoff, fair per-peer outbound draining, and 20%-loss / 25ms-jitter / reconnect tests on `EnetEndpoint`.
+- Deduplicated `base64` and `x509-parser` dependency trees across both Cargo lockfiles.
+
 ## [1.1.0-alpha.1] - 2026-12-24
 
 - Fixed the mdBook build and added bounded CI parser fuzzing and explicit documentation tests.

@@ -9,7 +9,8 @@ COPY crates ./crates
 COPY adapters ./adapters
 COPY examples ./examples
 COPY benches ./benches
-COPY tests ./tests
+COPY tools/comfort-cli ./tools/comfort-cli
+COPY tools/loadlab ./tools/loadlab
 
 RUN cargo build --release --locked -p comfort-example-https-gateway \
     && cargo build --release --locked -p comfort-example-minimal-server

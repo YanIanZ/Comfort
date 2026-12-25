@@ -5,7 +5,8 @@
 use std::collections::{HashMap, VecDeque};
 use std::fmt;
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 use argon2::password_hash::rand_core::OsRng;
 use argon2::password_hash::{PasswordHash, PasswordHasher as _, PasswordVerifier as _, SaltString};
@@ -87,36 +88,98 @@ impl fmt::Display for SecretValue {
     }
 }
 
-/// Audited Argon2id password hashing helper.
+const MAX_ARGON2_M_COST_KIB: u32 = 131_072;
+const MAX_ARGON2_T_COST: u32 = 16;
+const MAX_ARGON2_P_COST: u32 = 8;
+const MAX_PASSWORD_BYTES: usize = 256;
+const MAX_PHC_HASH_BYTES: usize = 512;
+
+struct PasswordOpGuard {
+    counter: Arc<AtomicUsize>,
+}
+
+impl Drop for PasswordOpGuard {
+    fn drop(&mut self) {
+        self.counter.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+/// Audited Argon2id password hashing helper with bounded cost parameters and concurrency admission.
 #[derive(Debug, Clone)]
 pub struct PasswordVault {
     m_cost_kib: u32,
     t_cost: u32,
     p_cost: u32,
+    max_concurrent_ops: usize,
+    in_flight: Arc<AtomicUsize>,
 }
 
 impl Default for PasswordVault {
     fn default() -> Self {
-        // OWASP recommended interactive baseline: 19 MiB RAM, 2 iterations, 1 lane.
+        // OWASP recommended interactive baseline: 19 MiB RAM, 2 iterations, 1 lane, bounded to 8 concurrent ops.
         Self {
             m_cost_kib: 19_456,
             t_cost: 2,
             p_cost: 1,
+            max_concurrent_ops: 8,
+            in_flight: Arc::new(AtomicUsize::new(0)),
         }
     }
 }
 
 impl PasswordVault {
-    /// Creates an Argon2id hasher with explicit cost parameters (`m_cost_kib >= 8192`).
+    /// Creates an Argon2id hasher with explicit cost parameters (`4096..=131_072` KiB).
     pub fn new(m_cost_kib: u32, t_cost: u32, p_cost: u32) -> ComfortResult<Self> {
-        if m_cost_kib < 4096 || t_cost == 0 || p_cost == 0 {
-            return Err(ComfortError::config("Argon2id cost parameters too weak"));
+        Self::with_concurrency_limit(m_cost_kib, t_cost, p_cost, 8)
+    }
+
+    /// Creates an Argon2id hasher with explicit cost parameters and hard concurrency budget.
+    pub fn with_concurrency_limit(
+        m_cost_kib: u32,
+        t_cost: u32,
+        p_cost: u32,
+        max_concurrent_ops: usize,
+    ) -> ComfortResult<Self> {
+        if !(4096..=MAX_ARGON2_M_COST_KIB).contains(&m_cost_kib)
+            || !(1..=MAX_ARGON2_T_COST).contains(&t_cost)
+            || !(1..=MAX_ARGON2_P_COST).contains(&p_cost)
+        {
+            return Err(ComfortError::config(
+                "Argon2id cost parameters outside safe bounds (m: 4096..=131072 KiB, t: 1..=16, p: 1..=8)",
+            ));
+        }
+        if max_concurrent_ops == 0 || max_concurrent_ops > 256 {
+            return Err(ComfortError::config(
+                "PasswordVault max_concurrent_ops must be 1..=256",
+            ));
         }
         Ok(Self {
             m_cost_kib,
             t_cost,
             p_cost,
+            max_concurrent_ops,
+            in_flight: Arc::new(AtomicUsize::new(0)),
         })
+    }
+
+    fn acquire_op_guard(&self) -> ComfortResult<PasswordOpGuard> {
+        loop {
+            let cur = self.in_flight.load(Ordering::Acquire);
+            if cur >= self.max_concurrent_ops {
+                return Err(ComfortError::overloaded(
+                    "password hashing concurrency budget exhausted",
+                ));
+            }
+            if self
+                .in_flight
+                .compare_exchange_weak(cur, cur + 1, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok()
+            {
+                return Ok(PasswordOpGuard {
+                    counter: Arc::clone(&self.in_flight),
+                });
+            }
+        }
     }
 
     fn instance(&self) -> ComfortResult<Argon2<'static>> {
@@ -128,11 +191,12 @@ impl PasswordVault {
     /// Hashes a plaintext password using Argon2id and a fresh 128-bit OS CSPRNG salt.
     pub fn hash_password(&self, password: &SecretValue) -> ComfortResult<String> {
         let pw = password.expose_bytes();
-        if pw.len() < 8 || pw.len() > 256 {
+        if pw.len() < 8 || pw.len() > MAX_PASSWORD_BYTES {
             return Err(ComfortError::validation(
                 "password length must be between 8 and 256 bytes",
             ));
         }
+        let _guard = self.acquire_op_guard()?;
         let salt = SaltString::generate(&mut OsRng);
         let argon = self.instance()?;
         argon
@@ -141,13 +205,37 @@ impl PasswordVault {
             .map_err(|_| ComfortError::internal("Argon2id password hashing failed"))
     }
 
-    /// Verifies a plaintext password against a stored PHC Argon2id hash string.
+    /// Verifies a plaintext password against a stored PHC Argon2id hash string after enforcing
+    /// password length, PHC algorithm/cost bounds, and concurrent Argon2id admission limits.
     pub fn verify_password(&self, password: &SecretValue, phc_hash: &str) -> ComfortResult<()> {
+        let pw = password.expose_bytes();
+        if pw.is_empty() || pw.len() > MAX_PASSWORD_BYTES {
+            return Err(ComfortError::unauthorized("invalid credentials"));
+        }
+        if phc_hash.len() > MAX_PHC_HASH_BYTES {
+            return Err(ComfortError::unauthorized("invalid stored password hash"));
+        }
         let parsed = PasswordHash::new(phc_hash)
             .map_err(|_| ComfortError::unauthorized("invalid stored password hash"))?;
+        if parsed.algorithm.as_str() != "argon2id" {
+            return Err(ComfortError::unauthorized(
+                "unsupported password hash algorithm",
+            ));
+        }
+        let params = Params::try_from(&parsed)
+            .map_err(|_| ComfortError::unauthorized("invalid Argon2id PHC parameters"))?;
+        if !(4096..=MAX_ARGON2_M_COST_KIB).contains(&params.m_cost())
+            || !(1..=MAX_ARGON2_T_COST).contains(&params.t_cost())
+            || !(1..=MAX_ARGON2_P_COST).contains(&params.p_cost())
+        {
+            return Err(ComfortError::unauthorized(
+                "stored Argon2id parameters exceed deployment safety bounds",
+            ));
+        }
+        let _guard = self.acquire_op_guard()?;
         let argon = self.instance()?;
         argon
-            .verify_password(password.expose_bytes(), &parsed)
+            .verify_password(pw, &parsed)
             .map_err(|_| ComfortError::unauthorized("invalid credentials"))
     }
 }

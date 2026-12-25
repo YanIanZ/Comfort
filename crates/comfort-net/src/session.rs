@@ -1,11 +1,14 @@
 //! Connection lifecycle, per-IP quotas, bounded session queues, and quantum fair scheduling.
 
 use std::collections::{HashMap, VecDeque};
+use std::mem::size_of;
 use std::net::{IpAddr, SocketAddr};
+
+use bytes::Bytes;
 
 use comfort_core::{ComfortError, ComfortResult, PlayerId, SessionId};
 
-use crate::codec::WireFrame;
+use crate::codec::{WireFrame, FRAME_HEADER_LEN, UDP_PACKET_BYTES};
 
 /// Lifecycle state of a network session.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -31,6 +34,13 @@ pub struct SessionEnvelope {
     pub frame: WireFrame,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum SessionRoute {
+    External,
+    Tcp(SocketAddr),
+    Udp(SocketAddr),
+}
+
 /// Per-session state with bounded inbound and outbound queues.
 #[derive(Debug)]
 pub struct SessionEntry {
@@ -46,6 +56,7 @@ pub struct SessionEntry {
     pub connected_at_ms: u64,
     /// Timestamp (ms) of last valid inbound frame.
     pub last_seen_ms: u64,
+    route: SessionRoute,
     inbound: VecDeque<WireFrame>,
     outbound: VecDeque<WireFrame>,
     queue_capacity: usize,
@@ -54,7 +65,13 @@ pub struct SessionEntry {
 }
 
 impl SessionEntry {
-    fn new(id: SessionId, peer_addr: SocketAddr, now_ms: u64, queue_capacity: usize) -> Self {
+    fn new(
+        id: SessionId,
+        peer_addr: SocketAddr,
+        route: SessionRoute,
+        now_ms: u64,
+        queue_capacity: usize,
+    ) -> Self {
         let cap = queue_capacity.max(1);
         Self {
             id,
@@ -63,8 +80,9 @@ impl SessionEntry {
             player_id: None,
             connected_at_ms: now_ms,
             last_seen_ms: now_ms,
-            inbound: VecDeque::with_capacity(cap.min(64)),
-            outbound: VecDeque::with_capacity(cap.min(64)),
+            route,
+            inbound: VecDeque::new(),
+            outbound: VecDeque::new(),
             queue_capacity: cap,
             dropped_inbound: 0,
             dropped_outbound: 0,
@@ -121,10 +139,52 @@ pub struct ConnectionTable {
     fair_quantum: usize,
     idle_timeout_ms: u64,
     sessions: HashMap<SessionId, SessionEntry>,
-    by_addr: HashMap<SocketAddr, SessionId>,
+    by_addr: HashMap<(SessionRoute, SocketAddr), SessionId>,
     ip_counts: HashMap<IpAddr, u32>,
     ready_ring: VecDeque<SessionId>,
     metrics: TransportMetrics,
+    queue_byte_limit: Option<usize>,
+    queued_bytes: usize,
+}
+
+fn frame_queue_bytes(frame: &WireFrame) -> usize {
+    frame.payload.len().saturating_add(size_of::<WireFrame>())
+}
+
+fn drain_outbound_frames(
+    entry: &mut SessionEntry,
+    count: usize,
+    queued_bytes: &mut usize,
+) -> Vec<WireFrame> {
+    entry
+        .outbound
+        .drain(..count)
+        .inspect(|frame| *queued_bytes -= frame_queue_bytes(frame))
+        .collect()
+}
+
+fn prepare_queued_frame(
+    frame: WireFrame,
+    queued_bytes: &mut usize,
+    limit: Option<usize>,
+) -> ComfortResult<WireFrame> {
+    let total = queued_bytes
+        .checked_add(frame_queue_bytes(&frame))
+        .filter(|&total| limit.is_none_or(|limit| total <= limit))
+        .ok_or_else(|| {
+            ComfortError::overloaded("shared transport frame queue byte budget reached")
+        })?;
+    let frame = if limit.is_some() {
+        // Detach slices from receive buffers and caller-owned backing storage.
+        WireFrame {
+            channel: frame.channel,
+            payload: Bytes::copy_from_slice(&frame.payload),
+        }
+    } else {
+        frame
+    };
+    *queued_bytes = total;
+    Ok(frame)
 }
 
 impl ConnectionTable {
@@ -148,12 +208,32 @@ impl ConnectionTable {
             ip_counts: HashMap::new(),
             ready_ring: VecDeque::new(),
             metrics: TransportMetrics::default(),
+            queue_byte_limit: None,
+            queued_bytes: 0,
         }
     }
 
-    /// Admits a new connection if within global and per-IP connection quotas.
+    pub(crate) fn with_queue_byte_limit(mut self, limit: usize) -> Self {
+        self.queue_byte_limit = Some(limit);
+        self
+    }
+
+    pub(crate) fn queued_bytes(&self) -> usize {
+        self.queued_bytes
+    }
+
+    /// Admits a manually managed connection within global and per-IP connection quotas.
     pub fn admit(&mut self, peer_addr: SocketAddr, now_ms: u64) -> ComfortResult<SessionId> {
-        if let Some(&existing) = self.by_addr.get(&peer_addr) {
+        self.admit_on(SessionRoute::External, peer_addr, now_ms)
+    }
+
+    pub(crate) fn admit_on(
+        &mut self,
+        route: SessionRoute,
+        peer_addr: SocketAddr,
+        now_ms: u64,
+    ) -> ComfortResult<SessionId> {
+        if let Some(&existing) = self.by_addr.get(&(route, peer_addr)) {
             return Ok(existing);
         }
         if self.sessions.len() >= self.max_connections {
@@ -162,7 +242,7 @@ impl ConnectionTable {
                 "global transport connection limit reached",
             ));
         }
-        let ip = peer_addr.ip();
+        let ip = peer_addr.ip().to_canonical();
         let current_ip_count = self.ip_counts.get(&ip).copied().unwrap_or(0);
         if current_ip_count >= self.max_per_ip {
             self.metrics.rejected_quota_total += 1;
@@ -177,18 +257,28 @@ impl ConnectionTable {
 
         self.sessions.insert(
             id,
-            SessionEntry::new(id, peer_addr, now_ms, self.queue_capacity),
+            SessionEntry::new(id, peer_addr, route, now_ms, self.queue_capacity),
         );
-        self.by_addr.insert(peer_addr, id);
+        self.by_addr.insert((route, peer_addr), id);
         self.ip_counts.insert(ip, current_ip_count + 1);
         self.metrics.accepted_total += 1;
         self.metrics.active_sessions = self.sessions.len();
         Ok(id)
     }
 
-    /// Looks up a session ID by remote socket address.
+    /// Looks up a manually admitted session by remote socket address. If only listener sessions
+    /// match, returns the earliest admitted active session for that address.
     pub fn session_by_addr(&self, peer_addr: &SocketAddr) -> Option<SessionId> {
-        self.by_addr.get(peer_addr).copied()
+        self.by_addr
+            .get(&(SessionRoute::External, *peer_addr))
+            .copied()
+            .or_else(|| {
+                self.sessions
+                    .values()
+                    .filter(|entry| entry.peer_addr == *peer_addr)
+                    .map(|entry| entry.id)
+                    .min_by_key(|id| id.get())
+            })
     }
 
     /// Marks a session as authenticated and binds an optional [`PlayerId`].
@@ -235,7 +325,14 @@ impl ConnectionTable {
             ));
         }
         let was_empty = entry.inbound.is_empty();
-        entry.inbound.push_back(frame);
+        match prepare_queued_frame(frame, &mut self.queued_bytes, self.queue_byte_limit) {
+            Ok(frame) => entry.inbound.push_back(frame),
+            Err(err) => {
+                entry.dropped_inbound += 1;
+                self.metrics.inbound_backpressure_drops += 1;
+                return Err(err);
+            }
+        }
         if was_empty {
             self.ready_ring.push_back(session_id);
         }
@@ -247,7 +344,25 @@ impl ConnectionTable {
     /// Every ready session gets up to `fair_quantum` frames popped per rotation so a flooding peer
     /// cannot starve normal players.
     pub fn poll_fair_inbound(&mut self, max_frames: usize) -> Vec<SessionEnvelope> {
-        let mut out = Vec::with_capacity(max_frames.min(256));
+        if self.ready_ring.is_empty() || max_frames == 0 {
+            return Vec::new();
+        }
+        let mut out = Vec::with_capacity(
+            max_frames
+                .min(self.ready_ring.len().saturating_mul(self.fair_quantum))
+                .min(256),
+        );
+        self.poll_fair_inbound_into(&mut out, max_frames);
+        out
+    }
+
+    /// Drains up to `max_frames` fair-scheduled inbound frames into caller-owned `out` buffer
+    /// so steady-state engine ticks incur zero vector allocations.
+    pub fn poll_fair_inbound_into(&mut self, out: &mut Vec<SessionEnvelope>, max_frames: usize) {
+        out.clear();
+        if self.ready_ring.is_empty() || max_frames == 0 {
+            return;
+        }
         let mut rotations = self.ready_ring.len();
 
         while out.len() < max_frames && rotations > 0 {
@@ -262,6 +377,7 @@ impl ConnectionTable {
             let budget = self.fair_quantum.min(max_frames - out.len());
             for _ in 0..budget {
                 if let Some(frame) = entry.inbound.pop_front() {
+                    self.queued_bytes -= frame_queue_bytes(&frame);
                     out.push(SessionEnvelope {
                         session_id,
                         peer_addr,
@@ -276,7 +392,6 @@ impl ConnectionTable {
                 rotations = rotations.max(1);
             }
         }
-        out
     }
 
     /// Enqueues an outbound frame destined for `session_id`.
@@ -285,6 +400,13 @@ impl ConnectionTable {
             .sessions
             .get_mut(&session_id)
             .ok_or_else(|| ComfortError::not_found("session not found"))?;
+        if matches!(entry.route, SessionRoute::Udp(_))
+            && frame.payload.len() > UDP_PACKET_BYTES - FRAME_HEADER_LEN
+        {
+            return Err(ComfortError::limit_exceeded(
+                "outbound frame exceeds UDP packet size",
+            ));
+        }
         if entry.outbound.len() >= entry.queue_capacity {
             entry.dropped_outbound += 1;
             self.metrics.outbound_backpressure_drops += 1;
@@ -292,7 +414,14 @@ impl ConnectionTable {
                 "per-session outbound queue full (slow consumer)",
             ));
         }
-        entry.outbound.push_back(frame);
+        match prepare_queued_frame(frame, &mut self.queued_bytes, self.queue_byte_limit) {
+            Ok(frame) => entry.outbound.push_back(frame),
+            Err(err) => {
+                entry.dropped_outbound += 1;
+                self.metrics.outbound_backpressure_drops += 1;
+                return Err(err);
+            }
+        }
         Ok(())
     }
 
@@ -302,7 +431,7 @@ impl ConnectionTable {
             return Vec::new();
         };
         let n = max_frames.min(entry.outbound.len());
-        entry.outbound.drain(..n).collect()
+        drain_outbound_frames(entry, n, &mut self.queued_bytes)
     }
 
     /// Drains up to `max_per_session` outbound frames across all sessions with pending data.
@@ -310,11 +439,27 @@ impl ConnectionTable {
         &mut self,
         max_per_session: usize,
     ) -> Vec<(SocketAddr, Vec<WireFrame>)> {
+        self.drain_outbound_matching(max_per_session, |_| true)
+    }
+
+    pub(crate) fn drain_listener_outbound(
+        &mut self,
+        route: SessionRoute,
+        max_per_session: usize,
+    ) -> Vec<(SocketAddr, Vec<WireFrame>)> {
+        self.drain_outbound_matching(max_per_session, |entry| entry.route == route)
+    }
+
+    fn drain_outbound_matching(
+        &mut self,
+        max_per_session: usize,
+        matches: impl Fn(&SessionEntry) -> bool,
+    ) -> Vec<(SocketAddr, Vec<WireFrame>)> {
         let mut out = Vec::new();
         for entry in self.sessions.values_mut() {
-            if !entry.outbound.is_empty() {
+            if !entry.outbound.is_empty() && matches(entry) {
                 let n = max_per_session.min(entry.outbound.len());
-                let frames: Vec<WireFrame> = entry.outbound.drain(..n).collect();
+                let frames = drain_outbound_frames(entry, n, &mut self.queued_bytes);
                 out.push((entry.peer_addr, frames));
             }
         }
@@ -323,14 +468,28 @@ impl ConnectionTable {
 
     /// Removes and returns a session entry, decrementing per-IP quotas cleanly.
     pub fn disconnect(&mut self, session_id: SessionId) -> Option<SessionEntry> {
+        let entry = self.remove_session(session_id)?;
+        if !entry.inbound.is_empty() {
+            self.ready_ring.retain(|&ready| ready != session_id);
+        }
+        Some(entry)
+    }
+
+    fn remove_session(&mut self, session_id: SessionId) -> Option<SessionEntry> {
         let mut entry = self.sessions.remove(&session_id)?;
         if entry.state == ConnectionState::Authenticated {
             self.metrics.authenticated_sessions =
                 self.metrics.authenticated_sessions.saturating_sub(1);
         }
         entry.state = ConnectionState::Closed;
-        self.by_addr.remove(&entry.peer_addr);
-        let ip = entry.peer_addr.ip();
+        self.by_addr.remove(&(entry.route, entry.peer_addr));
+        self.queued_bytes -= entry
+            .inbound
+            .iter()
+            .chain(&entry.outbound)
+            .map(frame_queue_bytes)
+            .sum::<usize>();
+        let ip = entry.peer_addr.ip().to_canonical();
         if let Some(count) = self.ip_counts.get_mut(&ip) {
             *count = count.saturating_sub(1);
             if *count == 0 {
@@ -343,17 +502,40 @@ impl ConnectionTable {
 
     /// Disconnects all sessions idle longer than `idle_timeout_ms`.
     pub fn reap_idle(&mut self, now_ms: u64) -> Vec<SessionId> {
-        let expired: Vec<SessionId> = self
+        let idle_timeout_ms = self.idle_timeout_ms;
+        let expired = self.disconnect_matching(|entry| {
+            now_ms.saturating_sub(entry.last_seen_ms) > idle_timeout_ms
+        });
+        self.metrics.idle_reaped_total += expired.len() as u64;
+        expired
+    }
+
+    pub(crate) fn reap_listener_idle(&mut self, route: SessionRoute, now_ms: u64) {
+        let idle_timeout_ms = self.idle_timeout_ms;
+        let expired = self.disconnect_matching(|entry| {
+            entry.route == route && now_ms.saturating_sub(entry.last_seen_ms) > idle_timeout_ms
+        });
+        self.metrics.idle_reaped_total += expired.len() as u64;
+    }
+
+    pub(crate) fn disconnect_listener(&mut self, route: SessionRoute) {
+        self.disconnect_matching(|entry| entry.route == route);
+    }
+
+    fn disconnect_matching(&mut self, matches: impl Fn(&SessionEntry) -> bool) -> Vec<SessionId> {
+        let ids: Vec<_> = self
             .sessions
             .values()
-            .filter(|e| now_ms.saturating_sub(e.last_seen_ms) > self.idle_timeout_ms)
-            .map(|e| e.id)
+            .filter(|entry| matches(entry))
+            .map(|entry| entry.id)
             .collect();
-        for id in &expired {
-            self.disconnect(*id);
-            self.metrics.idle_reaped_total += 1;
+        for &id in &ids {
+            self.remove_session(id);
         }
-        expired
+        if !ids.is_empty() {
+            self.ready_ring.retain(|id| self.sessions.contains_key(id));
+        }
+        ids
     }
 
     /// Borrows a session entry by ID.

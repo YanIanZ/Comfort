@@ -47,6 +47,23 @@ async fn main() -> ComfortResult<()> {
 }
 ```
 
+## Generate a standalone native module project
+
+From the Comfort source checkout, pass the checkout path to the CLI so Cargo can use
+the local SDK before the prerelease is published.
+
+```sh
+# Scaffold minimal, sandbox (2D world + ComfortScript), or https-gateway (TLS 1.3 + Shield)
+cargo run --locked -p comfort-cli -- new ../demo-world --sdk-path . --template minimal
+cargo run --locked -p comfort-cli -- config check ../demo-world/comfort.toml
+cargo run --locked -p comfort-cli -- doctor ../demo-world/comfort.toml
+cargo run --locked -p comfort-cli -- firewall-plan ../demo-world/comfort.toml
+cd ../demo-world
+cargo run
+```
+
+The generated project loads `comfort.toml` via `DeploymentConfig::load_from_path` (enforcing `[resource_budget]` admission caps), registers a Rust module or gateway, executes a verified smoke step, and shuts down cleanly. Pass `--template sandbox` or `--template https-gateway` to scaffold gameplay or TLS 1.3 gateway projects. From a source checkout, run `cargo doc -p comfort --all-features --open` for the public SDK reference.
+
 ## Running the Built-In Examples
 
 ```bash

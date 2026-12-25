@@ -1,0 +1,15 @@
+# Comfort 1.1.0-beta.2 LoadLab Qualification (2026-12-24T18:36:45Z)
+# Host: Apple M2 Docker Linux ARM64 (aarch64-unknown-linux-gnu, --network none, --cpus 4, --memory 768m, nofile=16384)
+# Command: comfort-loadlab 5000 10 --loopback-sources
+inbound_drops=0 outbound_drops=0 first_error=none
+clients=100 peak_sessions=100 responses=4998 errors=0 admission_rejections=0          elapsed_s=10.20 payload_bytes_per_sec=23521 tick_p99_us=207          sqlite_p99_us=725 peak_rss_kib=6028 peak_cpu_pct=11.1
+inbound_drops=0 outbound_drops=0 first_error=none
+clients=250 peak_sessions=250 responses=12348 errors=0 admission_rejections=0          elapsed_s=10.20 payload_bytes_per_sec=58115 tick_p99_us=443          sqlite_p99_us=1351 peak_rss_kib=9036 peak_cpu_pct=17.0
+inbound_drops=0 outbound_drops=0 first_error=none
+clients=500 peak_sessions=500 responses=24395 errors=0 admission_rejections=0          elapsed_s=10.20 payload_bytes_per_sec=114799 tick_p99_us=886          sqlite_p99_us=1474 peak_rss_kib=13404 peak_cpu_pct=24.6
+inbound_drops=0 outbound_drops=0 first_error=none
+clients=1000 peak_sessions=1000 responses=47480 errors=0 admission_rejections=0          elapsed_s=10.20 payload_bytes_per_sec=223424 tick_p99_us=2786          sqlite_p99_us=6429 peak_rss_kib=22292 peak_cpu_pct=36.8
+inbound_drops=0 outbound_drops=0 first_error=none
+clients=2500 peak_sessions=2500 responses=119334 errors=0 admission_rejections=0          elapsed_s=10.20 payload_bytes_per_sec=561842 tick_p99_us=3883          sqlite_p99_us=1288 peak_rss_kib=48124 peak_cpu_pct=56.1
+inbound_drops=0 outbound_drops=0 first_error=none
+clients=5000 peak_sessions=5000 responses=237421 errors=0 admission_rejections=0          elapsed_s=10.20 payload_bytes_per_sec=1117749 tick_p99_us=5821          sqlite_p99_us=308 peak_rss_kib=92672 peak_cpu_pct=74.5

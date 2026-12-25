@@ -2,12 +2,12 @@
 
 | Task | Owner | Status | Changed files | Commit reference | Evidence and next action |
 | --- | --- | --- | --- | --- | --- |
-| H0.1 Baseline | Codex | REVIEW | `docs/audits/`, `docs/benchmarks/` | Base `cf39f3d` | Architecture and security snapshots plus five raw benchmark trials. Review per-file provenance and API compatibility. |
+| H0.1 Baseline | Codex | REVIEW | `docs/audits/`, `docs/benchmarks/` | Base `cf39f3d` | Architecture and security snapshots plus five raw benchmark trials. The 12-crate API comparison passed at PR #6. Initial-import source provenance remains under review. |
 | H1.1 Hosted failure diagnosis | Codex | VERIFIED | This ledger | Base `cf39f3d` | CI run 51542728983 cancelled the macos-14 job while other available jobs passed. GitHub did not provide that cancelled job's log. Security run 51542729027 failed to resolve two action pins. Release run 51542731162 failed to resolve its provenance pin in Windows setup and cancelled three other jobs. |
-| H1.2 CI and supply chain repairs | Codex | REVIEW | `.github/workflows/`, `Cargo.toml`, `Cargo.lock`, `fuzz/Cargo.lock`, `docs/book.toml`, security TLS and testkit | `0f6380c` | On newer main runs, the lint gate stopped at obsolete mdBook config and cargo-deny stopped on two advisories. Four platform and live PostgreSQL jobs passed on that earlier revision. Candidate requires hosted runs. |
-| H2.1 Session hardening | Codex | REVIEW | `crates/comfort-security/src/{auth,lib}.rs` | `b73a8ed` | Workspace all-feature suite passed locally, including concurrent rotation, TLS and RBAC. Hosted CI pending. |
-| H7.1 Writable WAL recovery | Codex | REVIEW | `crates/comfort-storage/src/lib.rs` | `f119ba4` | Targeted storage suite passed reopen, continued writing, second recovery, complete corruption refusal, single-writer locking and writer exit without destructors. Disk-full and external kill tests remain open. |
-| H13.1 Release workflow | Codex | REVIEW | `.github/workflows/release.yml` | `0f6380c` | Validate locked same-runner rebuild equality, SBOM, checksums and tag-only attestations on hosted matrix. |
+| H1.2 CI and supply chain repairs | Codex | VERIFIED | `.github/workflows/`, `Cargo.toml`, `Cargo.lock`, `fuzz/Cargo.lock`, `docs/book.toml`, security TLS and testkit | `0f6380c` | On newer main runs, the lint gate stopped at obsolete mdBook config and cargo-deny stopped on two advisories. PR #6 passed hosted CI, security and four-target release rehearsal at `17d9b8e`. Tagged attestation remains pending. |
+| H2.1 Session hardening | Codex | VERIFIED | `crates/comfort-security/src/{auth,lib}.rs` | `b73a8ed` | Workspace tests and PR #6 CI passed, including concurrent rotation, TLS and RBAC. Deployment-wide qualification remains open. |
+| H7.1 Writable WAL recovery | Codex | VERIFIED LOCALLY | `crates/comfort-storage/src/lib.rs` | `f119ba4` | Targeted storage suite passed reopen, continued writing, second recovery, complete corruption refusal, single-writer locking and writer exit without destructors. External process-kill coverage passed at `7b25867`. Disk-full coverage remains open. |
+| H13.1 Release workflow | Codex | REVIEW | `.github/workflows/release.yml` | `0f6380c` | PR #6 reproduced both binaries on four hosted targets and all sixteen downloaded artifact checksums matched. Tagged signing remains pending. |
 
 Hosted runs: [initial CI](https://github.com/YanIanZ/Comfort/actions/runs/51542728983), [initial security](https://github.com/YanIanZ/Comfort/actions/runs/51542729027), [initial release](https://github.com/YanIanZ/Comfort/actions/runs/51542731162), [latest baseline CI](https://github.com/YanIanZ/Comfort/actions/runs/51544303833), [latest baseline security](https://github.com/YanIanZ/Comfort/actions/runs/51544303864).
 
@@ -26,3 +26,98 @@ Hosted runs: [initial CI](https://github.com/YanIanZ/Comfort/actions/runs/515427
 [Draft PR #6](https://github.com/YanIanZ/Comfort/pull/6) opened with owner approval. Run [51581801286](https://github.com/YanIanZ/Comfort/actions/runs/51581801286) passed the full Cargo audit and history secret scan. Its dependency-diff job failed because the GitHub dependency-review endpoint returned HTTP 403. The repair reports package additions and removals from both committed Cargo lockfiles and applies the advisory, license, bans and registry policy to both resulting graphs. The fuzz-only libFuzzer dependency includes an NCSA-licensed LLVM component, allowed for that exact version.
 
 Local release and container results are recorded in the [distribution audit](../audits/RELEASE_QUALIFICATION.md). Tagged attestation is still pending owner authorization for a release tag.
+
+
+## Alpha.2 synchronization
+
+[PR #6](https://github.com/YanIanZ/Comfort/pull/6) is merged. [PR #2](https://github.com/YanIanZ/Comfort/pull/2) and [PR #5](https://github.com/YanIanZ/Comfort/pull/5) passed the updated dependency and fuzz-lockfile policy before merge. PRs #1 and #3 failed the Rust 1.89 compatibility check. PR #4 added a second password-hash version while the implementation continued to use the version selected by Argon2. Those three PRs were closed. The remote branches are `main`, `1.0.0` (the `v1.0.0` release), `1.1.0` (the Alpha.1 development line), and `fix/alpha2-tls-gateway-qualification` (draft PR #7).
+
+- Main `2dd175b`: [CI](https://github.com/YanIanZ/Comfort/actions/runs/51585420333) and [Security & Supply Chain Audit](https://github.com/YanIanZ/Comfort/actions/runs/51585420387) passed. The [four-platform release rehearsal](https://github.com/YanIanZ/Comfort/actions/runs/51586950003) passed on the same revision. Tagged attestation requires an approved tag.
+- [Draft PR #7](https://github.com/YanIanZ/Comfort/pull/7) contains the earlier Alpha.2 candidate at `37adb73`. The later local Alpha.2 implementation at `134464d` has separate evidence below. Source commits below identify the code tested. See the [performance baseline](../audits/PERFORMANCE_BASELINE.md) for the 12-pair comparison.
+
+| Task | Owner | Status | Changed files | Commit | Test evidence and open work |
+| --- | --- | --- | --- | --- | --- |
+| H2/H3 gateway, ACME and WSS | Codex + Antigravity | VERIFIED LOCALLY | `adapters/http/src/{lib,acme}.rs`, `adapters/http/tests/acme_and_wss_lifecycle.rs`, `crates/comfort-security/src/{auth,tls,lib}.rs`, `crates/comfort-core/src/config.rs` | `134464d` | Verified PR #7 hosted CI (`51588256009`), Security (`51588256149`), and Release (`51588322637`) at `37adb73`, then completed full RFC 8555 ACME HTTP-01 & TLS-ALPN-01 issuance/renewal, multi-domain SNI rotation, `0600` key persistence, `wss://` WebSocket upgrades, `max_response_body_bytes`, and `ResourceBudgetConfig` + Argon2id PHC bounds. |
+| H4 isolated firewall & IPv4/IPv6 Shield | Codex + Antigravity | VERIFIED LOCALLY | `crates/comfort-security/src/{firewall,shield,metrics,lib}.rs` | `134464d` | Verified IPv4, IPv4-mapped IPv6, IPv6 `/64` rotation limits, adaptive pre-auth throttling, session protection, and isolated Docker Linux (`--network none --cap-add NET_ADMIN`) dual-stack `nft -c -f`, dynamic timeout element insertion, reapply, sentinel table survival, and rollback. |
+| H5 ENet 1.3 wire interop & loss/jitter | Codex + Antigravity | VERIFIED LOCALLY | `adapters/enet/src/{lib,reference_wire}.rs`, `adapters/enet/tests/{enet_reference_probe.c,reference_enet.rs}` | `134464d` | Verified protocol separation on `EnetEndpoint` (`0x4345` cookie UDP) + 20% loss/25ms jitter/backoff/fair-drain/reconnect, and verified pure-Rust `Enet13Host` completing live 3-way handshake, reliable/unreliable bidirectional messaging, and clean disconnect with compiled C `libenet 1.3.18`. |
+
+## Production qualification continuation
+
+### Hosted state and review
+
+- [PR #6](https://github.com/YanIanZ/Comfort/pull/6) merged as `3eb5d27` from `17d9b8e`. Reviewed its 39-file diff, including both dependency locks, session authentication and atomic rotation, WAL recovery and write failure handling, workflow permissions and action pins, release checksums and artifact provenance, and regression tests. Its [CI](https://github.com/YanIanZ/Comfort/actions/runs/51582664981), [security audit](https://github.com/YanIanZ/Comfort/actions/runs/51582664868), and [release rehearsal](https://github.com/YanIanZ/Comfort/actions/runs/51582664889) passed. The attestation job skipped. The posted review comment records that Copilot could not review, so independent review remains outstanding.
+- Main and draft PR #7 remained the latest successful hosted revisions at the time of review. The native test matrices also ran the executable smoke step on Linux x64, Linux ARM64, macOS ARM64 and Windows x64. PR #7 is the only open PR. There are zero open Dependabot PRs. The detailed closed and merged disposition is above.
+- The first public source commit is a single initial import. The top-level Apache-2.0 permission and registry policy are recorded. Authorship of each imported file needs supporting source history or an owner provenance record.
+- The effective branch-rules endpoint returned zero rules for main and the classic branch-protection endpoint returned HTTP 404. Owner policy activation and approved tagged attestation remain distinct gates.
+
+### Local candidates
+
+| Milestone | Source | Verification | Outstanding |
+| --- | --- | --- | --- |
+| H2–H5 | `134464d` | On Apple Silicon, ran `cargo test -p comfort-adapter-http -p comfort-adapter-enet -p comfort-security --locked -- --nocapture`. The local ACME CA and real libenet 1.3.18 probe both ran. The prior isolated dual-stack nftables exercise applies to the unchanged planner. | Hosted verification at this SHA, whole-deployment resource qualification, and staging provider checks. |
+| H6 | `7b25867` | The full workspace suite passed, including serial versus parallel movement and event-order equivalence. Inbound frame batches and spatial query output can reuse caller-owned buffers. | The original local Shield rewrite failed to compile because it removed public engine types. It is preserved in the original checkout. This candidate uses the Alpha.2 Shield implementation. The [controlled comparison](../audits/PERFORMANCE_BASELINE.md#alpha3-controlled-comparison) measured 8.67 µs median tick p99 and 33.61M Shield checks/s. The minimal binary measured 487,840 bytes. |
+| H7 | `7b25867` | Forced writer termination verified committed WAL and SQLite data, SQLite rollback of an open SQL transaction, and receipt replay. A fresh PostgreSQL 16 fixture passed first-write CAS races, concurrent first credits, TLS certificate checks, backend termination, reconnect, and receipt replay. | Disk-full, service restart, backups, restore, and production database acceptance. |
+| H1/H12 | `7b25867` | Workspace all-feature tests, strict all-target Clippy, Rust 1.89 workspace check, Rustdoc, both RustSec lockfile audits, and cargo-deny passed locally. | Hosted workflows and final target matrix. |
+
+### Additional storage and focused local branches
+
+| Milestone | Source | Verified evidence and open work |
+| --- | --- | --- |
+| H7 | `f3e1ef1` | SQLite now synchronizes disk commits in FULL mode. The process-kill test reopens the database, confirms rollback of the interrupted transaction, restores a consistent snapshot and replays the committed receipt. PostgreSQL 16.13 also passed immediate server restart and `pg_dump` / `pg_restore` validation of balance, receipt count and CAS version. Disk capacity failure and production storage acceptance remain open. |
+| H7 | `94f9cdf` | Receipt replay checks operation, accounts, and amount across embedded WAL, SQLite, and PostgreSQL. The SQLite adapter rejects out-of-range account IDs consistently for reads and writes. All-feature workspace tests, doc tests and strict Clippy passed. |
+| H8/H11 | `1b16fe3` on `feat/comfort-1.1-sdk-cli` | The CLI generated and validated a standalone minimal Rust module project, which compiled offline and ran an engine tick. A second scaffold attempt rejected an existing directory. ComfortScript and Luau tests and strict Clippy passed. The wasmi/Wasmtime documentation comparison precedes runtime measurement and selection. |
+| H10 | `e85361d` on `feat/comfort-1.1-loadlab` | The macOS single-source scenario stopped at the 100-client tier with 16 active sessions and 84 rejected clients. The per-IP quota was preserved. The Rust 1.89 Linux ARM64 container retained 16 connections per source IP, used eight clients per isolated loopback source, and passed every ten-second tier through 5,000 simultaneous sessions with zero errors and quota rejections. The last tier recorded 237,399 validated replies, 10.18 ms tick p99, 1.34 ms SQLite checkpoint p99, and 93,828 KiB sampled RSS. The 30-second rerun also passed all six tiers. At 5,000 concurrent sessions it verified 737,387 replies with zero errors or admission rejections, 6.35 ms tick p99, 1.34 ms SQLite p99, 94,996 KiB sampled RSS, and 79.7% sampled process CPU. See `587195f` for both Linux runs and reproduction commands. |
+| H12/H13 | `c8a6208` on `fix/comfort-1.1-package-qualification` | Cargo packaged and verified all 12 crates through its local staging registry. All archives include Apache-2.0 text. The facade archive includes its integration test and fixture, and all four integration cases passed in the working tree. The local mdBook and Rustdoc bundle built with `.nojekyll`. |
+| H9/H13 | Hosted PR #7 at `37adb73` | Downloaded all four artifacts from [the release rehearsal](https://github.com/YanIanZ/Comfort/actions/runs/51588322637) and verified the 16 SHA-256 entries. Both binaries passed smoke tests on Apple Silicon and on Ubuntu 24.04 ARM64 inside a container with networking disabled. Linux x64 and Windows x64 native source smoke tests ran in CI. Signed tag provenance remains pending. |
+
+### Release gates status after RC.1
+
+- API compatibility: the RC candidate preserves the v1.0.0 public struct shapes through additive
+  deployment constructors. Full SemVer comparison against the published 1.0 crates remains open.
+- Plugin isolation: ComfortScript, Luau, WASM (wasmi), and subprocess sandboxes are integrated
+  and tested. Native Rust modules remain trusted in-process code by documented policy.
+- Remaining external gates: hosted CI/Security/Release/Pages workflows on the final RC commit,
+  branch protection, independent code review, longer soak tests, staging ACME provider, and
+  signed tag / publication provenance. All require explicit owner authorization.
+
+## Transport and API continuation
+
+| Milestone | Source | Verification |
+| --- | --- | --- |
+| H2/H4/H5 | `eb97e3a` | TCP and UDP share an enforced queued-frame byte allowance and per-IP quotas. Small frames release large backing buffers on admission. Queue charges are reclaimed by drain, idle expiry and shutdown. Tests verified mixed listeners and IPv4-mapped IPv6 quota accounting. |
+| H0 | `fa46f17`, `ecf089d` | Restored the v1.0.0 field layouts of `ComfortConfig`, `GatewayConfig` and `ShieldSnapshot`. Additive deployment and gateway constructors accept explicit limits, and the authenticated-session metrics remain available on the metrics endpoint. |
+| H1/H2/H3 | `eed2cea` | The local integration stacked the transport and API changes. Workspace tests, strict Clippy and Rust 1.89 checks passed. The ACME, HTTPS, HTTP/2 and WSS fixture passed on the updated gateway constructor. |
+
+Native Apple Silicon tests also exercised simultaneous TCP and UDP loopback clients
+on both IPv4 and IPv6. Outbound oversized UDP frames now return a size error before
+entering the queue.
+
+The isolated Linux ARM64 comparison ran `b5fbf0f` and `eb97e3a` sequentially in both
+orders using the same LoadLab fixture and diagnostics. All four runs passed through
+5,000 clients, with zero queue drops, client errors, or admission rejections. At
+5,000 sessions, baseline tick p99 was 4.42–4.86 ms and the queue-budget revision
+measured 5.41–14.94 ms. Both remained within the 40 ms laboratory threshold. Tick
+latency needs more repetitions and profiling before performance qualification.
+Earlier runs that overlapped other compilation stopped at 2,500 on the queue-budget
+revision and at 5,000 on the baseline. The instrumented baseline run recorded a
+TCP connect deadline and zero queue drops.
+
+[Raw Linux ARM64 comparison](../benchmarks/2026-12-24-transport-queue-linux-arm64.txt).
+
+## Integrated Alpha.3 candidate (feat/comfort-1.1-alpha3-integrated at df1f7d5)
+
+| Milestone | Source | Verified evidence and open work |
+| --- | --- | --- |
+| H2/H4/H5/H6/H7/H8/H10/H11/H12/H13 | df1f7d5 | Stacked fix/comfort-1.1-config-api (54c7e02) + feat/comfort-1.1-sdk-cli + fix/comfort-1.1-package-qualification + feat/comfort-1.1-loadlab + test/wal-forced-termination with union conflict resolution (workspace members, .dockerignore, Docker build context). LoadLab was migrated to the restored v1.0 API shape: DeploymentConfig::default() with explicit resource_budget.max_players_per_world, built via ComfortEngine::from_deployment so deployment-wide admission budgets apply to load tests. All 66 workspace tests pass, cargo fmt --check clean, cargo clippy --workspace --all-features --tests -- -D warnings clean. |
+| H6/H9 | df1f7d5 | Apple Silicon local benchmarks, 5 trials: tick p99 5.04-60.96 us (4 clean trials 5.04-6.83 us, first trial included a cold-cache outlier 60.96 us), Shield 21.1M-44.7M checks/s (4 warm trials 37.1M-44.7M, all above the 35M research target), FrameCodec 18.3M-50.4M fps, SoA AOI 6.66-14.78 us/query, SQLite tx p99 39.7-60.9 us. Minimal binary 487,840 bytes (<500 KiB), idle RSS 2,336 KiB (<3 MiB). |
+| H10 | df1f7d5 | LoadLab tiers and thresholds compile against the integrated candidate. The prior Linux ARM64 six-tier runs (587195f, e85361d) apply to the unchanged LoadLab engine path; re-running the harness on the integrated stack with hosted evidence is pending owner authorization. |
+| H8/H11 | 1b16fe3 merged | CLI scaffolding, ADR 0006 wasmi/Wasmtime evaluation, Luau bounds, scripting docs are part of the integrated candidate. WASM runtime measurement/selection remains open. |
+
+| H8 | feat/comfort-1.1-wasm-measure + plugin registry | Measured wasmi 2.0.6 vs Wasmtime 40.0.4 on identical fuel-metered guest work (Linux ARM64, 5 trials): wasmi 134 ns/call median warm, Wasmtime 26 ns/call; wasmi compiles 12x faster and uses 2.2x less steady RSS. ADR 0006 records the default candidate (wasmi) and opt-in backend (Wasmtime). Added adapters/lua/src/plugin.rs: bounded, deny-by-default PluginRegistry with manifest validation against operator grants, per-plugin hook budgets, registry-wide plugin/hook/output-byte limits, enable/disable lifecycle, and reclaiming unregister. 70/70 workspace tests pass, fmt and strict Clippy clean. Full isolation (process-level separation) and Comfort-specific WASM fuel/memory/forbidden-import/host-output integration tests remain open. |
+
+### Residual gates (unchanged from the per-branch ledger)
+
+- Hosted CI/Security/Release workflows on the integrated candidate (owner push/PR authorization).
+- Independent code review, branch protection, and signed tag provenance.
+- Staging ACME provider, host-level budget enforcement, longer soak tests, plugin isolation
+  completion, and the WASM runtime selection.

@@ -7,6 +7,23 @@
 //! - Validated configuration with environment overrides ([`config`])
 //! - Secret-redacting bounded structured logger ([`logging`])
 //! - Instance-owned typed registry and topological module lifecycle ([`module`])
+//!
+//! ## Examples
+//!
+//! ```
+//! use comfort_core::{DeploymentConfig, TypedRegistry, WorldId};
+//!
+//! let deployment = DeploymentConfig::from_toml_str(
+//!     "server_name = \"edge-node\"\n[resource_budget]\nmax_worlds = 16\n",
+//! )?;
+//! assert_eq!(deployment.config.server_name, "edge-node");
+//! assert_eq!(WorldId::parse("spawn_hub")?.as_str(), "SPAWN_HUB");
+//!
+//! let mut reg = TypedRegistry::new();
+//! reg.insert(42_u64);
+//! assert_eq!(reg.get::<u64>(), Some(&42));
+//! # Ok::<(), comfort_core::ComfortError>(())
+//! ```
 
 pub mod config;
 pub mod error;
@@ -15,8 +32,8 @@ pub mod logging;
 pub mod module;
 
 pub use config::{
-    ComfortConfig, EngineConfig, GatewayConfig, ShieldConfig, StorageConfig, TransportConfig,
-    WorldConfig,
+    ComfortConfig, DeploymentConfig, EngineConfig, GatewayConfig, GatewayLimits,
+    ResourceBudgetConfig, ShieldConfig, StorageConfig, TransportConfig, WorldConfig,
 };
 pub use error::{ComfortError, ComfortResult, ErrorKind};
 pub use ids::{
@@ -28,6 +45,75 @@ pub use module::{Module, ModuleManager, ModuleState, TypedRegistry};
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn legacy_config_struct_literals_keep_their_fields() {
+        use crate::{ComfortConfig, GatewayConfig};
+
+        let defaults = ComfortConfig::default();
+        let d = defaults.gateway;
+        let gateway = GatewayConfig {
+            public_bind: d.public_bind,
+            admin_bind: d.admin_bind,
+            allow_non_loopback_admin: d.allow_non_loopback_admin,
+            max_header_bytes: d.max_header_bytes,
+            max_headers: d.max_headers,
+            max_body_bytes: d.max_body_bytes,
+            max_ws_frame_bytes: d.max_ws_frame_bytes,
+            max_concurrent_requests: d.max_concurrent_requests,
+            handshake_timeout_ms: d.handshake_timeout_ms,
+            request_timeout_ms: d.request_timeout_ms,
+            idle_timeout_ms: d.idle_timeout_ms,
+            enable_hsts: d.enable_hsts,
+            allow_tls12: d.allow_tls12,
+            tls_cert_path: d.tls_cert_path,
+            tls_key_path: d.tls_key_path,
+            trusted_proxies: d.trusted_proxies,
+            cors_allowed_origins: d.cors_allowed_origins,
+        };
+        let config = ComfortConfig {
+            server_name: defaults.server_name,
+            engine: defaults.engine,
+            transport: defaults.transport,
+            gateway,
+            shield: defaults.shield,
+            world: defaults.world,
+            storage: defaults.storage,
+        };
+        assert_eq!(config, ComfortConfig::default());
+    }
+
+    #[test]
+    fn deployment_parser_preserves_config_and_requires_explicit_limit_consumers() {
+        use crate::{ComfortConfig, DeploymentConfig};
+
+        let raw = r#"
+            server_name = "integration"
+            [gateway]
+            max_headers = 12
+            max_response_body_bytes = 512
+            max_websocket_connections = 8
+            [resource_budget]
+            max_worlds = 2
+        "#;
+        let deployment = DeploymentConfig::from_toml_str(raw).expect("deployment config");
+        assert_eq!(deployment.config.server_name, "integration");
+        assert_eq!(deployment.config.gateway.max_headers, 12);
+        assert_eq!(deployment.gateway_limits.max_response_body_bytes, 512);
+        assert_eq!(deployment.gateway_limits.max_websocket_connections, 8);
+        assert_eq!(deployment.resource_budget.max_worlds, 2);
+        assert!(ComfortConfig::from_toml_str(raw).is_err());
+        assert!(
+            DeploymentConfig::from_toml_str("[gateway]\nmax_websocket_connections = 0").is_err()
+        );
+        assert_eq!(
+            ComfortConfig::from_toml_str("[gateway]\nmax_headers = 12")
+                .unwrap()
+                .gateway
+                .max_headers,
+            12,
+        );
+    }
+
     use super::*;
 
     #[test]

@@ -6,13 +6,13 @@ Flaky wall-clock `sleep` tests hide real race conditions. `comfort-testkit` prov
 - **`ManualClock`**: Deterministic millisecond clock (`advance(Duration)`, `now_ms()`).
 - **`DeterministicRng`**: Seeded SplitMix64 + Xoshiro256** PRNG reproducing identical random workloads across macOS, Linux, and Windows.
 - **`SimulatedNetwork`**: Virtual UDP datagram switch enforcing MTU limits, seeded packet loss (`loss_ppm`), base latency, and random jitter/reordering—used to prove `EnetEndpoint` reliable delivery recovers cleanly under 30% packet loss (`adapters/enet/src/lib.rs`).
-- **`FaultInjector`**: Injects deterministic periodic storage/network errors (`FaultInjector::every(7)`) to verify double-entry economy conservation under partial failures (`tests/integration/main.rs`).
+- **`FaultInjector`**: Injects deterministic periodic storage/network errors (`FaultInjector::every(7)`) to verify double-entry economy conservation under partial failures (`crates/comfort/tests/integration.rs`).
 
 ## Security & Bounded Load Verification Policy (S7)
 
 All load, malformed-packet, slow-client, and rate-limit tests in Comfort run **exclusively against local loopback (`127.0.0.1:0`) or in-memory state machines**. Never run stress tools against public or third-party hosts.
 
-Covered adversarial test scenarios (`tests/integration/main.rs` and per-crate unit suites):
+Covered adversarial test scenarios (`crates/comfort/tests/integration.rs` and per-crate unit suites):
 1. Oversized frame & WebSocket length declarations rejected from 8-byte header before reading payload bytes.
 2. Stalled TLS handshake (slowloris) terminated cleanly by `handshake_timeout_ms`.
 3. Client TLS SAN/hostname mismatch rejected (`wrong.example` vs `localhost`).

@@ -2,6 +2,8 @@
 //! X.509 certificate expiration monitoring, and ACME HTTP-01 / TLS-ALPN-01 challenge responder.
 
 use std::collections::HashMap;
+use std::fs::File;
+use std::io::Read;
 use std::path::Path;
 use std::sync::{Arc, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -13,15 +15,35 @@ use rcgen::{
 #[allow(deprecated)]
 use rustls::crypto::ring::default_provider;
 use rustls::crypto::CryptoProvider;
-use rustls::server::{ClientHello, ResolvesServerCert};
+use rustls::server::{ClientHello, ParsedCertificate, ResolvesServerCert};
 use rustls::sign::CertifiedKey;
 use rustls::{ClientConfig, RootCertStore, ServerConfig};
-use rustls_pki_types::{pem::PemObject, CertificateDer, PrivateKeyDer};
+use rustls_pki_types::{
+    pem::PemObject, CertificateDer, DnsName, PrivateKeyDer, PrivatePkcs8KeyDer, ServerName,
+};
 use sha2::{Digest, Sha256};
 use x509_parser::prelude::{FromDer, X509Certificate};
+use zeroize::Zeroizing;
 
 /// ALPN protocol identifier for RFC 8737 ACME TLS-ALPN-01 validation.
 pub const ALPN_ACME_TLS_1: &[u8] = b"acme-tls/1";
+
+const MAX_ACME_KEY_AUTHORIZATION_BYTES: usize = 256;
+const MAX_SNI_CERTIFICATES: usize = 128;
+const MAX_CERT_PEM_BYTES: usize = 256 * 1024;
+const MAX_KEY_PEM_BYTES: usize = 32 * 1024;
+
+fn validate_key_authorization(value: &str) -> ComfortResult<()> {
+    if value.is_empty()
+        || value.len() > MAX_ACME_KEY_AUTHORIZATION_BYTES
+        || !value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+    {
+        return Err(ComfortError::validation("invalid ACME key authorization"));
+    }
+    Ok(())
+}
 
 fn now_unix_secs() -> i64 {
     SystemTime::now()
@@ -102,12 +124,36 @@ pub fn generate_self_signed_pem(subject_alt_names: &[&str]) -> ComfortResult<(St
     Ok((cert.pem(), key_pair.serialize_pem()))
 }
 
+fn read_pem_file(path: &Path, limit: usize) -> ComfortResult<Zeroizing<Vec<u8>>> {
+    let file = File::open(path)
+        .map_err(|err| ComfortError::tls(format!("failed opening TLS PEM: {err}")))?;
+    let meta = file
+        .metadata()
+        .map_err(|err| ComfortError::tls(format!("failed inspecting TLS PEM: {err}")))?;
+    if !meta.is_file() || meta.len() > limit as u64 {
+        return Err(ComfortError::tls(
+            "TLS PEM must be a regular file within the size limit",
+        ));
+    }
+    let mut bytes = Zeroizing::new(Vec::new());
+    file.take(limit as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|err| ComfortError::tls(format!("failed reading TLS PEM: {err}")))?;
+    if bytes.len() > limit {
+        return Err(ComfortError::tls("TLS PEM exceeds size limit"));
+    }
+    Ok(bytes)
+}
+
 fn parse_certified_key_and_meta(
     cert_pem: &[u8],
     key_pem: &[u8],
     provider: &CryptoProvider,
     generation: u64,
 ) -> ComfortResult<(Arc<CertifiedKey>, CertificateMetadata)> {
+    if cert_pem.len() > MAX_CERT_PEM_BYTES || key_pem.len() > MAX_KEY_PEM_BYTES {
+        return Err(ComfortError::tls("TLS PEM exceeds size limit"));
+    }
     let certs = CertificateDer::pem_reader_iter(cert_pem)
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| ComfortError::tls(format!("failed parsing PEM certificate chain: {e}")))?;
@@ -187,13 +233,14 @@ impl AcmeChallengeStore {
                 "invalid ACME HTTP-01 token format",
             ));
         }
+        validate_key_authorization(key_authorization)?;
         let mut guard = match self.http_tokens.write() {
             Ok(g) => g,
             Err(p) => p.into_inner(),
         };
         let now = now_unix_secs();
         guard.retain(|_, v| v.expires_unix > now);
-        if guard.len() >= 256 {
+        if guard.len() >= 256 && !guard.contains_key(token) {
             return Err(ComfortError::limit_exceeded(
                 "ACME challenge store capacity (256) reached",
             ));
@@ -221,6 +268,15 @@ impl AcmeChallengeStore {
             .map(|e| e.key_authorization.clone())
     }
 
+    /// Removes a completed HTTP-01 challenge token immediately.
+    pub fn remove_http01(&self, token: &str) -> bool {
+        let mut guard = match self.http_tokens.write() {
+            Ok(g) => g,
+            Err(p) => p.into_inner(),
+        };
+        guard.remove(token).is_some()
+    }
+
     /// Generates and registers an RFC 8737 `acme-tls/1` validation certificate for `domain`.
     pub fn register_tls_alpn01(
         &self,
@@ -228,6 +284,10 @@ impl AcmeChallengeStore {
         key_authorization: &str,
         ttl_secs: u64,
     ) -> ComfortResult<()> {
+        validate_key_authorization(key_authorization)?;
+        let dns_name = rustls_pki_types::DnsName::try_from(domain)
+            .map_err(|_| ComfortError::validation("invalid ACME domain"))?;
+        let normalized_domain = dns_name.as_ref().to_ascii_lowercase();
         let digest = Sha256::digest(key_authorization.as_bytes());
         // ASN.1 DER OCTET STRING (tag 0x04, len 0x20 = 32 bytes) per RFC 8737 Section 3:
         let mut der_ext = Vec::with_capacity(34);
@@ -239,7 +299,7 @@ impl AcmeChallengeStore {
         let mut ext = CustomExtension::from_oid_content(&[1, 3, 6, 1, 5, 5, 7, 1, 31], der_ext);
         ext.set_criticality(true);
 
-        let mut params = CertificateParams::new(vec![domain.to_ascii_lowercase()])
+        let mut params = CertificateParams::new(vec![normalized_domain.clone()])
             .map_err(|e| ComfortError::tls(format!("invalid ACME domain: {e}")))?;
         params.custom_extensions.push(ext);
 
@@ -251,12 +311,13 @@ impl AcmeChallengeStore {
 
         #[allow(deprecated)]
         let provider = default_provider();
-        let (ck, _) = parse_certified_key_and_meta(
-            cert.pem().as_bytes(),
-            kp.serialize_pem().as_bytes(),
-            &provider,
-            1,
-        )?;
+        // rcgen signed this certificate with this exact key. The ACME critical
+        // extension is intentionally unsupported by ordinary WebPKI validation.
+        let signing_key = provider
+            .key_provider
+            .load_private_key(PrivatePkcs8KeyDer::from(kp.serialize_der()).into())
+            .map_err(|err| ComfortError::tls(format!("invalid ACME signing key: {err}")))?;
+        let ck = Arc::new(CertifiedKey::new(vec![cert.der().clone()], signing_key));
 
         let mut guard = match self.alpn_certs.write() {
             Ok(g) => g,
@@ -264,17 +325,26 @@ impl AcmeChallengeStore {
         };
         let now = now_unix_secs();
         guard.retain(|_, (_, exp)| *exp > now);
-        if guard.len() >= 128 {
+        if guard.len() >= 128 && !guard.contains_key(&normalized_domain) {
             return Err(ComfortError::limit_exceeded("ACME ALPN store full"));
         }
         guard.insert(
-            domain.to_ascii_lowercase(),
+            normalized_domain,
             (
                 ck,
                 now.saturating_add(i64::try_from(ttl_secs).unwrap_or(300)),
             ),
         );
         Ok(())
+    }
+
+    /// Removes a completed TLS-ALPN-01 challenge certificate immediately.
+    pub fn remove_tls_alpn01(&self, domain: &str) -> bool {
+        let mut guard = match self.alpn_certs.write() {
+            Ok(g) => g,
+            Err(p) => p.into_inner(),
+        };
+        guard.remove(&domain.to_ascii_lowercase()).is_some()
     }
 
     fn resolve_alpn01(&self, sni: &str) -> Option<Arc<CertifiedKey>> {
@@ -295,6 +365,7 @@ impl AcmeChallengeStore {
 pub struct TlsCertManager {
     provider: Arc<CryptoProvider>,
     active: RwLock<ActiveTlsSlot>,
+    domains: RwLock<HashMap<DnsName<'static>, ActiveTlsSlot>>,
     acme: Arc<AcmeChallengeStore>,
 }
 
@@ -315,6 +386,7 @@ impl TlsCertManager {
                 certified_key,
                 metadata,
             }),
+            domains: RwLock::new(HashMap::new()),
             acme,
         }))
     }
@@ -325,10 +397,8 @@ impl TlsCertManager {
         key_path: impl AsRef<Path>,
         acme: Arc<AcmeChallengeStore>,
     ) -> ComfortResult<Arc<Self>> {
-        let cert_bytes = std::fs::read(cert_path.as_ref())
-            .map_err(|e| ComfortError::tls(format!("failed reading TLS cert file: {e}")))?;
-        let key_bytes = std::fs::read(key_path.as_ref())
-            .map_err(|e| ComfortError::tls(format!("failed reading TLS key file: {e}")))?;
+        let cert_bytes = read_pem_file(cert_path.as_ref(), MAX_CERT_PEM_BYTES)?;
+        let key_bytes = read_pem_file(key_path.as_ref(), MAX_KEY_PEM_BYTES)?;
         Self::from_pem_bytes(&cert_bytes, &key_bytes, acme)
     }
 
@@ -340,19 +410,13 @@ impl TlsCertManager {
         cert_pem: &[u8],
         key_pem: &[u8],
     ) -> ComfortResult<CertificateMetadata> {
-        let next_gen = {
-            let guard = match self.active.read() {
-                Ok(g) => g,
-                Err(p) => p.into_inner(),
-            };
-            guard.metadata.reload_generation + 1
-        };
-        let (certified_key, metadata) =
-            parse_certified_key_and_meta(cert_pem, key_pem, &self.provider, next_gen)?;
-        let mut guard = match self.active.write() {
-            Ok(g) => g,
-            Err(p) => p.into_inner(),
-        };
+        let (certified_key, mut metadata) =
+            parse_certified_key_and_meta(cert_pem, key_pem, &self.provider, 1)?;
+        let mut guard = self
+            .active
+            .write()
+            .unwrap_or_else(|error| error.into_inner());
+        metadata.reload_generation = guard.metadata.reload_generation.saturating_add(1);
         guard.certified_key = certified_key;
         guard.metadata = metadata.clone();
         Ok(metadata)
@@ -364,10 +428,8 @@ impl TlsCertManager {
         cert_path: impl AsRef<Path>,
         key_path: impl AsRef<Path>,
     ) -> ComfortResult<CertificateMetadata> {
-        let cert_bytes = std::fs::read(cert_path.as_ref())
-            .map_err(|e| ComfortError::tls(format!("failed reading TLS cert file: {e}")))?;
-        let key_bytes = std::fs::read(key_path.as_ref())
-            .map_err(|e| ComfortError::tls(format!("failed reading TLS key file: {e}")))?;
+        let cert_bytes = read_pem_file(cert_path.as_ref(), MAX_CERT_PEM_BYTES)?;
+        let key_bytes = read_pem_file(key_path.as_ref(), MAX_KEY_PEM_BYTES)?;
         self.reload_from_pem_bytes(&cert_bytes, &key_bytes)
     }
 
@@ -378,6 +440,148 @@ impl TlsCertManager {
             Err(p) => p.into_inner(),
         };
         guard.metadata.clone()
+    }
+
+    /// Registers or rotates a certificate for an explicit DNS name on this listener.
+    ///
+    /// The leaf certificate must cover the name. The table accepts up to 128 names.
+    /// Unknown SNI continues to use the default certificate.
+    pub fn set_domain_certificate(
+        &self,
+        name: &str,
+        cert_pem: &[u8],
+        key_pem: &[u8],
+    ) -> ComfortResult<CertificateMetadata> {
+        let dns_name = DnsName::try_from(name)
+            .map_err(|_| ComfortError::validation("invalid TLS domain"))?
+            .to_lowercase_owned();
+        let (certified_key, mut metadata) =
+            parse_certified_key_and_meta(cert_pem, key_pem, &self.provider, 1)?;
+        certified_key
+            .end_entity_cert()
+            .and_then(ParsedCertificate::try_from)
+            .and_then(|parsed| {
+                rustls::client::verify_server_name(&parsed, &ServerName::DnsName(dns_name.clone()))
+            })
+            .map_err(|err| {
+                ComfortError::tls(format!(
+                    "TLS certificate does not cover configured SNI: {err}"
+                ))
+            })?;
+
+        let mut domains = self
+            .domains
+            .write()
+            .unwrap_or_else(|error| error.into_inner());
+        if let Some(existing) = domains.get(&dns_name) {
+            metadata.reload_generation = existing.metadata.reload_generation.saturating_add(1);
+        } else if domains.len() >= MAX_SNI_CERTIFICATES {
+            return Err(ComfortError::limit_exceeded(
+                "TLS domain certificate limit reached",
+            ));
+        }
+        domains.insert(
+            dns_name,
+            ActiveTlsSlot {
+                certified_key,
+                metadata: metadata.clone(),
+            },
+        );
+        Ok(metadata)
+    }
+
+    /// Removes a named certificate. Existing connections continue with their negotiated TLS session.
+    pub fn remove_domain_certificate(&self, name: &str) -> bool {
+        let Ok(name) = DnsName::try_from(name) else {
+            return false;
+        };
+        self.domains
+            .write()
+            .unwrap_or_else(|error| error.into_inner())
+            .remove(&name.to_lowercase_owned())
+            .is_some()
+    }
+
+    /// Reports the soonest leaf expiry among the default certificate and configured SNI names.
+    pub fn earliest_expiry_remaining_secs(&self, now_secs: i64) -> i64 {
+        let default_expiry = self
+            .active
+            .read()
+            .unwrap_or_else(|error| error.into_inner())
+            .metadata
+            .remaining_secs(now_secs);
+        self.domains
+            .read()
+            .unwrap_or_else(|error| error.into_inner())
+            .values()
+            .map(|slot| slot.metadata.remaining_secs(now_secs))
+            .fold(default_expiry, i64::min)
+    }
+
+    /// Returns metadata for a specific configured SNI domain, if registered.
+    pub fn domain_metadata(&self, name: &str) -> Option<CertificateMetadata> {
+        let dns_name = DnsName::try_from(name).ok()?.to_lowercase_owned();
+        self.domains
+            .read()
+            .unwrap_or_else(|error| error.into_inner())
+            .get(&dns_name)
+            .map(|slot| slot.metadata.clone())
+    }
+
+    /// Lists all configured SNI domain names in ascending lexicographical order.
+    pub fn configured_domains(&self) -> Vec<String> {
+        let mut out: Vec<String> = self
+            .domains
+            .read()
+            .unwrap_or_else(|error| error.into_inner())
+            .keys()
+            .map(|k| k.as_ref().to_owned())
+            .collect();
+        out.sort_unstable();
+        out
+    }
+
+    /// Evaluates [`CertExpiryStatus`] across the default certificate (`"<default>"`) and every SNI slot.
+    pub fn all_certificate_statuses(
+        &self,
+        now_secs: i64,
+    ) -> Vec<(String, CertificateMetadata, CertExpiryStatus)> {
+        let mut out = Vec::new();
+        let default_meta = self.metadata();
+        let default_status = default_meta.status_at(now_secs);
+        out.push(("<default>".to_owned(), default_meta, default_status));
+
+        let domains = self
+            .domains
+            .read()
+            .unwrap_or_else(|error| error.into_inner());
+        let mut named: Vec<(String, CertificateMetadata, CertExpiryStatus)> = domains
+            .iter()
+            .map(|(k, slot)| {
+                let st = slot.metadata.status_at(now_secs);
+                (k.as_ref().to_owned(), slot.metadata.clone(), st)
+            })
+            .collect();
+        named.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+        out.extend(named);
+        out
+    }
+
+    /// Reports the most urgent [`CertExpiryStatus`] across the default and all SNI certificates.
+    pub fn worst_expiry_status(&self, now_secs: i64) -> CertExpiryStatus {
+        fn rank(status: CertExpiryStatus) -> u8 {
+            match status {
+                CertExpiryStatus::Healthy => 0,
+                CertExpiryStatus::Warning => 1,
+                CertExpiryStatus::Critical => 2,
+                CertExpiryStatus::ExpiredOrNotYetValid => 3,
+            }
+        }
+        self.all_certificate_statuses(now_secs)
+            .into_iter()
+            .map(|(_, _, st)| st)
+            .max_by_key(|st| rank(*st))
+            .unwrap_or(CertExpiryStatus::Healthy)
     }
 
     /// Returns the shared [`AcmeChallengeStore`].
@@ -413,18 +617,28 @@ impl TlsCertManager {
 
 impl ResolvesServerCert for TlsCertManager {
     fn resolve(&self, client_hello: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
-        let asks_acme_alpn = client_hello
-            .alpn()
-            .map(|mut protos| protos.any(|p| p == ALPN_ACME_TLS_1))
-            .unwrap_or(false);
-
-        if asks_acme_alpn {
-            if let Some(sni) = client_hello.server_name() {
-                if let Some(acme_ck) = self.acme.resolve_alpn01(sni) {
-                    return Some(acme_ck);
-                }
+        if let Some(mut protocols) = client_hello.alpn() {
+            let first = protocols.next();
+            if first == Some(ALPN_ACME_TLS_1) && protocols.next().is_none() {
+                return client_hello
+                    .server_name()
+                    .and_then(|sni| self.acme.resolve_alpn01(sni));
             }
-            return None;
+            // An ACME certificate is only selected for a validation-only connection.
+            // If ACME is offered alongside HTTP, the configured HTTP ALPNs have priority.
+        }
+
+        if let Some(name) = client_hello
+            .server_name()
+            .and_then(|name| DnsName::try_from(name).ok())
+        {
+            let domains = self
+                .domains
+                .read()
+                .unwrap_or_else(|error| error.into_inner());
+            if let Some(slot) = domains.get(&name) {
+                return Some(Arc::clone(&slot.certified_key));
+            }
         }
 
         let guard = match self.active.read() {

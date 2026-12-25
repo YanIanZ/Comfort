@@ -4,7 +4,8 @@
 //! **Safety invariant**: Comfort NEVER modifies host kernel firewall rules automatically.
 
 use std::collections::HashMap;
-use std::net::IpAddr;
+use std::fmt::Write as _;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::Mutex;
 
 use comfort_core::{ComfortError, ComfortResult};
@@ -72,24 +73,40 @@ impl FirewallPlanner {
                 "dynamic_block_ttl_secs must be 10..=86400 (permanent bans disallowed)",
             ));
         }
+        if spec.https_allowed_origin_cidrs.len() > 256 {
+            return Err(ComfortError::config(
+                "HTTPS origin allowlist exceeds 256 CIDRs",
+            ));
+        }
         let mut origin_v4 = Vec::new();
+        let mut origin_v6 = Vec::new();
         for raw in &spec.https_allowed_origin_cidrs {
-            let _ = IpCidr::parse(raw)?;
-            if !raw.contains(':') {
-                origin_v4.push(raw.trim().to_owned());
+            match IpCidr::parse(raw)? {
+                IpCidr::V4 { network, mask } => {
+                    origin_v4.push(format!("{}/{}", Ipv4Addr::from(network), mask.count_ones()));
+                }
+                IpCidr::V6 { network, mask } => {
+                    origin_v6.push(format!("{}/{}", Ipv6Addr::from(network), mask.count_ones()));
+                }
             }
         }
 
-        let origin_rule = if origin_v4.is_empty() {
-            format!("        tcp dport {} ct state new accept", spec.https_port)
+        let port = spec.https_port;
+        let mut origin_rule = String::new();
+        for (family, origins) in [("ip", origin_v4), ("ip6", origin_v6)] {
+            if !origins.is_empty() {
+                let _ = writeln!(
+                    origin_rule,
+                    "        tcp dport {port} {family} saddr {{ {} }} accept",
+                    origins.join(", ")
+                );
+            }
+        }
+        if origin_rule.is_empty() {
+            let _ = write!(origin_rule, "        tcp dport {port} accept");
         } else {
-            format!(
-                "        tcp dport {} ip saddr {{ {} }} ct state new accept\n        tcp dport {} drop",
-                spec.https_port,
-                origin_v4.join(", "),
-                spec.https_port
-            )
-        };
+            let _ = write!(origin_rule, "        tcp dport {port} drop");
+        }
 
         let t = &spec.table_name;
         let ttl = spec.dynamic_block_ttl_secs;

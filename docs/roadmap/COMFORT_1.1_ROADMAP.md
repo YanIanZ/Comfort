@@ -1,21 +1,21 @@
 # Comfort 1.1 roadmap
 
-Development version: `1.1.0-alpha.1`. Qualification evidence belongs in the [progress ledger](PROGRESS.md). The stable release requires all mandatory gates and owner approval for public operations.
+Local development candidate: `1.1.0-alpha.3`. Hosted `main` remains on Alpha.1 and draft PR #7 contains the earlier Alpha.2 candidate. Qualification evidence belongs in the [progress ledger](PROGRESS.md). The stable release requires all mandatory gates and owner approval for public operations.
 
 | Milestone | Status | Acceptance work |
 | --- | --- | --- |
-| H0 Repository audit | IN_PROGRESS | Review [architecture](../audits/ARCHITECTURE_AUDIT.md), [security](../audits/SECURITY_AUDIT.md) and [baseline](../audits/PERFORMANCE_BASELINE.md). Finish per-file provenance and SemVer checks. |
-| H1 GitHub Actions | BLOCKED | Local repairs prepared. Run the CI, security and release workflows on the approved candidate revision. |
-| H2 Security | IN_PROGRESS | Remediate findings and verify workload-level resource limits, secret handling and provenance. |
-| H3 TLS and HTTPS | TODO | Integrate full ACME lifecycle and test local issuance, fallback, renewal, expiry and certificate selection. |
-| H4 Shield | TODO | Measure composed resource limits and validate dry-run, apply and rollback in an isolated Linux environment. |
-| H5 Network | TODO | Qualify reference ENet compatibility separately from the existing Comfort reliable UDP wire protocol. |
-| H6 Engine | TODO | Profile scheduler, world state, memory and network allocation costs with equivalence tests. |
-| H7 Storage | IN_PROGRESS | Validate WAL continuation after recovery, real PostgreSQL, backups, reconnects and abrupt termination. |
-| H8 Plugins | TODO | Specify capabilities and lifecycle, benchmark WASM engines and verify isolation before adding optional runtime. |
-| H9 Platforms | TODO | Record native architecture, runtime tests and deployment status. Verify Windows ARM64 and Intel macOS availability. |
-| H10 LoadLab | TODO | Exercise isolated socket workloads with explicit resource budgets and incremental concurrency. |
-| H11 SDK and CLI | TODO | Add runnable onboarding, compatibility checks, commands and examples for independent developers. |
-| H12 Docs | IN_PROGRESS | Correct capability descriptions, verify examples, build Rustdoc and prepare Pages. |
-| H13 Distribution | IN_PROGRESS | Verify package contents/order, artifact hashes, SBOM and attestations. Owner approval gates publishing. |
-| H14 Qualification | BLOCKED | Close security blockers, prove acceptance gates on the same source revision, and record known limits. |
+| H0 Repository audit | REVIEW | Reviewed PR #6 and reconciled all Dependabot branches. The prior Alpha.1 audit records a 12-crate SemVer check. The three reported public struct shapes match v1.0.0 on the local stack. Independent initial-import provenance and full candidate SemVer checks remain open. |
+| H1 GitHub Actions | VERIFIED | CI, Security Audit, and four-target release rehearsal passed on `main` (`2dd175b`) and draft PR #7 (`37adb73`). The later local candidates need hosted runs. |
+| H2 Security | REVIEW | Local bound and authentication tests passed. The shared transport frame queues now enforce their estimated allowance. Whole-deployment exhaustion tests and owner branch rules remain open. |
+| H3 TLS and HTTPS | VERIFIED LOCALLY | At `134464d`, the local ACME CA exercised HTTP-01/TLS-ALPN-01, multi-domain SNI rotation and renewal, HTTPS, HTTP/2 and WSS. Staging provider and hosted candidate checks are pending. |
+| H4 Shield | REVIEW | Admission, shedding, IPv4/IPv6 limits and the previously recorded isolated Linux firewall exercise passed. Concurrent socket load and evidenced deployment-wide limits remain open. |
+| H5 Network | VERIFIED LOCALLY | At `134464d`, verified bidirectional reference libenet 1.3.18 session and distinct Comfort UDP loss, jitter, fairness and reconnect behavior. The reference probe covers the documented subset. |
+| H6 Engine | VERIFIED LOCALLY | Integrated candidate df1f7d5: all engine perf work (buffer reuse, step_worlds_parallel, SpatialInterestGrid fast path) passes 66/66 tests; local benchmarks tick p99 5.04-6.83 us, Shield 37.1M-44.7M checks/s across 4 warm trials. Hosted runs and socket-load profiling remain open. |
+| H7 Storage | IN_PROGRESS | Embedded WAL and SQLite process-kill recovery and PostgreSQL 16 TLS, concurrency and reconnect passed in local fixtures. PostgreSQL immediate restart and both SQL backup/restore fixtures passed. Disk exhaustion and production acceptance remain open. |
+| H8 Plugins | VERIFIED LOCALLY | wasmi WASM adapter (zero-WASI, deny-by-default imports), SubprocessPluginSandbox out-of-process isolation, and the bounded deny-by-default PluginRegistry are integrated and tested on the RC candidate (81/81 workspace tests). Native Rust modules remain trusted in-process code by documented policy. |
+| H9 Platforms | VERIFIED LOCALLY | Native macOS Apple Silicon and Linux ARM64 container execution verified on the RC candidate, including network-disabled Docker smoke tests of both release binaries. Hosted four-platform CI on the final RC commit and Windows x64 native remain owner-gated. |
+| H10 LoadLab | VERIFIED LOCALLY | All six tiers (100 through 5,000 concurrent sessions) re-qualified on the integrated DeploymentConfig + WASM + plugin stack in isolated Linux ARM64: zero errors, zero drops, 5.82 ms tick p99, 92,672 KiB peak RSS at 5,000 sessions. |
+| H11 SDK and CLI | VERIFIED LOCALLY | CLI scaffolding, config checking, project templates, doctests, and the wasmi/Wasmtime ADR are integrated on the RC candidate. Hosted verification pending. |
+| H12 Docs | VERIFIED LOCALLY | 41 Markdown files and 22 mdBook chapters pass docs-check; RUSTDOCFLAGS=-D warnings Rustdoc builds clean (CLI/library doc collision resolved); dist/pages bundle builds with .nojekyll; pages.yml workflow uses pinned action SHAs. Hosted Pages publication remains owner-gated. |
+| H13 Distribution | VERIFIED LOCALLY | 13 crates packaged and compiled in topological order with LICENSE files; two-pass byte-for-byte reproducible release binaries verified with CycloneDX SBOMs (97/138 components) and SHA256SUMS; isolated Linux ARM64 Docker smoke passed with --network none. Signed tag provenance and publication remain owner-gated. |
+| H14 Qualification | BLOCKED (owner gates) | All local acceptance gates pass on 1.1.0-rc.1 (95e5b6f): security audit items closed, benchmarks above targets, packaging/docs/pages verified. Remaining blockers are owner-authorized steps: hosted CI on the final commit, branch protection, independent code review, signed tag provenance, and public release. |

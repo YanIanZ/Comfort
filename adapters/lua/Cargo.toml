@@ -18,3 +18,9 @@ luau = ["dep:mlua"]
 comfort-core.workspace = true
 comfort-engine.workspace = true
 mlua = { workspace = true, optional = true }
+serde.workspace = true
+serde_json.workspace = true
+
+[[test]]
+name = "subprocess_isolation"
+harness = false

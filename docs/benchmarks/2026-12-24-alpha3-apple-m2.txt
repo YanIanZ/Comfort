@@ -1,0 +1,404 @@
+Sequential Apple M2 qualification, no concurrent qualification build or LoadLab.
+ProductName:		macOS
+ProductVersion:		27.0.1
+BuildVersion:		26A434
+rustc 1.99.0 (b940084d7 2026-09-28) (Homebrew)
+alpha1: 2dd175b (archived benchmark binary, 47 source and manifest inputs matched Git)
+alpha2: 134464d
+alpha3: 7b25867
+
+=== repetition 1 group 1 alpha1 ===
+=== Comfort Engine P0-P6 Reproducible Benchmark Report ===
+OS / Arch           : macos / aarch64
+Startup Latency     : 3641 us
+RSS (Before/Idle/Pk): 2320 KiB / 2528 KiB / 6256 KiB
+Tick Latency (250p) : p50=6.54 us | p95=7.46 us | p99=8.79 us
+FrameCodec Batching : 36704548 frames/sec
+SoA 10k Entity AOI  : 8.17 us/query (total hits=497000)
+Shield 50k-IP Churn : 30872144 checks/sec (bounded tracked_ips=1249)
+SQLite Atomic Tx    : p50=25.75 us | p95=37.92 us | p99=46.92 us
+
+=== repetition 1 group 1 alpha2 ===
+=== Comfort Engine P0-P6 Reproducible Benchmark Report ===
+OS / Arch           : macos / aarch64
+Startup Latency     : 2468 us
+RSS (Before/Idle/Pk): 2304 KiB / 2512 KiB / 6240 KiB
+Tick Latency (250p) : p50=7.75 us | p95=10.17 us | p99=11.12 us
+FrameCodec Batching : 46733973 frames/sec
+SoA 10k Entity AOI  : 9.96 us/query (total hits=497000)
+Shield 50k-IP Churn : 38264096 checks/sec (bounded tracked_ips=1249)
+SQLite Atomic Tx    : p50=37.58 us | p95=50.58 us | p99=79.79 us
+
+=== repetition 1 group 1 alpha3 ===
+=== Comfort Engine P0-P6 Reproducible Benchmark Report ===
+OS / Arch           : macos / aarch64
+Startup Latency     : 2169 us
+RSS (Before/Idle/Pk): 2272 KiB / 2480 KiB / 6224 KiB
+Tick Latency (250p) : p50=5.04 us | p95=8.25 us | p99=38.67 us
+FrameCodec Batching : 49316255 frames/sec
+SoA 10k Entity AOI  : 6.43 us/query (total hits=497000)
+Shield 50k-IP Churn : 40025328 checks/sec (bounded tracked_ips=1249)
+SQLite Atomic Tx    : p50=25.92 us | p95=42.12 us | p99=58.25 us
+
+=== repetition 1 group 2 alpha1 ===
+=== Comfort Engine P0-P6 Reproducible Benchmark Report ===
+OS / Arch           : macos / aarch64
+Startup Latency     : 1887 us
+RSS (Before/Idle/Pk): 2320 KiB / 2528 KiB / 6256 KiB
+Tick Latency (250p) : p50=7.17 us | p95=9.58 us | p99=14.38 us
+FrameCodec Batching : 34264664 frames/sec
+SoA 10k Entity AOI  : 9.71 us/query (total hits=497000)
+Shield 50k-IP Churn : 39292731 checks/sec (bounded tracked_ips=1249)
+SQLite Atomic Tx    : p50=25.83 us | p95=47.12 us | p99=61.38 us
+
+=== repetition 1 group 2 alpha3 ===
+=== Comfort Engine P0-P6 Reproducible Benchmark Report ===
+OS / Arch           : macos / aarch64
+Startup Latency     : 2387 us
+RSS (Before/Idle/Pk): 2272 KiB / 2480 KiB / 6256 KiB
+Tick Latency (250p) : p50=4.88 us | p95=5.17 us | p99=5.38 us
+FrameCodec Batching : 40183502 frames/sec
+SoA 10k Entity AOI  : 6.71 us/query (total hits=497000)
+Shield 50k-IP Churn : 39635355 checks/sec (bounded tracked_ips=1249)
+SQLite Atomic Tx    : p50=26.17 us | p95=57.83 us | p99=79.00 us
+
+=== repetition 1 group 2 alpha2 ===
+=== Comfort Engine P0-P6 Reproducible Benchmark Report ===
+OS / Arch           : macos / aarch64
+Startup Latency     : 1894 us
+RSS (Before/Idle/Pk): 2304 KiB / 2512 KiB / 6272 KiB
+Tick Latency (250p) : p50=6.75 us | p95=7.62 us | p99=13.08 us
+FrameCodec Batching : 37177022 frames/sec
+SoA 10k Entity AOI  : 9.08 us/query (total hits=497000)
+Shield 50k-IP Churn : 40622895 checks/sec (bounded tracked_ips=1249)
+SQLite Atomic Tx    : p50=25.12 us | p95=31.12 us | p99=49.92 us
+
+=== repetition 1 group 3 alpha2 ===
+=== Comfort Engine P0-P6 Reproducible Benchmark Report ===
+OS / Arch           : macos / aarch64
+Startup Latency     : 1922 us
+RSS (Before/Idle/Pk): 2304 KiB / 2512 KiB / 6224 KiB
+Tick Latency (250p) : p50=7.17 us | p95=10.42 us | p99=11.79 us
+FrameCodec Batching : 45931249 frames/sec
+SoA 10k Entity AOI  : 9.96 us/query (total hits=497000)
+Shield 50k-IP Churn : 40069432 checks/sec (bounded tracked_ips=1249)
+SQLite Atomic Tx    : p50=25.04 us | p95=32.21 us | p99=49.62 us
+
+=== repetition 1 group 3 alpha1 ===
+=== Comfort Engine P0-P6 Reproducible Benchmark Report ===
+OS / Arch           : macos / aarch64
+Startup Latency     : 2381 us
+RSS (Before/Idle/Pk): 2288 KiB / 2496 KiB / 6192 KiB
+Tick Latency (250p) : p50=6.88 us | p95=10.17 us | p99=12.04 us
+FrameCodec Batching : 34821718 frames/sec
+SoA 10k Entity AOI  : 9.40 us/query (total hits=497000)
+Shield 50k-IP Churn : 41440746 checks/sec (bounded tracked_ips=1249)
+SQLite Atomic Tx    : p50=25.04 us | p95=32.79 us | p99=56.12 us
+
+=== repetition 1 group 3 alpha3 ===
+=== Comfort Engine P0-P6 Reproducible Benchmark Report ===
+OS / Arch           : macos / aarch64
+Startup Latency     : 2322 us
+RSS (Before/Idle/Pk): 2288 KiB / 2496 KiB / 6128 KiB
+Tick Latency (250p) : p50=5.08 us | p95=6.46 us | p99=6.96 us
+FrameCodec Batching : 46556289 frames/sec
+SoA 10k Entity AOI  : 7.07 us/query (total hits=497000)
+Shield 50k-IP Churn : 38330096 checks/sec (bounded tracked_ips=1249)
+SQLite Atomic Tx    : p50=26.29 us | p95=33.42 us | p99=57.00 us
+
+=== repetition 1 group 4 alpha2 ===
+=== Comfort Engine P0-P6 Reproducible Benchmark Report ===
+OS / Arch           : macos / aarch64
+Startup Latency     : 2179 us
+RSS (Before/Idle/Pk): 2288 KiB / 2496 KiB / 6256 KiB
+Tick Latency (250p) : p50=7.67 us | p95=9.17 us | p99=9.62 us
+FrameCodec Batching : 43962489 frames/sec
+SoA 10k Entity AOI  : 9.18 us/query (total hits=497000)
+Shield 50k-IP Churn : 39059967 checks/sec (bounded tracked_ips=1249)
+SQLite Atomic Tx    : p50=25.83 us | p95=37.33 us | p99=47.88 us
+
+=== repetition 1 group 4 alpha3 ===
+=== Comfort Engine P0-P6 Reproducible Benchmark Report ===
+OS / Arch           : macos / aarch64
+Startup Latency     : 1923 us
+RSS (Before/Idle/Pk): 2304 KiB / 2512 KiB / 6208 KiB
+Tick Latency (250p) : p50=5.33 us | p95=5.75 us | p99=12.62 us
+FrameCodec Batching : 44718549 frames/sec
+SoA 10k Entity AOI  : 7.50 us/query (total hits=497000)
+Shield 50k-IP Churn : 40484486 checks/sec (bounded tracked_ips=1249)
+SQLite Atomic Tx    : p50=26.58 us | p95=44.08 us | p99=81.21 us
+
+=== repetition 1 group 4 alpha1 ===
+=== Comfort Engine P0-P6 Reproducible Benchmark Report ===
+OS / Arch           : macos / aarch64
+Startup Latency     : 2341 us
+RSS (Before/Idle/Pk): 2320 KiB / 2528 KiB / 6192 KiB
+Tick Latency (250p) : p50=7.29 us | p95=8.04 us | p99=8.88 us
+FrameCodec Batching : 34226549 frames/sec
+SoA 10k Entity AOI  : 9.40 us/query (total hits=497000)
+Shield 50k-IP Churn : 38074700 checks/sec (bounded tracked_ips=1249)
+SQLite Atomic Tx    : p50=25.12 us | p95=37.08 us | p99=58.33 us
+
+=== repetition 1 group 5 alpha3 ===
+=== Comfort Engine P0-P6 Reproducible Benchmark Report ===
+OS / Arch           : macos / aarch64
+Startup Latency     : 2121 us
+RSS (Before/Idle/Pk): 2272 KiB / 2480 KiB / 6160 KiB
+Tick Latency (250p) : p50=5.38 us | p95=7.62 us | p99=8.21 us
+FrameCodec Batching : 43039677 frames/sec
+SoA 10k Entity AOI  : 7.75 us/query (total hits=497000)
+Shield 50k-IP Churn : 36559729 checks/sec (bounded tracked_ips=1249)
+SQLite Atomic Tx    : p50=34.58 us | p95=52.58 us | p99=63.58 us
+
+=== repetition 1 group 5 alpha1 ===
+=== Comfort Engine P0-P6 Reproducible Benchmark Report ===
+OS / Arch           : macos / aarch64
+Startup Latency     : 2456 us
+RSS (Before/Idle/Pk): 2304 KiB / 2512 KiB / 6272 KiB
+Tick Latency (250p) : p50=7.46 us | p95=8.29 us | p99=10.50 us
+FrameCodec Batching : 31907682 frames/sec
+SoA 10k Entity AOI  : 10.87 us/query (total hits=497000)
+Shield 50k-IP Churn : 33993371 checks/sec (bounded tracked_ips=1249)
+SQLite Atomic Tx    : p50=28.04 us | p95=49.17 us | p99=62.21 us
+
+=== repetition 1 group 5 alpha2 ===
+=== Comfort Engine P0-P6 Reproducible Benchmark Report ===
+OS / Arch           : macos / aarch64
+Startup Latency     : 2198 us
+RSS (Before/Idle/Pk): 2304 KiB / 2512 KiB / 6240 KiB
+Tick Latency (250p) : p50=7.62 us | p95=8.50 us | p99=15.25 us
+FrameCodec Batching : 42262444 frames/sec
+SoA 10k Entity AOI  : 10.82 us/query (total hits=497000)
+Shield 50k-IP Churn : 31783870 checks/sec (bounded tracked_ips=1249)
+SQLite Atomic Tx    : p50=31.62 us | p95=53.92 us | p99=72.67 us
+
+=== repetition 1 group 6 alpha3 ===
+=== Comfort Engine P0-P6 Reproducible Benchmark Report ===
+OS / Arch           : macos / aarch64
+Startup Latency     : 2185 us
+RSS (Before/Idle/Pk): 2288 KiB / 2496 KiB / 6272 KiB
+Tick Latency (250p) : p50=5.92 us | p95=7.71 us | p99=8.38 us
+FrameCodec Batching : 36185721 frames/sec
+SoA 10k Entity AOI  : 8.46 us/query (total hits=497000)
+Shield 50k-IP Churn : 34639040 checks/sec (bounded tracked_ips=1249)
+SQLite Atomic Tx    : p50=29.92 us | p95=51.21 us | p99=61.08 us
+
+=== repetition 1 group 6 alpha2 ===
+=== Comfort Engine P0-P6 Reproducible Benchmark Report ===
+OS / Arch           : macos / aarch64
+Startup Latency     : 2338 us
+RSS (Before/Idle/Pk): 2304 KiB / 2528 KiB / 6336 KiB
+Tick Latency (250p) : p50=8.29 us | p95=15.79 us | p99=32.75 us
+FrameCodec Batching : 28786642 frames/sec
+SoA 10k Entity AOI  : 12.02 us/query (total hits=497000)
+Shield 50k-IP Churn : 33674773 checks/sec (bounded tracked_ips=1249)
+SQLite Atomic Tx    : p50=41.71 us | p95=83.92 us | p99=217.29 us
+
+=== repetition 1 group 6 alpha1 ===
+=== Comfort Engine P0-P6 Reproducible Benchmark Report ===
+OS / Arch           : macos / aarch64
+Startup Latency     : 6152 us
+RSS (Before/Idle/Pk): 2304 KiB / 2512 KiB / 6304 KiB
+Tick Latency (250p) : p50=8.83 us | p95=11.42 us | p99=21.67 us
+FrameCodec Batching : 26835130 frames/sec
+SoA 10k Entity AOI  : 10.64 us/query (total hits=497000)
+Shield 50k-IP Churn : 34305317 checks/sec (bounded tracked_ips=1249)
+SQLite Atomic Tx    : p50=44.96 us | p95=67.54 us | p99=87.29 us
+
+=== repetition 2 group 1 alpha1 ===
+=== Comfort Engine P0-P6 Reproducible Benchmark Report ===
+OS / Arch           : macos / aarch64
+Startup Latency     : 2614 us
+RSS (Before/Idle/Pk): 2336 KiB / 2560 KiB / 6288 KiB
+Tick Latency (250p) : p50=8.75 us | p95=11.12 us | p99=32.75 us
+FrameCodec Batching : 27155310 frames/sec
+SoA 10k Entity AOI  : 10.73 us/query (total hits=497000)
+Shield 50k-IP Churn : 30804775 checks/sec (bounded tracked_ips=1249)
+SQLite Atomic Tx    : p50=35.29 us | p95=63.04 us | p99=90.25 us
+
+=== repetition 2 group 1 alpha2 ===
+=== Comfort Engine P0-P6 Reproducible Benchmark Report ===
+OS / Arch           : macos / aarch64
+Startup Latency     : 2998 us
+RSS (Before/Idle/Pk): 2304 KiB / 2512 KiB / 6240 KiB
+Tick Latency (250p) : p50=9.21 us | p95=11.58 us | p99=22.67 us
+FrameCodec Batching : 34378787 frames/sec
+SoA 10k Entity AOI  : 11.94 us/query (total hits=497000)
+Shield 50k-IP Churn : 31157501 checks/sec (bounded tracked_ips=1249)
+SQLite Atomic Tx    : p50=38.71 us | p95=55.88 us | p99=77.54 us
+
+=== repetition 2 group 1 alpha3 ===
+=== Comfort Engine P0-P6 Reproducible Benchmark Report ===
+OS / Arch           : macos / aarch64
+Startup Latency     : 2394 us
+RSS (Before/Idle/Pk): 2288 KiB / 2496 KiB / 6240 KiB
+Tick Latency (250p) : p50=6.58 us | p95=8.62 us | p99=9.12 us
+FrameCodec Batching : 35147841 frames/sec
+SoA 10k Entity AOI  : 9.08 us/query (total hits=497000)
+Shield 50k-IP Churn : 31028592 checks/sec (bounded tracked_ips=1249)
+SQLite Atomic Tx    : p50=38.33 us | p95=58.12 us | p99=107.00 us
+
+=== repetition 2 group 2 alpha1 ===
+=== Comfort Engine P0-P6 Reproducible Benchmark Report ===
+OS / Arch           : macos / aarch64
+Startup Latency     : 2744 us
+RSS (Before/Idle/Pk): 2320 KiB / 2528 KiB / 6256 KiB
+Tick Latency (250p) : p50=9.21 us | p95=12.42 us | p99=13.25 us
+FrameCodec Batching : 27246412 frames/sec
+SoA 10k Entity AOI  : 12.01 us/query (total hits=497000)
+Shield 50k-IP Churn : 32506223 checks/sec (bounded tracked_ips=1249)
+SQLite Atomic Tx    : p50=33.46 us | p95=49.17 us | p99=76.38 us
+
+=== repetition 2 group 2 alpha3 ===
+=== Comfort Engine P0-P6 Reproducible Benchmark Report ===
+OS / Arch           : macos / aarch64
+Startup Latency     : 3000 us
+RSS (Before/Idle/Pk): 2288 KiB / 2496 KiB / 6240 KiB
+Tick Latency (250p) : p50=6.62 us | p95=9.29 us | p99=17.67 us
+FrameCodec Batching : 33526108 frames/sec
+SoA 10k Entity AOI  : 9.83 us/query (total hits=497000)
+Shield 50k-IP Churn : 29524653 checks/sec (bounded tracked_ips=1249)
+SQLite Atomic Tx    : p50=38.67 us | p95=96.46 us | p99=116.83 us
+
+=== repetition 2 group 2 alpha2 ===
+=== Comfort Engine P0-P6 Reproducible Benchmark Report ===
+OS / Arch           : macos / aarch64
+Startup Latency     : 2367 us
+RSS (Before/Idle/Pk): 2304 KiB / 2512 KiB / 6240 KiB
+Tick Latency (250p) : p50=9.21 us | p95=11.21 us | p99=12.58 us
+FrameCodec Batching : 35638452 frames/sec
+SoA 10k Entity AOI  : 11.62 us/query (total hits=497000)
+Shield 50k-IP Churn : 29268298 checks/sec (bounded tracked_ips=1249)
+SQLite Atomic Tx    : p50=33.17 us | p95=49.08 us | p99=77.12 us
+
+=== repetition 2 group 3 alpha2 ===
+=== Comfort Engine P0-P6 Reproducible Benchmark Report ===
+OS / Arch           : macos / aarch64
+Startup Latency     : 2264 us
+RSS (Before/Idle/Pk): 2320 KiB / 2528 KiB / 6288 KiB
+Tick Latency (250p) : p50=9.12 us | p95=13.04 us | p99=13.92 us
+FrameCodec Batching : 34926109 frames/sec
+SoA 10k Entity AOI  : 11.75 us/query (total hits=497000)
+Shield 50k-IP Churn : 28808763 checks/sec (bounded tracked_ips=1249)
+SQLite Atomic Tx    : p50=32.88 us | p95=46.04 us | p99=67.79 us
+
+=== repetition 2 group 3 alpha1 ===
+=== Comfort Engine P0-P6 Reproducible Benchmark Report ===
+OS / Arch           : macos / aarch64
+Startup Latency     : 2391 us
+RSS (Before/Idle/Pk): 2272 KiB / 2496 KiB / 6240 KiB
+Tick Latency (250p) : p50=9.00 us | p95=11.75 us | p99=20.67 us
+FrameCodec Batching : 27457441 frames/sec
+SoA 10k Entity AOI  : 11.27 us/query (total hits=497000)
+Shield 50k-IP Churn : 31732593 checks/sec (bounded tracked_ips=1249)
+SQLite Atomic Tx    : p50=31.92 us | p95=41.71 us | p99=70.17 us
+
+=== repetition 2 group 3 alpha3 ===
+=== Comfort Engine P0-P6 Reproducible Benchmark Report ===
+OS / Arch           : macos / aarch64
+Startup Latency     : 2563 us
+RSS (Before/Idle/Pk): 2288 KiB / 2496 KiB / 6272 KiB
+Tick Latency (250p) : p50=6.62 us | p95=7.17 us | p99=8.96 us
+FrameCodec Batching : 34489942 frames/sec
+SoA 10k Entity AOI  : 8.74 us/query (total hits=497000)
+Shield 50k-IP Churn : 32590084 checks/sec (bounded tracked_ips=1249)
+SQLite Atomic Tx    : p50=35.08 us | p95=46.38 us | p99=77.12 us
+
+=== repetition 2 group 4 alpha2 ===
+=== Comfort Engine P0-P6 Reproducible Benchmark Report ===
+OS / Arch           : macos / aarch64
+Startup Latency     : 2629 us
+RSS (Before/Idle/Pk): 2304 KiB / 2512 KiB / 6240 KiB
+Tick Latency (250p) : p50=9.00 us | p95=10.25 us | p99=12.92 us
+FrameCodec Batching : 33943853 frames/sec
+SoA 10k Entity AOI  : 11.61 us/query (total hits=497000)
+Shield 50k-IP Churn : 31477068 checks/sec (bounded tracked_ips=1249)
+SQLite Atomic Tx    : p50=33.21 us | p95=53.79 us | p99=76.92 us
+
+=== repetition 2 group 4 alpha3 ===
+=== Comfort Engine P0-P6 Reproducible Benchmark Report ===
+OS / Arch           : macos / aarch64
+Startup Latency     : 2842 us
+RSS (Before/Idle/Pk): 2288 KiB / 2496 KiB / 6240 KiB
+Tick Latency (250p) : p50=6.50 us | p95=6.96 us | p99=7.50 us
+FrameCodec Batching : 34430816 frames/sec
+SoA 10k Entity AOI  : 9.39 us/query (total hits=497000)
+Shield 50k-IP Churn : 31480377 checks/sec (bounded tracked_ips=1249)
+SQLite Atomic Tx    : p50=39.79 us | p95=62.75 us | p99=84.17 us
+
+=== repetition 2 group 4 alpha1 ===
+=== Comfort Engine P0-P6 Reproducible Benchmark Report ===
+OS / Arch           : macos / aarch64
+Startup Latency     : 2625 us
+RSS (Before/Idle/Pk): 2304 KiB / 2512 KiB / 6256 KiB
+Tick Latency (250p) : p50=9.08 us | p95=10.29 us | p99=21.04 us
+FrameCodec Batching : 26637220 frames/sec
+SoA 10k Entity AOI  : 11.73 us/query (total hits=497000)
+Shield 50k-IP Churn : 28200122 checks/sec (bounded tracked_ips=1249)
+SQLite Atomic Tx    : p50=32.17 us | p95=42.25 us | p99=50.71 us
+
+=== repetition 2 group 5 alpha3 ===
+=== Comfort Engine P0-P6 Reproducible Benchmark Report ===
+OS / Arch           : macos / aarch64
+Startup Latency     : 2662 us
+RSS (Before/Idle/Pk): 2288 KiB / 2496 KiB / 6240 KiB
+Tick Latency (250p) : p50=6.62 us | p95=7.08 us | p99=7.29 us
+FrameCodec Batching : 34721216 frames/sec
+SoA 10k Entity AOI  : 9.35 us/query (total hits=497000)
+Shield 50k-IP Churn : 30927829 checks/sec (bounded tracked_ips=1249)
+SQLite Atomic Tx    : p50=32.04 us | p95=42.62 us | p99=62.38 us
+
+=== repetition 2 group 5 alpha1 ===
+=== Comfort Engine P0-P6 Reproducible Benchmark Report ===
+OS / Arch           : macos / aarch64
+Startup Latency     : 2476 us
+RSS (Before/Idle/Pk): 2288 KiB / 2496 KiB / 6288 KiB
+Tick Latency (250p) : p50=9.12 us | p95=10.08 us | p99=11.75 us
+FrameCodec Batching : 26454005 frames/sec
+SoA 10k Entity AOI  : 11.67 us/query (total hits=497000)
+Shield 50k-IP Churn : 28279215 checks/sec (bounded tracked_ips=1249)
+SQLite Atomic Tx    : p50=36.25 us | p95=51.33 us | p99=82.04 us
+
+=== repetition 2 group 5 alpha2 ===
+=== Comfort Engine P0-P6 Reproducible Benchmark Report ===
+OS / Arch           : macos / aarch64
+Startup Latency     : 2383 us
+RSS (Before/Idle/Pk): 2336 KiB / 2544 KiB / 6256 KiB
+Tick Latency (250p) : p50=9.08 us | p95=10.08 us | p99=11.42 us
+FrameCodec Batching : 34061877 frames/sec
+SoA 10k Entity AOI  : 12.62 us/query (total hits=497000)
+Shield 50k-IP Churn : 29434845 checks/sec (bounded tracked_ips=1249)
+SQLite Atomic Tx    : p50=36.29 us | p95=52.79 us | p99=80.67 us
+
+=== repetition 2 group 6 alpha3 ===
+=== Comfort Engine P0-P6 Reproducible Benchmark Report ===
+OS / Arch           : macos / aarch64
+Startup Latency     : 2634 us
+RSS (Before/Idle/Pk): 2288 KiB / 2496 KiB / 6256 KiB
+Tick Latency (250p) : p50=6.62 us | p95=8.62 us | p99=9.12 us
+FrameCodec Batching : 32815801 frames/sec
+SoA 10k Entity AOI  : 10.30 us/query (total hits=497000)
+Shield 50k-IP Churn : 29892381 checks/sec (bounded tracked_ips=1249)
+SQLite Atomic Tx    : p50=34.54 us | p95=45.79 us | p99=70.33 us
+
+=== repetition 2 group 6 alpha2 ===
+=== Comfort Engine P0-P6 Reproducible Benchmark Report ===
+OS / Arch           : macos / aarch64
+Startup Latency     : 3113 us
+RSS (Before/Idle/Pk): 2304 KiB / 2512 KiB / 6288 KiB
+Tick Latency (250p) : p50=9.83 us | p95=10.96 us | p99=11.62 us
+FrameCodec Batching : 32237703 frames/sec
+SoA 10k Entity AOI  : 11.69 us/query (total hits=497000)
+Shield 50k-IP Churn : 28180254 checks/sec (bounded tracked_ips=1249)
+SQLite Atomic Tx    : p50=36.83 us | p95=56.12 us | p99=80.08 us
+
+=== repetition 2 group 6 alpha1 ===
+=== Comfort Engine P0-P6 Reproducible Benchmark Report ===
+OS / Arch           : macos / aarch64
+Startup Latency     : 2872 us
+RSS (Before/Idle/Pk): 2304 KiB / 2512 KiB / 6224 KiB
+Tick Latency (250p) : p50=10.08 us | p95=12.29 us | p99=17.79 us
+FrameCodec Batching : 24856559 frames/sec
+SoA 10k Entity AOI  : 13.05 us/query (total hits=497000)
+Shield 50k-IP Churn : 26039971 checks/sec (bounded tracked_ips=1249)
+SQLite Atomic Tx    : p50=34.46 us | p95=55.67 us | p99=73.38 us

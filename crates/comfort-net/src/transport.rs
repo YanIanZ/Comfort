@@ -6,12 +6,13 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bytes::Bytes;
 use comfort_core::{ComfortError, ComfortResult, SessionId, TransportConfig};
+use smallvec::{IntoIter, SmallVec};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
 use tokio::sync::watch;
 
-use crate::codec::{BufferPool, FrameCodec, WireFrame};
-use crate::session::{ConnectionTable, SessionEnvelope, TransportMetrics};
+use crate::codec::{BufferPool, FrameCodec, WireFrame, FRAME_HEADER_LEN, UDP_PACKET_BYTES};
+use crate::session::{ConnectionTable, SessionEnvelope, SessionRoute, TransportMetrics};
 
 fn unix_ms_now() -> u64 {
     SystemTime::now()
@@ -72,22 +73,51 @@ pub struct TransportHub {
     table: Arc<Mutex<ConnectionTable>>,
     pool: Arc<BufferPool>,
     codec: FrameCodec,
+    idle_timeout: Duration,
+    max_frame_bytes: usize,
 }
 
 impl TransportHub {
     /// Builds a transport hub from [`TransportConfig`] and per-IP connection quota.
     pub fn from_config(cfg: &TransportConfig, max_per_ip: u32) -> Self {
+        Self::with_queue_byte_limit(cfg, max_per_ip, cfg.queued_frame_budget_bytes())
+    }
+
+    /// Creates a shared hub with an explicit aggregate queued frame byte allowance.
+    ///
+    /// Use a smaller limit to reserve more headroom for application state:
+    ///
+    /// ```
+    /// use comfort_core::TransportConfig;
+    /// use comfort_net::TransportHub;
+    /// let hub = TransportHub::with_queue_byte_limit(&TransportConfig::default(), 16, 2 << 20);
+    /// assert_eq!(hub.queued_frame_bytes(), 0);
+    /// ```
+    pub fn with_queue_byte_limit(cfg: &TransportConfig, max_per_ip: u32, limit: usize) -> Self {
+        let table = ConnectionTable::new(
+            cfg.max_connections,
+            max_per_ip,
+            cfg.session_queue_capacity,
+            cfg.fair_quantum_frames,
+            cfg.idle_timeout_ms,
+        )
+        .with_queue_byte_limit(limit);
         Self {
-            table: Arc::new(Mutex::new(ConnectionTable::new(
-                cfg.max_connections,
-                max_per_ip,
-                cfg.session_queue_capacity,
-                cfg.fair_quantum_frames,
-                cfg.idle_timeout_ms,
-            ))),
-            pool: Arc::new(BufferPool::new(512, 2048, cfg.max_frame_bytes + 64)),
+            table: Arc::new(Mutex::new(table)),
+            pool: Arc::new(BufferPool::new(
+                512,
+                2048,
+                cfg.max_frame_bytes.saturating_add(64),
+            )),
             codec: FrameCodec::new(cfg.max_frame_bytes),
+            idle_timeout: Duration::from_millis(cfg.idle_timeout_ms.max(1)),
+            max_frame_bytes: cfg.max_frame_bytes,
         }
+    }
+
+    /// Bytes currently charged to the shared inbound and outbound frame queues.
+    pub fn queued_frame_bytes(&self) -> usize {
+        self.with_table(|table| table.queued_bytes())
     }
 
     /// Returns the configured [`FrameCodec`].
@@ -109,8 +139,18 @@ impl TransportHub {
         guard.poll_fair_inbound(max_frames)
     }
 
+    /// Polls fair-scheduled inbound frames into a reusable caller-owned buffer.
+    pub fn poll_fair_inbound_into(&self, out: &mut Vec<SessionEnvelope>, max_frames: usize) {
+        self.with_table(|table| table.poll_fair_inbound_into(out, max_frames));
+    }
+
     /// Queues an outbound frame to `session_id`.
     pub fn send_to(&self, session_id: SessionId, frame: WireFrame) -> ComfortResult<()> {
+        if frame.payload.len() > self.max_frame_bytes {
+            return Err(ComfortError::limit_exceeded(
+                "outbound frame exceeds max_frame_bytes",
+            ));
+        }
         let mut guard = match self.table.lock() {
             Ok(g) => g,
             Err(p) => p.into_inner(),
@@ -165,6 +205,7 @@ pub async fn spawn_tcp_listener(
 ) -> ComfortResult<SocketAddr> {
     let listener = TcpListener::bind(bind_addr).await?;
     let local_addr = listener.local_addr()?;
+    let route = SessionRoute::Tcp(local_addr);
 
     tokio::spawn(async move {
         loop {
@@ -177,7 +218,7 @@ pub async fn spawn_tcp_listener(
                     };
                     let _ = stream.set_nodelay(true);
                     let now_ms = unix_ms_now();
-                    let session_id = match hub.with_table(|t| t.admit(peer_addr, now_ms)) {
+                    let session_id = match hub.with_table(|t| t.admit_on(route, peer_addr, now_ms)) {
                         Ok(id) => id,
                         Err(_) => {
                             drop(stream);
@@ -209,51 +250,57 @@ async fn handle_tcp_connection(
     let mut flush_tick = tokio::time::interval(Duration::from_millis(5));
     flush_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
-    loop {
+    let idle = tokio::time::sleep(hub.idle_timeout);
+    tokio::pin!(idle);
+    'connection: loop {
         tokio::select! {
             biased;
-            () = shutdown.cancelled() => {
-                let _ = stream.shutdown().await;
-                break;
+            () = shutdown.cancelled() => break,
+            () = &mut idle => break,
+            _ = flush_tick.tick() => {
+                let outbound = hub.with_table(|table| table.drain_outbound(session_id, 32));
+                let mut remaining = outbound.as_slice();
+                while let Some(first) = remaining.first() {
+                    write_buf.clear();
+                    let packet_limit = 16_384.max(first.payload.len().saturating_add(FRAME_HEADER_LEN));
+                    let Ok(packed) = codec.encode_batch(remaining, packet_limit, &mut write_buf) else {
+                        break 'connection;
+                    };
+                    tokio::select! {
+                        biased;
+                        () = shutdown.cancelled() => break 'connection,
+                        () = &mut idle => break 'connection,
+                        result = stream.write_all(&write_buf) => {
+                            if result.is_err() {
+                                break 'connection;
+                            }
+                        }
+                    }
+                    remaining = &remaining[packed..];
+                }
             }
             read_res = stream.read_buf(&mut read_buf) => {
                 match read_res {
                     Ok(0) | Err(_) => break,
                     Ok(_) => {
                         let now_ms = unix_ms_now();
-                        let mut fatal = false;
                         loop {
                             match codec.decode_stream(&mut read_buf) {
                                 Ok(Some(frames)) => {
-                                    for frame in frames {
-                                        if hub.with_table(|t| t.push_inbound(session_id, frame, now_ms)).is_err() {
-                                            fatal = true;
-                                            break;
-                                        }
+                                    let queued = hub.with_table(|table| {
+                                        frames.into_iter().try_for_each(|frame| {
+                                            table.push_inbound(session_id, frame, now_ms)
+                                        })
+                                    });
+                                    if queued.is_err() {
+                                        break 'connection;
                                     }
+                                    idle.set(tokio::time::sleep(hub.idle_timeout));
                                 }
                                 Ok(None) => break,
-                                Err(_) => {
-                                    fatal = true;
-                                    break;
-                                }
+                                Err(_) => break 'connection,
                             }
                         }
-                        if fatal {
-                            break;
-                        }
-                    }
-                }
-            }
-            _ = flush_tick.tick() => {
-                let outbound = hub.with_table(|t| t.drain_outbound(session_id, 32));
-                if !outbound.is_empty() {
-                    write_buf.clear();
-                    if codec.encode_batch(&outbound, 16_384, &mut write_buf).is_err() {
-                        break;
-                    }
-                    if stream.write_all(&write_buf).await.is_err() {
-                        break;
                     }
                 }
             }
@@ -276,44 +323,66 @@ pub async fn spawn_udp_listener(
     let socket = Arc::new(UdpSocket::bind(bind_addr).await?);
     let local_addr = socket.local_addr()?;
     let worker_sock = Arc::clone(&socket);
+    let route = SessionRoute::Udp(local_addr);
 
     tokio::spawn(async move {
         let codec = hub.codec();
         let mut recv_buf = vec![0u8; 65_536];
         let mut flush_tick = tokio::time::interval(Duration::from_millis(5));
         flush_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut idle_tick = tokio::time::interval(Duration::from_millis(250));
+        idle_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
-        loop {
+        'listener: loop {
             tokio::select! {
                 biased;
                 () = shutdown.cancelled() => break,
+                _ = idle_tick.tick() => {
+                    hub.with_table(|table| table.reap_listener_idle(route, unix_ms_now()));
+                }
+                _ = flush_tick.tick() => {
+                    let pending = hub.with_table(|t| t.drain_listener_outbound(route, 16));
+                    let mut send_buf = hub.buffer_pool().acquire();
+                    for (peer_addr, frames) in pending {
+                        let mut remaining = frames.as_slice();
+                        while !remaining.is_empty() {
+                            send_buf.clear();
+                            match codec.encode_batch(remaining, UDP_PACKET_BYTES, &mut send_buf) {
+                                Ok(packed) => {
+                                    tokio::select! {
+                                        biased;
+                                        () = shutdown.cancelled() => {
+                                            hub.buffer_pool().recycle(send_buf);
+                                            break 'listener;
+                                        }
+                                        _ = worker_sock.send_to(&send_buf, peer_addr) => {}
+                                    }
+                                    remaining = &remaining[packed..];
+                                }
+                                Err(_) => remaining = &remaining[1..],
+                            }
+                        }
+                    }
+                    hub.buffer_pool().recycle(send_buf);
+                }
                 res = worker_sock.recv_from(&mut recv_buf) => {
                     let Ok((len, peer_addr)) = res else {
                         continue;
                     };
                     if let Ok(frames) = codec.decode_datagram(Bytes::copy_from_slice(&recv_buf[..len])) {
                         let now_ms = unix_ms_now();
-                        let Ok(session_id) = hub.with_table(|t| t.admit(peer_addr, now_ms)) else {
-                            continue;
-                        };
-                        for frame in frames {
-                            let _ = hub.with_table(|t| t.push_inbound(session_id, frame, now_ms));
-                        }
+                        hub.with_table(|table| {
+                            if let Ok(session_id) = table.admit_on(route, peer_addr, now_ms) {
+                                for frame in frames {
+                                    let _ = table.push_inbound(session_id, frame, now_ms);
+                                }
+                            }
+                        });
                     }
-                }
-                _ = flush_tick.tick() => {
-                    let pending = hub.with_table(|t| t.drain_all_outbound(16));
-                    let mut send_buf = hub.buffer_pool().acquire();
-                    for (peer_addr, frames) in pending {
-                        send_buf.clear();
-                        if codec.encode_batch(&frames, 1200, &mut send_buf).is_ok() {
-                            let _ = worker_sock.send_to(&send_buf, peer_addr).await;
-                        }
-                    }
-                    hub.buffer_pool().recycle(send_buf);
                 }
             }
         }
+        hub.with_table(|table| table.disconnect_listener(route));
     });
 
     Ok((local_addr, socket))
@@ -326,19 +395,26 @@ pub struct FramedTcpClient {
     codec: FrameCodec,
     read_buf: bytes::BytesMut,
     write_buf: bytes::BytesMut,
+    pending: IntoIter<[WireFrame; 4]>,
 }
 
 impl FramedTcpClient {
     /// Connects to a Comfort TCP listener.
     pub async fn connect(addr: SocketAddr, max_frame_bytes: usize) -> ComfortResult<Self> {
         let stream = TcpStream::connect(addr).await?;
+        Ok(Self::from_stream(stream, max_frame_bytes))
+    }
+
+    /// Wraps a connected Tokio stream, preserving its local and peer addresses.
+    pub fn from_stream(stream: TcpStream, max_frame_bytes: usize) -> Self {
         let _ = stream.set_nodelay(true);
-        Ok(Self {
+        Self {
             stream,
             codec: FrameCodec::new(max_frame_bytes),
             read_buf: bytes::BytesMut::with_capacity(4096),
             write_buf: bytes::BytesMut::with_capacity(4096),
-        })
+            pending: SmallVec::new().into_iter(),
+        }
     }
 
     /// Sends a single [`WireFrame`].
@@ -353,10 +429,12 @@ impl FramedTcpClient {
     pub async fn recv_timeout(&mut self, timeout: Duration) -> ComfortResult<WireFrame> {
         tokio::time::timeout(timeout, async {
             loop {
-                if let Some(mut batch) = self.codec.decode_stream(&mut self.read_buf)? {
-                    if !batch.is_empty() {
-                        return Ok(batch.remove(0));
-                    }
+                if let Some(frame) = self.pending.next() {
+                    return Ok(frame);
+                }
+                if let Some(batch) = self.codec.decode_stream(&mut self.read_buf)? {
+                    self.pending = batch.into_iter();
+                    continue;
                 }
                 let n = self.stream.read_buf(&mut self.read_buf).await?;
                 if n == 0 {

@@ -39,7 +39,7 @@ handshake_timeout_ms = 5000
 request_timeout_ms = 10000
 idle_timeout_ms = 15000
 enable_hsts = true
-allow_tls12 = true
+allow_tls12 = false
 tls_cert_path = "/etc/comfort/tls/fullchain.pem"
 tls_key_path = "/etc/comfort/tls/privkey.pem"
 trusted_proxies = []
@@ -75,3 +75,30 @@ max_pending_ops = 2048
 Never store database DSNs, signing keys, or admin passwords in TOML files. Use `comfort::security::auth::SecretValue`:
 - `SecretValue::from_env_or_file("COMFORT_DB_PASSWORD")` checks `COMFORT_DB_PASSWORD_FILE` first (compatible with Docker Secrets, Kubernetes secret mounts, and systemd `LoadCredential=`), falling back to `COMFORT_DB_PASSWORD`.
 - `Debug` and `Display` always render `[REDACTED]`, and memory is zeroed on `Drop`.
+
+### Transport frame queue allowance
+
+Each engine transport hub enforces a shared byte limit for its inbound and outbound frame
+queues. Its default allowance is 256 bytes per configured session slot across
+`max_connections × session_queue_capacity`, with room for at least one maximum-sized frame.
+Each queued frame is charged for its payload and frame structure. The per-session frame
+count and per-IP connection limits still apply.
+
+Queued frames hold their own payload bytes, so a small frame cannot keep a larger receive
+buffer in the queue. The budget is reclaimed when a frame is dequeued or its session is
+removed. At capacity, transport backpressure counters record rejected frames. The same
+allowance is used in the configuration admission estimate. Socket buffers, frames already
+delivered to the application, and other process memory have separate lifetimes.
+
+### Loading custom deployment limits
+
+Applications that use custom values in `[resource_budget]` or override
+`gateway.max_response_body_bytes` or `gateway.max_websocket_connections` should
+load the file with `DeploymentConfig::load_from_path`. Pass that configuration
+to `ComfortEngine::from_deployment`. When starting a gateway, pass its
+`gateway_limits` to `spawn_gateway_with_limits`.
+
+Existing Rust applications can keep constructing `ComfortConfig` and
+`GatewayConfig` with their original fields. The standard constructors use the
+default resource limits. The legacy TOML loader reports an error when a file
+sets custom deployment limits that require the deployment loader.

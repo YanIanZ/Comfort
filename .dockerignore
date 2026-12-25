@@ -10,8 +10,11 @@
 !examples/**
 !benches/
 !benches/**
-!tests/
-!tests/**
+!tools/
+!tools/comfort-cli/
+!tools/comfort-cli/**
+!tools/loadlab/
+!tools/loadlab/**
 !deploy/
 !deploy/docker/
 !deploy/docker/Dockerfile

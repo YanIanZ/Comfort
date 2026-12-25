@@ -238,6 +238,16 @@ pub struct ShieldSnapshot {
     pub table_evictions: u64,
 }
 
+/// Counters for Shield's authenticated-session limiter.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ShieldSessionMetrics {
+    /// Active authenticated session buckets tracked by Shield.
+    pub tracked_sessions: usize,
+    /// Requests rejected by the authenticated-session limiter.
+    pub dropped_session_rate: u64,
+}
+
 #[derive(Debug)]
 struct ShieldInner {
     cfg: ShieldConfig,
@@ -247,9 +257,11 @@ struct ShieldInner {
     pre_auth_global: TokenBucket,
     mode: OverloadMode,
     override_mode: OperatorShieldOverride,
+    utilization_pct: u8,
     admitted_total: u64,
     dropped_ip_rate: u64,
     dropped_subnet_rate: u64,
+    dropped_session_rate: u64,
     dropped_pre_auth_shed: u64,
 }
 
@@ -274,9 +286,11 @@ impl ShieldEngine {
                 pre_auth_global: TokenBucket::new(pre_rps, pre_rps.saturating_mul(2), now_ms),
                 mode: OverloadMode::Normal,
                 override_mode: OperatorShieldOverride::Auto,
+                utilization_pct: 0,
                 admitted_total: 0,
                 dropped_ip_rate: 0,
                 dropped_subnet_rate: 0,
+                dropped_session_rate: 0,
                 dropped_pre_auth_shed: 0,
             }),
         }
@@ -288,6 +302,13 @@ impl ShieldEngine {
             Ok(g) => g,
             Err(p) => p.into_inner(),
         };
+        guard.utilization_pct = utilization_pct.min(100);
+        Self::refresh_mode(&mut guard);
+        guard.mode
+    }
+
+    fn refresh_mode(guard: &mut ShieldInner) {
+        let utilization_pct = guard.utilization_pct;
         match guard.override_mode {
             OperatorShieldOverride::ForceNormal => {
                 guard.mode = OverloadMode::Normal;
@@ -308,7 +329,6 @@ impl ShieldEngine {
                 }
             },
         }
-        guard.mode
     }
 
     /// Sets operator override policy (for incident response or false-positive recovery).
@@ -317,47 +337,98 @@ impl ShieldEngine {
         policy: OperatorShieldOverride,
         current_utilization_pct: u8,
     ) {
-        {
-            let mut guard = match self.inner.lock() {
-                Ok(g) => g,
-                Err(p) => p.into_inner(),
-            };
-            guard.override_mode = policy;
-        }
-        self.update_utilization(current_utilization_pct);
+        let mut guard = match self.inner.lock() {
+            Ok(g) => g,
+            Err(p) => p.into_inner(),
+        };
+        guard.override_mode = policy;
+        guard.utilization_pct = current_utilization_pct.min(100);
+        Self::refresh_mode(&mut guard);
     }
 
     /// Evaluates pre-authentication admission (new handshakes, unauthenticated HTTP requests).
     pub fn check_pre_auth(&self, source_ip: IpAddr, cost: u32, now_ms: u64) -> ComfortResult<()> {
         let ip = canonicalize_ip(source_ip);
-        let subnet = SubnetKey::from_ip(ip);
         let mut g = match self.inner.lock() {
             Ok(g) => g,
             Err(p) => p.into_inner(),
         };
-        if g.mode == OverloadMode::SheddingPreAuth || !g.pre_auth_global.try_acquire(cost, now_ms) {
+        Self::admit_preauth(&mut g, ip, cost, now_ms)
+    }
+
+    fn admit_preauth(g: &mut ShieldInner, ip: IpAddr, cost: u32, now_ms: u64) -> ComfortResult<()> {
+        // Adaptive traffic shedding: between exit and enter watermarks in Auto mode, apply 2x
+        // token cost to pre-auth bursts so rising load throttles anonymous floods smoothly.
+        let effective_cost = if g.override_mode == OperatorShieldOverride::Auto
+            && g.mode == OverloadMode::Normal
+            && g.utilization_pct > g.cfg.overload_exit_utilization_pct
+        {
+            cost.max(1).saturating_mul(2)
+        } else {
+            cost.max(1)
+        };
+        if g.mode == OverloadMode::SheddingPreAuth
+            || !g.pre_auth_global.try_acquire(effective_cost, now_ms)
+        {
             g.dropped_pre_auth_shed += 1;
             return Err(ComfortError::overloaded(
                 "pre-authentication traffic shed due to admission pressure",
             ));
         }
+        let subnet = SubnetKey::from_ip(ip);
         let sub_rps = g.cfg.per_subnet_rps;
         let sub_burst = g.cfg.per_subnet_burst;
         if !g
             .subnet_buckets
-            .check(subnet, sub_rps, sub_burst, cost, now_ms)
+            .check(subnet, sub_rps, sub_burst, effective_cost, now_ms)
         {
             g.dropped_subnet_rate += 1;
             return Err(ComfortError::rate_limited("subnet rate limit exceeded"));
         }
         let ip_rps = g.cfg.per_ip_rps;
         let ip_burst = g.cfg.per_ip_burst;
-        if !g.ip_buckets.check(ip, ip_rps, ip_burst, cost, now_ms) {
+        if !g
+            .ip_buckets
+            .check(ip, ip_rps, ip_burst, effective_cost, now_ms)
+        {
             g.dropped_ip_rate += 1;
             return Err(ComfortError::rate_limited("source IP rate limit exceeded"));
         }
         g.admitted_total += 1;
         Ok(())
+    }
+
+    /// Evaluates new connection admission composing global connection capacity, adaptive
+    /// utilization hysteresis, IPv4 `/24` & IPv6 `/64` subnet limits, and per-IP quotas.
+    pub fn check_connection_admission(
+        &self,
+        source_ip: IpAddr,
+        active_connections: usize,
+        max_connections: usize,
+        now_ms: u64,
+    ) -> ComfortResult<()> {
+        let cap = max_connections.max(1);
+        let at_capacity = active_connections >= cap;
+        let pct = if at_capacity {
+            100
+        } else {
+            u8::try_from((active_connections.saturating_mul(100) / cap).min(100)).unwrap_or(100)
+        };
+        let ip = canonicalize_ip(source_ip);
+        let mut g = match self.inner.lock() {
+            Ok(g) => g,
+            Err(p) => p.into_inner(),
+        };
+        g.utilization_pct = pct;
+        Self::refresh_mode(&mut g);
+
+        if at_capacity {
+            g.dropped_pre_auth_shed += 1;
+            return Err(ComfortError::overloaded(
+                "global deployment connection capacity reached",
+            ));
+        }
+        Self::admit_preauth(&mut g, ip, 2, now_ms)
     }
 
     /// Evaluates authenticated session traffic (survives pre-auth overload shedding so active players stay stable!).
@@ -380,7 +451,7 @@ impl ShieldEngine {
             .session_buckets
             .check(session_id, sess_rps, sess_burst, cost, now_ms)
         {
-            g.dropped_ip_rate += 1;
+            g.dropped_session_rate += 1;
             return Err(ComfortError::rate_limited("session rate limit exceeded"));
         }
         let _ = ip;
@@ -388,13 +459,28 @@ impl ShieldEngine {
         Ok(())
     }
 
-    /// Returns a bounded-memory telemetry snapshot.
+    /// Returns the Shield admission and rejection counters.
     pub fn snapshot(&self) -> ShieldSnapshot {
+        self.snapshot_with_session_metrics().0
+    }
+
+    /// Reads the admission and authenticated-session counters under the same lock.
+    ///
+    /// ```
+    /// use comfort_core::ShieldConfig;
+    /// use comfort_security::shield::ShieldEngine;
+    ///
+    /// let shield = ShieldEngine::new(ShieldConfig::default(), 0);
+    /// let (admission, sessions) = shield.snapshot_with_session_metrics();
+    /// assert_eq!(admission.admitted_total, 0);
+    /// assert_eq!(sessions.tracked_sessions, 0);
+    /// ```
+    pub fn snapshot_with_session_metrics(&self) -> (ShieldSnapshot, ShieldSessionMetrics) {
         let g = match self.inner.lock() {
             Ok(g) => g,
             Err(p) => p.into_inner(),
         };
-        ShieldSnapshot {
+        let admission = ShieldSnapshot {
             mode_shedding: g.mode == OverloadMode::SheddingPreAuth,
             tracked_ips: g.ip_buckets.map.len(),
             tracked_subnets: g.subnet_buckets.map.len(),
@@ -402,7 +488,14 @@ impl ShieldEngine {
             dropped_ip_rate: g.dropped_ip_rate,
             dropped_subnet_rate: g.dropped_subnet_rate,
             dropped_pre_auth_shed: g.dropped_pre_auth_shed,
-            table_evictions: g.ip_buckets.evictions + g.subnet_buckets.evictions,
-        }
+            table_evictions: g.ip_buckets.evictions
+                + g.subnet_buckets.evictions
+                + g.session_buckets.evictions,
+        };
+        let sessions = ShieldSessionMetrics {
+            tracked_sessions: g.session_buckets.map.len(),
+            dropped_session_rate: g.dropped_session_rate,
+        };
+        (admission, sessions)
     }
 }

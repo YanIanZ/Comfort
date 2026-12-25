@@ -1,6 +1,6 @@
 # Comfort architecture audit
 
-Baseline: main at `cf39f3d`, public tag `v1.0.0` at `a490715`. Fetched upstream before branching. The repository had five open Dependabot PRs, no open issues and one release on 2026-12-24. A separate local Comfort checkout had uncommitted edits. The audit branch started from a clean checkout.
+Baseline: main at `cf39f3d`, public tag `v1.0.0` at `a490715`. Fetched upstream before branching. The baseline snapshot had five open Dependabot PRs, no open issues and one release. The qualification ledger records the later PR outcomes. A separate local Comfort checkout had uncommitted edits. The audit branch started from a clean checkout.
 
 ## Workspace ownership and dependency graph
 
@@ -25,9 +25,11 @@ The table lists all 16 members. Arrows point from each owner to its direct works
 | `comfort-example-https-gateway` | `main` HTTPS and admin configuration sample | comfort (standard) |
 | `comfort-benches` | `main` in-process benchmark workloads | comfort (standard, testkit) |
 
-H0 API inventory covers facade exports, adapter entry points, public feature aliases and storage trait signatures. API/layout compatibility against the tag still needs a dedicated SemVer check. Normal-dependency profile checks should use `cargo check -p comfort --no-default-features --features minimal --lib --locked`. Facade unit tests may activate dev-dependency adapters, including SQLite.
+H0 API inventory covers facade exports, adapter entry points, public feature aliases and storage trait signatures. The Alpha.1 ledger records a successful 12-crate SemVer comparison against the tag. A repeat comparison is due on the later candidate. Normal-dependency profile checks should use `cargo check -p comfort --no-default-features --features minimal --lib --locked`. Facade unit tests may activate dev-dependency adapters, including SQLite.
 
-## Legacy milestone reconciliation
+## Legacy milestones at the initial audit
+
+For current evidence and statuses, see the [1.1 progress ledger](../roadmap/PROGRESS.md).
 
 | ID | Audit status | Evidence and outstanding work |
 | --- | --- | --- |
@@ -71,3 +73,21 @@ H0 API inventory covers facade exports, adapter entry points, public feature ali
 | A-07 | Medium | The repository carries Apache-2.0 and the owner release commit records permission. Initial source arrived in one import, so commit history alone provides limited per-file provenance. | Review file-level provenance and third-party notices before distribution. Cargo policy checks registry licenses and source declarations. |
 | A-08 | Medium | `tests/integration/main.rs` is referenced from the facade by a path outside its package root. The facade adds example/test peers through dev-dependencies. | Validate packaging and package test inclusion with staged dependencies. Review the publish order. |
 | A-09 | Low | Workspace feature aliases and direct dependencies include candidates for cleanup. Manifest declarations alone are insufficient to prove dependencies are unused across features and targets. | Run dependency-usage checks across Cargo profiles before removing edges. |
+
+## Candidate API compatibility
+
+Review of public definitions between `v1.0.0` and the local Alpha.3 candidate found
+new fields on the exhaustively constructible `ComfortConfig`, `GatewayConfig`, and
+`ShieldSnapshot` structs. Downstream Rust literals or destructuring patterns that enumerate
+every original field require source changes. Serde-defaulted configuration fields allow older
+TOML to omit the new budgets. The Alpha.1 SemVer comparison predates these additions.
+A 1.1 stable release requires either a compatible API shape or an explicit compatibility
+decision with checked downstream migration.
+
+The local stack at `eed2cea` restores the field names and types of all three
+v1.0.0 structures. `ComfortConfig` and `GatewayConfig` retain their original Rust
+literal forms. `DeploymentConfig` and `GatewayLimits` carry the added limits.
+`ShieldSnapshot` retains its original fields and the gateway collects authenticated
+session counters through the additive snapshot API. The original fields were
+compared against the tag and verified in tests. Full candidate SemVer checks and
+downstream consumer qualification remain separate release gates.

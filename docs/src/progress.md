@@ -14,11 +14,11 @@ Statuses follow the V3 governance contract:
 | **C0**: Workspace audit, provenance check, ADRs, threat model, empty repo `YanIanZ/Comfort` | `DONE` | `docs/adr/0001..0005`, `docs/src/threat-model.md`, `tools/secret-scan.sh`, `gh repo view YanIanZ/Comfort` |
 | **C1**: Workspace, typed config, module lifecycle, typed registry, errors, bounded logger, testkit, minimal server | `DONE` | `crates/comfort-core`, `crates/comfort-testkit`, `examples/minimal-server` (`--smoke-test` PASS) |
 | **C2**: Engine runtime, tick scheduler, TCP/UDP transport, bounded queues, quantum fairness, cancellation, metrics | `DONE` | `crates/comfort-net`, `crates/comfort-engine/src/runtime.rs`, `adapters/enet` (30% loss recovery test PASS) |
-| **C3**: Chunked world, `SpatialInterestGrid`, swept `Aabb2D` collision, `ItemRegistry`, atomic `Inventory`, fixtures | `DONE` | `crates/comfort-engine/src/{world,inventory}.rs`, `tests/fixtures/spawn_world.json` |
+| **C3**: Chunked world, `SpatialInterestGrid`, swept `Aabb2D` collision, `ItemRegistry`, atomic `Inventory`, fixtures | `DONE` | `crates/comfort-engine/src/{world,inventory}.rs`, `crates/comfort/tests/fixtures/spawn_world.json` |
 | **C4**: Lock-free-across-await storage traits, SQLite & PostgreSQL adapters, idempotent double-entry ledger, WAL recovery | `DONE` | `crates/comfort-storage`, `adapters/sqlite`, `adapters/postgres`, 300-tx seeded property/fault test PASS |
 | **C5**: Typed RBAC commands, validated Dialog DSL, bounded EventBus, Quests, Activities, sandboxed Lua/Luau, sandbox example | `DONE` | `crates/comfort-engine/src/gameplay.rs`, `adapters/lua` (`--features luau` PASS), `examples/sandbox-game` PASS |
 | **C6**: Hardened HTTPS gateway and mandatory Security & Shield roadmap `S0–S8` | `DONE` | `crates/comfort-security`, `adapters/http`, `examples/https-gateway` (`--smoke-test` PASS) |
-| **C7**: Independent second consumer (`ArenaMatchmaker`), extension contracts, read-only Wureta compatibility guide | `DONE` | `tests/integration/main.rs` (`c7_second_consumer_*` PASS), `docs/src/compatibility.md` |
+| **C7**: Independent second consumer (`ArenaMatchmaker`), extension contracts, read-only Wureta compatibility guide | `DONE` | `crates/comfort/tests/integration.rs` (`c7_second_consumer_*` PASS), `docs/src/compatibility.md` |
 | **C8**: Complete mdBook docs, Docker/systemd/proxy profiles, reproducible release workflow, cross-platform CI | `DONE` | `docs/src/*`, `deploy/{docker,systemd,proxy}`, `.github/workflows/{ci,security,release}.yml` |
 | **C9**: Benchmarks, fuzz targets, fault injection, secret audit, `1.0.0` qualification & owner push approval gate | `DONE` | Verified locally; Apache-2.0 license and public release `v1.0.0` approved by owner (`YanIanZ/Comfort`) |
 
@@ -33,7 +33,7 @@ Statuses follow the V3 governance contract:
 | **S4**: Comfort Firewall (dry-run `nftables` planner + rollback script + cross-platform `AppFirewallFallback`) | `DONE` (`nft` kernel exec `UNVERIFIED` on macOS) | `crates/comfort-security/src/firewall.rs`, `docs/src/anti-ddos.md` |
 | **S5**: Comfort Auth/Guard/Vault (Argon2id, HMAC-SHA256 tokens, rotation/revocation, RBAC, `SecretValue` redaction) | `DONE` | `crates/comfort-security/src/auth.rs` |
 | **S6**: Comfort Sentinel/Pulse (bounded-cardinality metrics, hysteresis override, Prometheus `/metrics`) | `DONE` | `crates/comfort-security/src/metrics.rs` |
-| **S7**: Bounded local verification (malformed frames, slow TLS, 10k-IP churn, proxy spoofing, RBAC denial, fuzz corpus) | `DONE` | `tests/integration/main.rs` (`s7_security_verification_*` PASS), `fuzz/fuzz_targets/*` |
+| **S7**: Bounded local verification (malformed frames, slow TLS, 10k-IP churn, proxy spoofing, RBAC denial, fuzz corpus) | `DONE` | `crates/comfort/tests/integration.rs` (`s7_security_verification_*` PASS), `fuzz/fuzz_targets/*` |
 | **S8**: Operational runbooks (incident response, cert renewal, backup/restore, `nftables` rollback, disclosure policy) | `DONE` | `docs/src/operations.md`, `SECURITY.md` |
 
 ## Lightweight Polyglot Optimization (`P0–P6`)

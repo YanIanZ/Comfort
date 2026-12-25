@@ -39,3 +39,34 @@ Comfort provides two sandboxed execution backends sharing `ScriptSandboxConfig` 
 
 1. **`ComfortScriptVm`** (*enabled in `standard`*): Pure-Rust deterministic DSL requiring zero C compiler. Infinite loops terminate cleanly with `ErrorKind::Script` once `max_instructions` fuel is exhausted.
 2. **`luau_vm::LuauSandbox`** (*enabled via `--features luau` / `extended`*): Embeds Roblox Luau (`mlua`) with `lua.sandbox(true)`, hard allocator memory limits, VM instruction interrupts, and zero filesystem, network, or OS execution globals.
+
+## Plugin trust and resource accounting
+
+Native Rust modules run in the host process as trusted code and follow the
+[engine lifecycle](engine.md). ComfortScript and Luau run through their guest
+adapters. Luau bounds inputs before populating the VM and limits the host's
+collected event output as well as guest allocations. Its compiler has a bounded
+temporary allowance, and the retained guest memory and emitted event data are
+checked against the configured execution budget when the invocation returns.
+
+### Plugin registry (adapters/lua/src/plugin.rs)
+
+Optional plugins register with a bounded, deny-by-default registry before they
+can execute:
+
+- A PluginManifest declares the plugin name, requested capabilities, per-hook
+  sandbox limits, and a hook budget. Registration fails unless the operator
+  granted every requested capability.
+- The registry caps the number of plugins, the total installed hooks, and the
+  combined event-output bytes per dispatch. Every limit is enforced before the
+  corresponding action succeeds; failed actions leave the registry unchanged.
+- Hooks are enabled or disabled as a unit via PluginStatus, and unregistering
+  reclaims the hook budget.
+
+### Sandboxed WebAssembly (`comfort-adapter-wasm`) & Out-of-Process Isolation
+
+Per [ADR 0006](../adr/0006-wasm-runtime-evaluation.md), `comfort-adapter-wasm` (`--features wasm`, included in `extended`) provides a `wasmi 2.0` WebAssembly sandbox (`WasmSandbox`) sharing `ScriptCapability`, `ScriptSandboxConfig`, and `PluginRegistry`:
+
+- **Zero-WASI deny-by-default imports**: Modules importing `wasi_snapshot_preview1` or any ungranted `comfort::*` capability fail validation with `ErrorKind::Forbidden` before instantiation.
+- **Fuel & linear memory ceilings**: `wasmi::Config::consume_fuel(true)` enforces `max_instructions` per call, while `StoreLimitsBuilder` restricts each guest store to 1 memory (`<= max_memory_bytes`, `trap_on_grow_failure(true)`), 1 table, and 1 instance, alongside `max_host_output_bytes` accounting.
+- **Out-of-process crash/hang isolation (`SubprocessPluginSandbox`)**: For untrusted external workers, `comfort_adapter_lua::subprocess::SubprocessPluginSandbox` runs guests in an environment-cleared child OS process with bounded `stdin`/`stdout`/`stderr` pipes, wall-clock `kill()` deadlines, and host-side capability re-verification so child crashes or hangs never affect `ComfortEngine`.

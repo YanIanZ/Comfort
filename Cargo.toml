@@ -1,6 +1,8 @@
 [workspace]
 resolver = "2"
 members = [
+    "tools/comfort-cli",
+    "tools/loadlab",
     "crates/comfort",
     "crates/comfort-core",
     "crates/comfort-testkit",
@@ -13,6 +15,7 @@ members = [
     "adapters/sqlite",
     "adapters/postgres",
     "adapters/lua",
+    "adapters/wasm",
     "examples/minimal-server",
     "examples/sandbox-game",
     "examples/https-gateway",
@@ -21,7 +24,7 @@ members = [
 exclude = ["fuzz"]
 
 [workspace.package]
-version = "1.1.0-alpha.1"
+version = "1.1.0-rc.1"
 edition = "2021"
 rust-version = "1.89"
 license = "Apache-2.0"
@@ -33,18 +36,19 @@ categories = ["game-development", "network-programming", "asynchronous"]
 
 [workspace.dependencies]
 # Internal workspace crates
-comfort = { path = "crates/comfort", version = "1.1.0-alpha.1", default-features = false }
-comfort-core = { path = "crates/comfort-core", version = "1.1.0-alpha.1" }
-comfort-testkit = { path = "crates/comfort-testkit", version = "1.1.0-alpha.1" }
-comfort-net = { path = "crates/comfort-net", version = "1.1.0-alpha.1" }
-comfort-storage = { path = "crates/comfort-storage", version = "1.1.0-alpha.1" }
-comfort-security = { path = "crates/comfort-security", version = "1.1.0-alpha.1" }
-comfort-engine = { path = "crates/comfort-engine", version = "1.1.0-alpha.1" }
-comfort-adapter-enet = { path = "adapters/enet", version = "1.1.0-alpha.1" }
-comfort-adapter-http = { path = "adapters/http", version = "1.1.0-alpha.1" }
-comfort-adapter-sqlite = { path = "adapters/sqlite", version = "1.1.0-alpha.1" }
-comfort-adapter-postgres = { path = "adapters/postgres", version = "1.1.0-alpha.1" }
-comfort-adapter-lua = { path = "adapters/lua", version = "1.1.0-alpha.1", default-features = false }
+comfort = { path = "crates/comfort", version = "1.1.0-rc.1", default-features = false }
+comfort-core = { path = "crates/comfort-core", version = "1.1.0-rc.1" }
+comfort-testkit = { path = "crates/comfort-testkit", version = "1.1.0-rc.1" }
+comfort-net = { path = "crates/comfort-net", version = "1.1.0-rc.1" }
+comfort-storage = { path = "crates/comfort-storage", version = "1.1.0-rc.1" }
+comfort-security = { path = "crates/comfort-security", version = "1.1.0-rc.1" }
+comfort-engine = { path = "crates/comfort-engine", version = "1.1.0-rc.1" }
+comfort-adapter-enet = { path = "adapters/enet", version = "1.1.0-rc.1" }
+comfort-adapter-http = { path = "adapters/http", version = "1.1.0-rc.1" }
+comfort-adapter-sqlite = { path = "adapters/sqlite", version = "1.1.0-rc.1" }
+comfort-adapter-postgres = { path = "adapters/postgres", version = "1.1.0-rc.1" }
+comfort-adapter-lua = { path = "adapters/lua", version = "1.1.0-rc.1", default-features = false }
+comfort-adapter-wasm = { path = "adapters/wasm", version = "1.1.0-rc.1" }
 
 # Core data & serialization
 bytes = "1.7"
@@ -62,8 +66,9 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 rustls-pki-types = { version = "1.16", features = ["std"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
 webpki-roots = "0.26"
-x509-parser = "0.16"
+x509-parser = "0.18"
 rcgen = "0.14"
+ring = "0.17"
 http = "1.1"
 http-body = "1.0"
 http-body-util = "0.1"
@@ -77,15 +82,18 @@ hmac = "0.12"
 sha2 = "0.10"
 sha1 = "0.10"
 subtle = "2.6"
+zeroize = "1.8"
 rand = "0.8"
-base64 = "0.22"
+base64 = "0.23"
 
 # Storage adapters
 rusqlite = { version = "0.41", features = ["bundled"] }
 tokio-postgres = "0.7"
+tokio-postgres-rustls = { version = "0.14", default-features = false, features = ["ring"] }
 
-# Optional scripting
+# Optional scripting & sandboxing
 mlua = { version = "0.10", features = ["luau", "send"] }
+wasmi = { version = "2.0", default-features = false, features = ["stable", "std", "validate", "auto-dispatch"] }
 
 [workspace.lints.rust]
 unsafe_code = "deny"

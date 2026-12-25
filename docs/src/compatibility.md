@@ -17,4 +17,4 @@ Comfort Framework is strictly game-agnostic and contains zero proprietary packet
 
 Comfort's public SDK surface is verified in automated CI across two independent game genres with zero internal crate coupling:
 1. **2D Tile Sandbox Game** (`examples/sandbox-game`): World building, swept collision, spatial interest, quests, sandboxed scripts, dialog stall validation, and SQLite trading.
-2. **Round-Based PvP Arena Matchmaker** (`tests/integration/main.rs` — `c7_second_consumer_arena_matchmaker_over_enet_and_sqlite`): Custom `ArenaMatchModule` state in `TypedRegistry`, match buy-in escrow & prize settlement via SQLite `EconomyLedger`, and dual-channel reliable/unreliable combat framing over `EnetEndpoint`.
+2. **Round-Based PvP Arena Matchmaker** (`crates/comfort/tests/integration.rs` — `c7_second_consumer_arena_matchmaker_over_enet_and_sqlite`): Custom `ArenaMatchModule` state in `TypedRegistry`, match buy-in escrow & prize settlement via SQLite `EconomyLedger`, and dual-channel reliable/unreliable combat framing over `EnetEndpoint`.

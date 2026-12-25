@@ -11,7 +11,8 @@ Candidate dependency order follows the direct internal runtime edges:
 3. `comfort-net`, `comfort-storage`, `comfort-security`
 4. `comfort-engine`, `comfort-adapter-enet`, `comfort-adapter-http`, `comfort-adapter-postgres`, `comfort-adapter-sqlite`
 5. `comfort-adapter-lua`
-6. `comfort`
+6. `comfort-adapter-wasm`
+7. `comfort`
 
 `cargo publish -p comfort-core --dry-run --locked --allow-dirty` succeeded locally and stopped before upload. The examples, benchmark binary and fuzz workspace are marked private. The facade package list contains the library, package metadata and lockfile. It excludes the integration source and fixture located outside the crate root. Resolve packaged test coverage and include the required license and attribution files for source distribution before the public publish sequence.
 
@@ -24,3 +25,33 @@ A macOS experiment using different output paths produced different Mach-O UUIDs 
 Local macOS ARM64 qualification passed the two clean builds, exact binary comparison, and verification of all four checksums. The minimal SBOM contained 100 components and excluded SQLite, while the gateway SBOM included bundled SQLite and contained 138 components. Both resulting binaries passed smoke tests. The local Docker image also built for Linux ARM64, and both binaries passed loopback smoke tests with the container network isolated. The Docker Compose deployment configuration and production ingress require separate qualification.
 
 The first hosted rehearsal passed both Linux targets but found different Windows PE headers in two builds. The Windows release script now passes MSVC `/Brepro` while keeping the full-binary comparison. [Hosted failure log](https://github.com/YanIanZ/Comfort/actions/runs/51581801275/job/159425413803).
+
+## Focused release preparation
+
+On `fix/comfort-1.1-package-qualification` (`c8a6208`), Cargo staged and verified
+all 12 local crates in dependency order. The facade integration source and JSON fixture
+now live under the packaged crate. The working-tree facade integration suite passed.
+All 12 final archive layouts were checked for the Apache-2.0 license text, and the facade
+archive contains both test files. `tools/build-pages.sh` built mdBook and Rustdoc into
+the local `dist/pages` upload directory.
+
+The PR #7 rehearsal at `37adb73` produced four downloadable platform archives. SHA-256
+verification passed for all 16 binary and SBOM files. The eight CycloneDX documents parsed successfully, and the four minimal inventories excluded SQLite and Luau. The downloaded macOS ARM64 and
+Linux ARM64 binaries passed their runtime smoke tests at this revision. The Linux
+tests ran in a network-disabled Ubuntu 24.04 ARM64 container. The final integrated
+candidate and signed release tag require separate qualification.
+
+## Release Candidate (`1.1.0-rc.1`) Packaging, Pages, SBOM & Container Verification
+
+On `feat/comfort-1.1-rc1-release-candidate`:
+1. **13-Crate Staged Packaging**: `cargo package --workspace --locked` packaged and compiled all 13 publishable crates (`comfort-core` through `comfort-adapter-wasm` and `comfort`) in Cargo's local staging registry. Every `.crate` archive contains `LICENSE` and `Cargo.toml`, and `comfort-1.1.0-rc.1.crate` includes `tests/integration.rs` and `tests/fixtures/spawn_world.json`.
+2. **Documentation & Pages Bundle**: `python3 tools/docs-check.sh` (`41` Markdown files, `22` mdBook chapters, `4` Mermaid diagrams) and `RUSTDOCFLAGS="-D warnings" bash tools/build-pages.sh` succeeded with zero warnings, generating `dist/pages/index.html`, `dist/pages/api/comfort/index.html`, `dist/pages/api/comfort_adapter_wasm/index.html`, and `.nojekyll`. Added `.github/workflows/pages.yml` with pinned action SHAs.
+3. **Reproducible Release Binaries, CycloneDX SBOMs & SHA-256 (`aarch64-apple-darwin`, `nightly-2026-12-20`)**:
+   - `tools/build-release.sh aarch64-apple-darwin` executed two clean builds (`cargo-auditable 0.7.8` + `auditable2cdx 0.1.2`) and passed byte-for-byte `cmp` and `shasum -a 256 -c SHA256SUMS.txt`:
+     - `2feccdf72ec0ccd3cc5ac35ab6f47ee966737e7c5bcbe009ca3299f2ced8cc75  comfort-minimal-aarch64-apple-darwin`
+     - `2d7b2a503fa3fba9451a49647c657dae73068ddfc6c69f4c8a2533757a18456e  comfort-minimal-aarch64-apple-darwin.cdx.json` (`97` components; excludes `rusqlite`, `mlua`, and `wasmi`)
+     - `e113e6b7fc6bdf5f2cb491e20af9880def246aa7c6faa62ac01e9908396179a3  comfort-gateway-aarch64-apple-darwin`
+     - `a51505ecea432779f61e4b16392466bc8f4b6cdbadda9b262e015d653cc7e5f0  comfort-gateway-aarch64-apple-darwin.cdx.json` (`138` components)
+   - Both binaries passed `--smoke-test`.
+4. **Isolated Linux ARM64 Docker Container (`deploy/docker/Dockerfile`)**: Built `comfort-rc1-qualification:local` (`rust:1.89-bookworm` -> `debian:bookworm-slim`, `UID 10001:10001`) and verified `--network none` smoke tests for both `/usr/local/bin/comfort-minimal --smoke-test` (`9 µs`) and `/usr/local/bin/comfort-gateway --smoke-test`.
+5. **Owner-Gated External Release Steps**: Hosted 4-platform `release.yml` execution on the final RC commit, signed `v1.1.0` tag SLSA provenance attestation, GitHub Pages publication, and `crates.io` publication remain gated on explicit owner approval.

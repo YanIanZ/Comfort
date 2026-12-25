@@ -42,9 +42,11 @@ async fn main() -> ComfortResult<()> {
     let idle_rss_before = current_rss_kib();
 
     // 1. Engine Startup Measurement (P0):
+    let pure_boot_t0 = Instant::now();
     let cfg = ComfortConfig::default();
     let mut engine = ComfortEngine::new(cfg.clone())?;
     engine.start()?;
+    let pure_engine_boot_us = pure_boot_t0.elapsed().as_micros();
     let startup_us = boot_t0.elapsed().as_micros();
     let idle_rss_after = current_rss_kib();
 
@@ -164,6 +166,7 @@ async fn main() -> ComfortResult<()> {
         std::env::consts::ARCH
     );
     println!("Startup Latency     : {} us", startup_us);
+    println!("Pure Engine Boot    : {} us", pure_engine_boot_us);
     println!(
         "RSS (Before/Idle/Pk): {} KiB / {} KiB / {} KiB",
         idle_rss_before, idle_rss_after, peak_rss
