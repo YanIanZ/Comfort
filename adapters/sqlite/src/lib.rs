@@ -104,6 +104,15 @@ impl SqliteStorage {
         Ok(Self::spawn_worker(conn, queue_capacity))
     }
 
+    /// Wraps an existing connection with the bounded storage worker.
+    ///
+    /// Test and qualification harnesses use this to apply connection-scoped
+    /// PRAGMAs (for example a `max_page_count` disk-exhaustion emulation)
+    /// before the worker takes ownership.
+    pub fn from_connection(conn: Connection, queue_capacity: usize) -> ComfortResult<Self> {
+        Ok(Self::spawn_worker(conn, queue_capacity))
+    }
+
     fn init_connection(conn: &mut Connection) -> ComfortResult<()> {
         conn.execute_batch(
             "PRAGMA journal_mode = WAL;
