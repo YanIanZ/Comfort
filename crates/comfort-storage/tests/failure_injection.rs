@@ -193,7 +193,10 @@ async fn compact_reduces_wal_size_and_preserves_state() {
     // Compaction writes a full snapshot; with 64 distinct keys it may not be
     // smaller than the history. It must never be larger by more than one
     // checkpoint record and must preserve all live state.
-    assert!(after <= before + 1024, "compaction must not balloon the WAL");
+    assert!(
+        after <= before + 1024,
+        "compaction must not balloon the WAL"
+    );
     let (value, version) = store
         .get("test", "key-63")
         .await
