@@ -1,5 +1,6 @@
 # Build outputs
 /target/
+/.clippy-tgt/
 /fuzz/target/
 /fuzz/corpus/
 
@@ -40,3 +41,5 @@ Thumbs.db
 # TypeScript build artifacts
 clients/typescript/dist/
 clients/typescript/node_modules/
+/.cargo/
+/.doctest-tmp/

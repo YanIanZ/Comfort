@@ -123,7 +123,25 @@ impl Run {
 /// Run the server with command-line arguments. Only lab credentials are accepted.
 pub fn server() -> ResultBox<()> {
     let run = Run::parse(std::env::args().skip(1))?;
-    run.runtime()?.block_on(service::serve(run))
+    // Keep the tick owner off the socket executors. Each worker owns its
+    // reactor for the lifetime of the connections assigned to it.
+    let drivers = (0..run.total.div_ceil(2000).min(6))
+        .map(|_| {
+            tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(1)
+                .thread_name("lab-io")
+                .enable_all()
+                .build()
+        })
+        .collect::<std::io::Result<Vec<_>>>()?;
+    let handles = drivers
+        .iter()
+        .map(|rt| rt.handle().clone())
+        .collect::<Vec<_>>();
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?
+        .block_on(service::serve(run, &handles))
 }
 
 /// Run a generator for a disjoint range of the synthetic participants.

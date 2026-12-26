@@ -140,7 +140,7 @@ fn configure(
     Ok(engine)
 }
 
-pub(super) async fn serve(run: Run) -> ResultBox<()> {
+pub(super) async fn serve(run: Run, workers: &[tokio::runtime::Handle]) -> ResultBox<()> {
     let c = Arc::new(Counters::default());
     let mut engine = configure(&run, provision(&run)?, c.clone())?;
     let hub = engine
@@ -148,8 +148,13 @@ pub(super) async fn serve(run: Run) -> ResultBox<()> {
         .clone()
         .with_auth_timeout(Duration::from_secs(5))?;
     let shutdown = engine.shutdown_controller();
-    let address =
-        comfort::net::spawn_tcp_listener(run.address, hub.clone(), shutdown.clone()).await?;
+    let address = comfort::net::transport::spawn_tcp_listener_on(
+        run.address,
+        hub.clone(),
+        shutdown.clone(),
+        workers,
+    )
+    .await?;
     println!(
         "{}",
         json!({
