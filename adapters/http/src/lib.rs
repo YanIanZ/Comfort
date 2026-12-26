@@ -353,6 +353,23 @@ pub async fn spawn_gateway_with_limits(
     limits: GatewayLimits,
     shutdown: ShutdownController,
 ) -> ComfortResult<RunningGateway> {
+    spawn_gateway_with_limits_and_origins(ctx, handler, ws_handler, limits, Vec::new(), shutdown)
+        .await
+}
+
+/// Spawns the gateway with explicit resource limits and a browser WebSocket origin allowlist.
+///
+/// Use `DeploymentConfig::ws_allowed_origins` for TOML-configured deployments. An empty list
+/// permits only Origin-less native clients; browser origins must match an explicit entry.
+/// Origin validation is not authentication.
+pub async fn spawn_gateway_with_limits_and_origins(
+    ctx: GatewaySecurityContext,
+    handler: Arc<dyn GatewayHandler>,
+    ws_handler: Option<Arc<dyn GatewayWebSocketHandler>>,
+    limits: GatewayLimits,
+    ws_allowed_origins: Vec<String>,
+    shutdown: ShutdownController,
+) -> ComfortResult<RunningGateway> {
     limits.validate()?;
     if !ctx.config.admin_bind.ip().is_loopback() && !ctx.config.allow_non_loopback_admin {
         return Err(ComfortError::config(
@@ -369,9 +386,7 @@ pub async fn spawn_gateway_with_limits(
         &ctx.config.trusted_proxies,
     )?);
     let cors_policy = Arc::new(CorsPolicy::new(ctx.config.cors_allowed_origins.clone())?);
-    let ws_origin_policy = Arc::new(WebSocketOriginPolicy::new(
-        ctx.config.ws_allowed_origins.clone(),
-    )?);
+    let ws_origin_policy = Arc::new(WebSocketOriginPolicy::new(ws_allowed_origins)?);
 
     let tls_acceptor = match &ctx.tls {
         Some(mgr) => {
@@ -685,11 +700,7 @@ async fn process_public_request(
                 "invalid RFC 6455 WebSocket upgrade headers",
             );
         }
-        let origin_hdr = req
-            .headers()
-            .get(http::header::ORIGIN)
-            .and_then(|v| v.to_str().ok());
-        if !ws_origin_policy.allows(origin_hdr) {
+        if !allows_websocket_origin(req.headers(), &ws_origin_policy) {
             ctx.metrics.inc_http_rejected();
             ctx.metrics.record_error(ErrorKind::Validation);
             return build_error_response(
@@ -941,6 +952,17 @@ async fn process_admin_request(
     }
 }
 
+// Distinguish an absent Origin (native client) from malformed or duplicate headers.
+fn allows_websocket_origin(headers: &HeaderMap, policy: &WebSocketOriginPolicy) -> bool {
+    let all_origins = headers.get_all(http::header::ORIGIN);
+    let mut origins = all_origins.iter();
+    match (origins.next(), origins.next()) {
+        (None, _) => policy.allows(None),
+        (Some(value), None) => value.to_str().is_ok_and(|origin| policy.allows(Some(origin))),
+        (Some(_), Some(_)) => false,
+    }
+}
+
 fn finalize_security_headers(
     resp: GatewayResponse,
     ctx: &GatewaySecurityContext,
@@ -956,7 +978,8 @@ fn finalize_security_headers(
         .header(
             "content-security-policy",
             concat!(
-                "default-src 'none'; script-src 'inline'; style-src 'inline'; ",
+                "default-src 'none'; script-src 'self'; style-src 'self'; ",
+                "object-src 'none'; form-action 'none'; ",
                 "connect-src 'self'; frame-ancestors 'none'; base-uri 'none';"
             ),
         );
@@ -1204,6 +1227,28 @@ mod tests {
     use tokio_rustls::TlsConnector;
 
     use super::*;
+
+    #[test]
+    fn websocket_origin_headers_fail_closed() {
+        use http::HeaderValue;
+
+        let policy = WebSocketOriginPolicy::new(vec!["https://game.example".to_owned()]).unwrap();
+        let mut headers = HeaderMap::new();
+        assert!(allows_websocket_origin(&headers, &policy));
+        let allowed = HeaderValue::from_static("https://game.example");
+        let denied = HeaderValue::from_static("https://other.example");
+        headers.insert(http::header::ORIGIN, allowed);
+        assert!(allows_websocket_origin(&headers, &policy));
+        headers.append(http::header::ORIGIN, denied.clone());
+        assert!(!allows_websocket_origin(&headers, &policy));
+        let malformed = HeaderValue::from_bytes(&[0xff]).unwrap();
+        headers.insert(http::header::ORIGIN, malformed);
+        assert!(!allows_websocket_origin(&headers, &policy));
+        headers.insert(http::header::ORIGIN, HeaderValue::from_static("null"));
+        assert!(!allows_websocket_origin(&headers, &policy));
+        headers.insert(http::header::ORIGIN, denied);
+        assert!(!allows_websocket_origin(&headers, &policy));
+    }
 
     #[test]
     fn websocket_accept_key_and_bounded_masked_codec_enforce_rfc6455() {
@@ -1531,6 +1576,11 @@ mod tests {
         let acme_res = sender.send_request(acme_req).await.expect("send acme");
         assert_eq!(acme_res.status(), StatusCode::OK);
         assert!(acme_res.headers().contains_key("strict-transport-security"));
+        let csp = acme_res.headers()["content-security-policy"].to_str().unwrap();
+        assert!(csp.contains("script-src 'self'"));
+        assert!(csp.contains("style-src 'self'"));
+        assert!(!csp.contains("unsafe-inline"));
+        assert_eq!(acme_res.headers()["referrer-policy"], "no-referrer");
         let acme_body = acme_res
             .into_body()
             .collect()

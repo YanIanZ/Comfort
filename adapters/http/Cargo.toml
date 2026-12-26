@@ -5,7 +5,7 @@ description = "Hardened Hyper + rustls HTTPS/HTTP gateway, bounded body/header/W
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-license.workspace = true
+license-file = "LICENSE"
 repository.workspace = true
 
 [lints]

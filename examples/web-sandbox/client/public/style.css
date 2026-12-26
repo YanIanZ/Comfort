@@ -1,0 +1,14 @@
+* { margin: 0; padding: 0; box-sizing: border-box; }
+html, body { height: 100%; background: #0d1117; color: #e6edf3; font-family: ui-monospace, Menlo, monospace; overflow: hidden; }
+#wrap { display: flex; flex-direction: column; height: 100%; }
+#hud { display: flex; gap: 12px; align-items: center; padding: 6px 10px; background: #161b22; border-bottom: 1px solid #30363d; font-size: 12px; flex-wrap: wrap; }
+#hud .dot { width: 8px; height: 8px; border-radius: 50%; background: #f85149; }
+#hud .dot.on { background: #3fb950; }
+#hud input { background: #0d1117; color: #e6edf3; border: 1px solid #30363d; padding: 4px 8px; border-radius: 4px; font: inherit; width: 200px; }
+#hud button { background: #21262d; color: #e6edf3; border: 1px solid #30363d; padding: 4px 10px; border-radius: 4px; font: inherit; cursor: pointer; }
+#hud button:hover { background: #30363d; }
+#stage { flex: 1; position: relative; }
+canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; }
+#log { position: absolute; left: 8px; bottom: 8px; max-width: 420px; max-height: 30%; overflow-y: auto; font-size: 11px; background: rgba(13,17,23,.82); border: 1px solid #30363d; border-radius: 6px; padding: 6px 8px; pointer-events: none; }
+#log div { padding: 1px 0; word-break: break-word; }
+#help { position: absolute; right: 8px; top: 8px; font-size: 11px; color: #7d8590; text-align: right; pointer-events: none; }

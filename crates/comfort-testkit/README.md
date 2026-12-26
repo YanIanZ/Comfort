@@ -26,4 +26,4 @@ Opt-in via the `testkit` feature of the `comfort` facade. Dev-dependency of the 
 
 ## License
 
-Apache-2.0. See [LICENSE](https://github.com/YanIanZ/Comfort/blob/main/LICENSE).
+A2NC 1.0 for covered portions (custom source-available). See [LICENSE](https://github.com/YanIanZ/Comfort/blob/main/LICENSE).

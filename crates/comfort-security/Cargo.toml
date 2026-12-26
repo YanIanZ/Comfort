@@ -5,7 +5,7 @@ description = "TLS hot-reload, ACME challenges, trusted proxy CIDR sanitization,
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-license.workspace = true
+license-file = "LICENSE"
 repository.workspace = true
 
 [lints]

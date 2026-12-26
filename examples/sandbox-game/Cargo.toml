@@ -4,7 +4,7 @@ description = "Independent 2D tile sandbox multiplayer game built solely with th
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-license.workspace = true
+license-file.workspace = true
 publish = false
 
 [lints]

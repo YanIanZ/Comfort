@@ -1,6 +1,6 @@
 # Browser Multiplayer Quickstart
 
-Comfort 1.2 Beta.1 introduces an experimental browser multiplayer example and TypeScript SDK. The server remains authoritative; browser rendering is separate from simulation.
+Comfort 1.2 introduced an experimental browser multiplayer example and TypeScript SDK in Beta.1; both remain previews in RC.1. The server remains authoritative; browser rendering is separate from simulation.
 
 ## Run locally
 
@@ -25,7 +25,10 @@ The gameplay protocol uses a versioned 16-byte big-endian header with magic 0x43
 - Development binds loopback using HTTP/WS; remote deployments require correctly configured TLS/WSS.
 - Handshake deadline: 10 seconds. Chat is limited to 200 bytes and validated as UTF-8.
 - Movement values must be finite and are clamped server-side.
-- Configure origin validation, rate limits, bounded queues and isolated administration.
+- Configure exact browser origins, rate limits, bounded queues and isolated administration.
+  Origin-less native clients still require separate application authentication. The example
+  uses same-origin external JavaScript and CSS to satisfy gateway CSP. Browser/device
+  qualification must be completed before stable.
 - Reconnection does not establish durable identity or session recovery by itself.
 - Codec interoperability tests do not establish full native/browser gameplay interoperability.
 - Browser/device qualification, mixed transport load tests and production capacity remain pending. WebTransport is future work.

@@ -33,4 +33,4 @@ Depends on `comfort-engine`. Exposed as `comfort::adapters::lua` behind the `lua
 
 ## License
 
-Apache-2.0. See [LICENSE](https://github.com/YanIanZ/Comfort/blob/main/LICENSE).
+A2NC 1.0 for covered portions (custom source-available). See [LICENSE](https://github.com/YanIanZ/Comfort/blob/main/LICENSE).

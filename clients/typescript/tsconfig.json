@@ -13,7 +13,7 @@
       "node"
     ],
     "esModuleInterop": true,
-    "rootDir": "src"
+    "rootDir": "."
   },
   "include": [
     "src"

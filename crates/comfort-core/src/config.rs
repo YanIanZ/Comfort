@@ -47,9 +47,10 @@ impl ComfortConfig {
         let deployment = DeploymentConfig::from_toml_str(raw)?;
         if deployment.resource_budget != ResourceBudgetConfig::default()
             || deployment.gateway_limits != GatewayLimits::default()
+            || !deployment.ws_allowed_origins.is_empty()
         {
             return Err(ComfortError::config(
-                "custom deployment limits require DeploymentConfig::from_toml_str or DeploymentConfig::load_from_path",
+                "custom deployment limits or WebSocket origins require DeploymentConfig::from_toml_str or DeploymentConfig::load_from_path",
             ));
         }
         Ok(deployment.config)
@@ -224,6 +225,8 @@ pub struct DeploymentConfig {
     pub resource_budget: ResourceBudgetConfig,
     /// Limits for buffered responses and simultaneous WebSocket upgrades.
     pub gateway_limits: GatewayLimits,
+    /// Explicit browser origins for WebSocket upgrades; empty permits only Origin-less clients.
+    pub ws_allowed_origins: Vec<String>,
 }
 
 impl From<ComfortConfig> for DeploymentConfig {
@@ -256,7 +259,11 @@ impl DeploymentConfig {
             .try_into()
             .map_err(invalid_toml)?;
         let mut gateway_limits = toml::Table::new();
+        let mut ws_allowed_origins = Vec::new();
         if let Some(gateway) = root.get_mut("gateway").and_then(toml::Value::as_table_mut) {
+            if let Some(value) = gateway.remove("ws_allowed_origins") {
+                ws_allowed_origins = value.try_into().map_err(invalid_toml)?;
+            }
             for key in ["max_response_body_bytes", "max_websocket_connections"] {
                 if let Some(value) = gateway.remove(key) {
                     gateway_limits.insert(key.to_owned(), value);
@@ -269,6 +276,7 @@ impl DeploymentConfig {
             gateway_limits: toml::Value::Table(gateway_limits)
                 .try_into()
                 .map_err(invalid_toml)?,
+            ws_allowed_origins,
         };
         deployment.validate()?;
         Ok(deployment)
@@ -436,9 +444,6 @@ pub struct GatewayConfig {
     pub trusted_proxies: Vec<String>,
     /// Allowed CORS origins (empty = same-origin only / deny cross-origin credentials).
     pub cors_allowed_origins: Vec<String>,
-    /// Allowed `Origin` header values for WebSocket upgrades. Empty = reject all cross-origin
-    /// upgrades (loopback dev clients send no Origin header and are accepted).
-    pub ws_allowed_origins: Vec<String>,
 }
 
 impl Default for GatewayConfig {
@@ -461,7 +466,6 @@ impl Default for GatewayConfig {
             tls_key_path: None,
             trusted_proxies: Vec::new(),
             cors_allowed_origins: Vec::new(),
-            ws_allowed_origins: Vec::new(),
         }
     }
 }

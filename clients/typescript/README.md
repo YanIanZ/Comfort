@@ -1,17 +1,17 @@
-# @comfort/client (B1 preview)
+# @yanianz/comfort-client (preview)
 
 TypeScript client SDK for Comfort Framework gameplay servers over WebSocket.
 
 ## Install
 
 ```bash
-npm install @comfort/client
+npm install @yanianz/comfort-client@1.2.0-rc.1 --registry=https://npm.pkg.github.com
 ```
 
 ## Usage
 
 ```typescript
-import { ComfortClient } from "@comfort/client";
+import { ComfortClient } from "@yanianz/comfort-client";
 
 const client = new ComfortClient({
   url: "wss://your-host/ws",
@@ -62,4 +62,4 @@ breaking changes through the 1.2 release candidates.
 
 ## License
 
-Apache-2.0 with the A2NC additional restriction. See the repository root LICENSE file.
+A2NC 1.0 for covered portions. See the included LICENSE file; previously granted rights and third-party licenses are unaffected.

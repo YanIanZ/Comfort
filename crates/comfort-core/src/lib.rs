@@ -69,7 +69,6 @@ mod tests {
             tls_key_path: d.tls_key_path,
             trusted_proxies: d.trusted_proxies,
             cors_allowed_origins: d.cors_allowed_origins,
-            ws_allowed_origins: d.ws_allowed_origins,
         };
         let config = ComfortConfig {
             server_name: defaults.server_name,
@@ -113,6 +112,14 @@ mod tests {
                 .max_headers,
             12,
         );
+    }
+
+    #[test]
+    fn deployment_parser_preserves_explicit_websocket_origins() {
+        let raw = "[gateway]\nws_allowed_origins = [\"https://game.example\"]";
+        let deployment = crate::DeploymentConfig::from_toml_str(raw).expect("deployment config");
+        assert_eq!(deployment.ws_allowed_origins, vec!["https://game.example"]);
+        assert!(crate::ComfortConfig::from_toml_str(raw).is_err());
     }
 
     use super::*;

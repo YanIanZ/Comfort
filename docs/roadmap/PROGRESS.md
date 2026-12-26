@@ -138,7 +138,14 @@ TCP connect deadline and zero queue drops.
 | A3 Network acceleration | MERGED (see git log) | crates/comfort-net/src/transport.rs, docs/benchmarks/2026-12-26-a3-nexus.md | 517cfc3 | UDP datagram decode from pooled BytesMut (removes 1 alloc+copy per packet). 11/11 net tests, 83+ workspace, fmt/clippy clean. Median tick p50 -7%, codec 26.6-38.0M fps |
 | A4 Universal transport | MERGED (see git log) | crates/comfort-protocol/, crates/comfort/src/lib.rs, docs/benchmarks/2026-12-26-a4-bridge.md | 632f60f | comfort-protocol crate: TransportCapabilities + GameplayProtocol (versioned framing, negotiation, structured errors). 87/87 tests (+4 protocol), fmt/clippy clean. WebTransport deferred to 1.7 |
 | A5 Memory efficiency | MERGED (see git log) | crates/comfort-engine/src/inventory.rs, tests/lazy_inventory.rs, docs/benchmarks/2026-12-26-a5-memory.md | 3cf5d20 | Lazy inventory allocation (empty = zero heap). Peak RSS -272 KiB (-4.3%) with 250 players; idle unchanged. Per-session target deferred to B2 |
-| B2 Comfort LoadLab 2 | MERGED (ede5ff9) | tools/loadlab/, docs/benchmarks/2026-12-26-b2-loadlab2.md | pending | 7 tiers qualified (100-7500), 10k host-limited; harness hysteresis + fd_errors + 95% floor |
+| B2 Comfort LoadLab 2 | MERGED (ede5ff9) | tools/loadlab/, docs/benchmarks/2026-12-26-b2-loadlab2.md | ede5ff9 | 7 tiers qualified (100-7500), 10k host-limited; harness hysteresis + fd_errors + 95% floor |
 | B1 Comfort Web | MERGED (1b2cc06) | examples/web-sandbox/, clients/typescript/ | 1b2cc06 | Playable browser sandbox + TS SDK preview. 90/90 Rust tests + 7/7 TS tests + interop test, fmt/clippy clean, smoke-test passes |
 | RC1 Qualification | MERGED (2f33204) | adapters/http/, comfort-security/, comfort-core/, web-sandbox | 2f33204 | WS origin allowlist (403 live-verified) + CSP/referrer headers; 85+ tests, fmt/clippy/doc/deny/audit clean; ASAN fuzz 200k x2 clean |
 | Roadmap 1.2 | WRITTEN | docs/roadmap/COMFORT_1.2_ROADMAP.md, RELEASE_GATES.md, PERFORMANCE_BUDGET.md | eec3d01 | A1-A5/B1-B2/RC1/stable plan with gates |
+
+
+### RC.1 follow-up (unreleased)
+
+- Correct malformed feature table, outdated release status and licensing metadata across documentation and package manifests.
+- Restore legacy `GatewayConfig` struct literals via explicit deployment-origin configuration; reject malformed or duplicate Origin headers and move sandbox styles to a same-origin static asset.
+- Regression tests added; hosted Rust, packaging, browser, fuzz and cross-platform qualification remain pending on this revision. Historical RC.1 evidence applies only to its original source and artifacts.
