@@ -540,3 +540,96 @@ fn typed_rejections_and_small_event_fifo_preserve_order() {
         [2, 3]
     );
 }
+
+#[test]
+fn first_input_and_empty_credit_never_alias_a_replay_reset() {
+    let (_, intent, _) = fixture(Default::default());
+    for fixed_step in [true, false] {
+        let mut guard = Integrity::new(IntegrityConfig {
+            mode: Mode::Disabled,
+            jitter_ticks: 0,
+            fixed_step,
+            ..Default::default()
+        })
+        .unwrap();
+        let mut state = ActionState::default();
+        assert_eq!(state.movement_credit(), 0.);
+        let ctx = |sequence, tick, x, y| Context {
+            intent: Intent { sequence, ..intent },
+            tick: TickNumber(tick),
+            action: Action::Move(x, y),
+            position: (1., 1.),
+        };
+        let owner = intent.session;
+        assert_eq!(
+            guard.inspect(
+                &mut state,
+                SessionId::from_raw_unchecked(0),
+                ctx(u64::MAX, 0, 2., 0.)
+            ),
+            Err(Violation::Ownership)
+        );
+        assert_eq!(guard.inspect(&mut state, owner, ctx(0, 0, 2., 0.)), Ok(()));
+        assert_eq!(state.movement_credit(), 0.);
+        for tick in [0, 1, 2] {
+            assert_eq!(
+                guard.inspect(&mut state, owner, ctx(0, tick, 0., 0.)),
+                Err(Violation::Stale)
+            );
+        }
+        for (i, invalid) in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -2.1]
+            .into_iter()
+            .enumerate()
+        {
+            let seq = 2 * i as u64 + 1;
+            assert_eq!(
+                guard.inspect(&mut state, owner, ctx(seq, 2, invalid, 0.)),
+                Err(Violation::Movement)
+            );
+            assert_eq!(
+                guard.inspect(&mut state, owner, ctx(seq + 1, 2, 0., invalid)),
+                Err(Violation::Movement)
+            );
+        }
+        assert_eq!(
+            guard.inspect(&mut state, owner, ctx(u64::MAX, 1, 0., 1.)),
+            Err(Violation::Stale)
+        );
+        assert_eq!(
+            guard.inspect(&mut state, owner, ctx(u64::MAX, 3, 0., 2.)),
+            Ok(())
+        );
+        assert_eq!(
+            guard.inspect(&mut state, owner, ctx(0, u64::MAX, 1., 0.)),
+            Err(Violation::Stale)
+        );
+    }
+}
+
+#[test]
+fn single_step_sweep_still_checks_both_axes_and_world_edges() {
+    let (mut engine, _, id) = fixture(Default::default());
+    let world = engine.state_mut().worlds.get_mut(&id).unwrap();
+    let wall = TileCell::solid(ItemId::new(1).unwrap());
+    world.set_tile(5, 4, wall).unwrap();
+    let start = Aabb2D::new(4., 4., 0.8, 0.8).unwrap();
+    let (slide, hit) = world.move_and_collide(start, 0.25, 0.25).unwrap();
+    assert!(hit);
+    assert_eq!((slide.x, slide.y), (4., 4.25));
+    world.set_tile(4, 5, wall).unwrap();
+    assert_eq!(
+        world.move_and_collide(start, 0.25, 0.25).unwrap(),
+        (start, true)
+    );
+    let edge = Aabb2D::new(0., 0., 0.8, 0.8).unwrap();
+    assert_eq!(
+        world.move_and_collide(edge, -0.125, -0.25).unwrap(),
+        (edge, true)
+    );
+    for dx in [0.250_001, 1.0, 16.0] {
+        let (end, hit) = world.move_and_collide(start, dx, 0.).unwrap();
+        assert!(hit && end.x + end.width <= 5.);
+    }
+    assert!(world.move_and_collide(start, 16.1, 0.).is_err());
+    assert!(world.move_and_collide(start, f32::NAN, 0.).is_err());
+}

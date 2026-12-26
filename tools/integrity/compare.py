@@ -15,7 +15,7 @@ PREVIOUS = "f28723eb511c4379070fd9db729f496ea67d9974"
 TIERS = (5000, 10000, 20000)
 
 
-def build(stage, guarded, quick=False, previous=False):
+def build(stage, guarded, quick=False, previous=False, trusted=False):
     """Stage engine, replay helper and the movement call in the guarded arm."""
     engine = stage / "crates/comfort-engine"
     fixture = engine / "examples/integrity_qualification.rs"
@@ -29,7 +29,7 @@ def build(stage, guarded, quick=False, previous=False):
         shutil.copytree(ROOT / "crates/comfort-engine/src", engine / "src", copy_function=shutil.copy)
         replay = Path("crates/comfort-security/src/shield.rs")
         shutil.copy(ROOT / replay, stage / replay)
-    if guarded:
+    if guarded and not trusted:
         old = "state.move_player(player, dx, 0.0)?"
         if source.count(old) != 1:
             raise RuntimeError("fixture movement call changed")
@@ -40,7 +40,8 @@ def build(stage, guarded, quick=False, previous=False):
          "--example", fixture.stem],
         cwd=stage, env=dict(os.environ, CARGO_TARGET_DIR=str(stage / "target")), check=True,
     )
-    binary = stage / ("previous" if previous else "integrity" if guarded else "baseline")
+    name = "previous" if previous else "integrity" if guarded else "baseline"
+    binary = stage / ("trusted" if trusted else name)
     shutil.copy2(stage / "target/release/examples" / fixture.stem, binary)
     return binary
 
@@ -134,9 +135,16 @@ if __name__ == "__main__":
                         help="one screening pair, 20 warmup and 200 measured ticks")
     parser.add_argument("--shared-window", action="store_true",
                         help="one concurrent pair per tier, all tiers in parallel")
-    parser.add_argument("--compare-compact", action="store_true",
-                        help="rotate baseline, f28723e and candidate for each tier")
+    controls = parser.add_mutually_exclusive_group()
+    controls.add_argument("--trusted-control", action="store_true",
+                          help="rotate baseline, current trusted movement and current guarded input")
+    controls.add_argument("--compare-compact", action="store_true",
+                          help="rotate baseline, f28723e and candidate for each tier")
+    parser.add_argument("--rounds", type=int, default=3,
+                        help="rounds per tier for three-way comparisons (default 3)")
     args = parser.parse_args()
+    if args.rounds < 1:
+        parser.error("--rounds must be positive")
     quick = args.quick
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp)
@@ -151,10 +159,12 @@ if __name__ == "__main__":
             # Refresh mtimes so Cargo rebuilds both crates after the baseline.
             subprocess.run(["tar", "-xmf", archive], cwd=path, check=True)
             binaries.append(build(path, True, quick, previous=True))
+        elif args.trusted_control:
+            binaries.append(build(path, True, quick, trusted=True))
         binaries.append(build(path, True, quick))
         print("clients arm intents rejected CPU_s p50_us p95_us p99_us RSS_MiB", flush=True)
-        if args.compare_compact:
-            compare_compact(binaries, 1 if quick else 3, args.shared_window)
+        if args.compare_compact or args.trusted_control:
+            compare_compact(binaries, 1 if quick else args.rounds, args.shared_window)
         elif args.shared_window:
             shared_window(binaries)
         else:

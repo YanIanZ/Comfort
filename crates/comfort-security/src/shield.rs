@@ -186,10 +186,22 @@ impl OrderedReplay {
         self.0
     }
 
+    /// Check a strict sequence against a caller-owned cursor without modifying it.
+    ///
+    /// ```
+    /// use comfort_security::shield::OrderedReplay;
+    /// assert!(OrderedReplay::is_fresh(None, 0));
+    /// assert!(!OrderedReplay::is_fresh(Some(u64::MAX), 0));
+    /// ```
+    #[inline]
+    pub fn is_fresh(previous: Option<u64>, seq: u64) -> bool {
+        previous.is_none_or(|last| seq > last)
+    }
+
     /// Records a sequence only if it advances this stream.
     #[inline]
     pub fn accept(&mut self, seq: u64) -> bool {
-        if self.0.is_some_and(|last| seq <= last) {
+        if !Self::is_fresh(self.0, seq) {
             return false;
         }
         self.0 = Some(seq);

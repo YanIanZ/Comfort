@@ -135,7 +135,10 @@ impl EngineState {
         let body = Aabb2D::new(x, y, 0.8, 1.8)?;
         let inv = Inventory::new(self.config.world.default_inventory_slots)?;
         let id = PlayerId::from_raw_unchecked(self.next_player_raw);
-        self.next_player_raw += 1;
+        self.next_player_raw = self
+            .next_player_raw
+            .checked_add(1)
+            .ok_or_else(|| ComfortError::limit_exceeded("player IDs exhausted"))?;
 
         let world = self.try_ensure_world(world_id.clone())?;
         if world.intersects_solid(body) {
@@ -187,6 +190,7 @@ impl EngineState {
     /// assert!(state.move_intent(s, p, 1, 0.25, 0.).is_err());
     /// # Ok::<(), comfort_core::ComfortError>(())
     /// ```
+    #[inline]
     pub fn move_intent(
         &mut self,
         session: SessionId,

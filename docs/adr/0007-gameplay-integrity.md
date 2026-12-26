@@ -20,6 +20,14 @@ Use one engine-owned action record per spawned player, removed with the entity. 
 
 Allocate up to 256 slots per block on demand and release empty blocks. Store the account binding using the existing nonzero ID invariant. Cooldown and hold counters count down from their validated limits with saturating arithmetic. Sequence numbers and tick timestamps stay 64-bit. The guard still rejects stale input, overspeed, invalid ownership and exhausted limits in every mode. The web sandbox retains counters but omits the per-socket FIFO because it has no event consumer. Trusted servers can read the charged counters in a custom rule without retaining client packets.
 
+## Smaller cursor and movement cost, 2026-12-27
+
+Within a block, derive the full player ID from a server-issued base and the slot offset. Each entry has a separate occupancy bit. If a free slot is reused by a different ID generation, expand just that block to explicit keys with zero marking vacancy. Live collisions still use the existing overflow map. Clearing an entry resets all private data. Reject player counter exhaustion before wrap.
+
+Represent an empty replay cursor with private negative initial distance credit. Only server code writes the credit, it becomes nonnegative on the first owned input and a zero balance remains an initialized cursor. A failed ownership check leaves that cursor untouched. The same Shield predicate decides strict freshness for both cursor representations. This preserves sequences zero through `u64::MAX` and full-width ticks without an extra discriminant. The public credit accessor exposes zero before initialization.
+
+Precompute the bank ceiling from validated immutable policy. Axial moves can use their absolute length. A movement that fits one sweep uses its original deltas directly. The solver still resolves X then Y and checks all solid cells and world boundaries. Regression tests cover non-finite components, exhausted credit, stale ticks, sequence wrap, diagonal wall contact and longer sweeps.
+
 ## Consequences
 
 Applications supply authenticated bindings, fresh principals, server clocks, disconnect cleanup and bounded storage dispatch. Direct trusted simulation calls bypass input policy. Adapters must use the intent API. The web sandbox is a loopback preview with no account, inventory or payment protocol. The engine exposes Rust entry points for supported transactions without adding speculative network messages. Rule tuning and tier-specific performance measurements remain release responsibilities.

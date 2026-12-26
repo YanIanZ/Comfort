@@ -99,6 +99,12 @@ Use `Integrity::inspect` for a typed `Result<(), Violation>` without allocating 
 
 The engine allocates slots in blocks of at most 256 and frees the storage of each empty block on despawn. Player ID comparisons include the full generation. Live collisions keep separate records. The common movement path skips the square root for axial and fixed-step inputs. Time counters update on demand, including after long gaps. Sequence numbers and server ticks keep their full 64-bit range.
 
+### Memory and performance budgets
+
+On arm64, each action record takes 40 bytes. A block shares a base player ID and an occupancy bitmap until two ID generations share it. The 20,000-player fixture uses 838,976 bytes for the guard and table with sequential IDs, all accounts bound, eight rules and 256 retained events. This counts allocated capacity and inline data. It excludes allocator overhead and process memory used by the rest of the engine. Sparse IDs can occupy more pages. Mixed blocks add up to 2 KiB each for complete player IDs. Simultaneous occupants of the same slot require a separate map. Budget extra memory for churn and monitor resident memory on the deployment host.
+
+Reproduce the allocation test with `cargo test -p comfort-engine sequential_20k -- --nocapture`. For a release comparison, run `python3 tools/integrity/compare.py --trusted-control --shared-window --rounds 9`. This compares the original engine, the current trusted simulation and the current guarded path. The trusted path is a benchmark control only. Keep all network movement on `move_intent`. See the [measurement report](../benchmarks/2026-12-27-integrity-small.md) for scope and uncertainty.
+
 ## Inventory and economy
 
 `give_item(intent, recipient, item, quantity)` checks the current same-world positions, rejects self-transfers, then borrows distinct inventories together under exclusive engine access. The existing catalog and atomic transfer enforce registration, tradeability, stock and capacity. Reach is between player origins. There is no line-of-sight, combat or remote shop mechanic in this path.

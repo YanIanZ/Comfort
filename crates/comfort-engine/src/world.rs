@@ -378,9 +378,15 @@ impl WorldInstance {
             ));
         }
         let mut collided = false;
-        let steps = ((dx.abs().max(dy.abs()) / 0.25).ceil() as usize).clamp(1, 64);
-        let step_x = dx / (steps as f32);
-        let step_y = dy / (steps as f32);
+        // Small authoritative moves already fit a single sweep. They still
+        // check both axes against the same terrain in the same order.
+        let extent = dx.abs().max(dy.abs());
+        let (steps, step_x, step_y) = if extent <= 0.25 {
+            (1, dx, dy)
+        } else {
+            let steps = (extent * 4.).ceil() as usize;
+            (steps, dx / steps as f32, dy / steps as f32)
+        };
 
         for _ in 0..steps {
             if step_x != 0.0 {

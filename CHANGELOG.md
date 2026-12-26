@@ -15,6 +15,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Changed
 
+- Reduce Comfort Integrity records from 48 to 40 bytes on arm64, preserve the
+  full sequence range, share keys across sequential IDs and reuse the validated
+  movement capacity across inputs.
+  Single-step movements keep both collision checks and skip division.
 - Compact Comfort Integrity player records and reclaim empty blocks on despawn.
   Add state-aware scoring rules, typed rejection reasons and configurable event
   history. The browser preview keeps counters without a per-socket event queue.

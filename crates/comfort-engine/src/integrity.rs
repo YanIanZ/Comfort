@@ -190,9 +190,9 @@ pub struct ViolationEvent {
 }
 
 /// Fixed-size replay, budget and detection state. Drop on despawn.
-#[derive(Debug, Default, Clone)]
+#[derive(Debug, Clone)]
 pub struct ActionState {
-    window: OrderedReplay,
+    last_sequence: u64,
     account: Option<NonZeroU64>,
     last_tick: u64,
     cooldown: u16,
@@ -203,10 +203,28 @@ pub struct ActionState {
     violations: u16,
 }
 
+impl Default for ActionState {
+    fn default() -> Self {
+        Self {
+            last_sequence: 0,
+            last_tick: 0,
+            // Credit is always nonnegative after initialization. Use its unused
+            // negative range for the empty cursor so every u64 sequence is valid.
+            distance: -1.,
+            account: None,
+            cooldown: 0,
+            hold: 0,
+            count: 0,
+            score: 0,
+            violations: 0,
+        }
+    }
+}
+
 impl ActionState {
     /// Remaining movement credit in tiles after the current input.
     pub fn movement_credit(&self) -> f64 {
-        self.distance
+        self.distance.max(0.)
     }
 
     /// Fresh actions charged this tick, including the current attempt.
@@ -227,17 +245,81 @@ impl ActionState {
 // Lazily allocate blocks. Unlike a flat vector, a single long-lived connection
 // cycling through IDs cannot pin the whole connection budget in memory.
 const PAGE: usize = 256;
-type Slot = Option<(PlayerId, ActionState)>;
 
-#[derive(Debug, Default)]
+// A normal block needs one base ID and one occupancy bit per slot. When a
+// reconnect reuses an index from a different generation, materialize full
+// keys for just that block. A zero key is always vacant.
+#[derive(Debug)]
+enum Keys {
+    Sequential { base: u64, used: [u64; PAGE / 64] },
+    Mixed(Box<[u64]>),
+}
+
+impl Keys {
+    #[inline]
+    fn get(&self, index: usize) -> u64 {
+        match self {
+            Self::Sequential { base, used } => {
+                if used[index / 64] & (1 << (index % 64)) == 0 {
+                    0
+                } else {
+                    base + index as u64
+                }
+            }
+            Self::Mixed(keys) => keys[index],
+        }
+    }
+
+    fn set(&mut self, index: usize, id: u64, len: usize) {
+        match self {
+            Self::Sequential { base, used } if id == 0 || id - index as u64 == *base => {
+                let mask = 1 << (index % 64);
+                let word = &mut used[index / 64];
+                if id == 0 {
+                    *word &= !mask;
+                } else {
+                    *word |= mask;
+                }
+            }
+            Self::Sequential { .. } => {
+                let mut keys: Box<[_]> = (0..len).map(|i| self.get(i)).collect();
+                keys[index] = id;
+                *self = Self::Mixed(keys);
+            }
+            Self::Mixed(keys) => keys[index] = id,
+        }
+    }
+}
+
+#[derive(Debug)]
 struct Page {
-    slots: Box<[Slot]>,
+    slots: Box<[ActionState]>,
+    keys: Keys,
     live: usize,
+}
+
+impl Page {
+    fn new(base: u64, len: usize) -> Self {
+        Self {
+            slots: vec![ActionState::default(); len].into_boxed_slice(),
+            keys: Keys::Sequential {
+                base,
+                used: [0; PAGE / 64],
+            },
+            live: 0,
+        }
+    }
+
+    fn clear(&mut self, index: usize) {
+        self.keys.set(index, 0, self.slots.len());
+        self.slots[index] = ActionState::default();
+        self.live -= 1;
+    }
 }
 
 #[derive(Debug)]
 pub(crate) struct ActionTable {
-    pages: Vec<Page>,
+    pages: Vec<Option<Page>>,
     mask: usize,
     occupied: usize,
     overflow: HashMap<PlayerId, ActionState>,
@@ -262,30 +344,34 @@ impl ActionTable {
     pub(crate) fn spawn(&mut self, id: PlayerId, players: &HashMap<PlayerId, crate::PlayerEntity>) {
         // Also support legacy hosts that remove players directly.
         if self.occupied + self.overflow.len() > players.len() {
-            for page in &mut self.pages {
-                for slot in &mut page.slots {
-                    if matches!(slot, Some((key,_)) if !players.contains_key(key)) {
-                        *slot = None;
-                        self.occupied -= 1;
-                        page.live -= 1;
+            for block in &mut self.pages {
+                let Some(page) = block else { continue };
+                for index in 0..page.slots.len() {
+                    if let Some(key) = PlayerId::new(page.keys.get(index)) {
+                        if !players.contains_key(&key) {
+                            page.clear(index);
+                            self.occupied -= 1;
+                        }
                     }
                 }
                 if page.live == 0 {
-                    *page = Page::default();
+                    *block = None;
                 }
             }
             self.overflow.retain(|key, _| players.contains_key(key));
         }
+        self.insert(id);
+    }
+
+    fn insert(&mut self, id: PlayerId) {
         let (block, index) = self.index(id);
         if block >= self.pages.len() {
-            self.pages.resize_with(block + 1, Page::default);
+            self.pages.resize_with(block + 1, || None);
         }
-        let page = &mut self.pages[block];
-        if page.live == 0 {
-            page.slots = vec![None; PAGE.min(self.mask + 1)].into_boxed_slice();
-        }
-        if page.slots[index].is_none() {
-            page.slots[index] = Some((id, ActionState::default()));
+        let page = self.pages[block]
+            .get_or_insert_with(|| Page::new(id.get() - index as u64, PAGE.min(self.mask + 1)));
+        if page.keys.get(index) == 0 {
+            page.keys.set(index, id.get(), page.slots.len());
             page.live += 1;
             self.occupied += 1;
         } else {
@@ -296,24 +382,27 @@ impl ActionTable {
 
     pub(crate) fn remove(&mut self, id: &PlayerId) {
         let (block, index) = self.index(*id);
-        if let Some(page) = self.pages.get_mut(block) {
-            if matches!(page.slots.get(index),Some(Some((key,_))) if key==id) {
-                page.slots[index] = None;
+        if let Some(Some(page)) = self.pages.get_mut(block) {
+            if id.get() != 0 && page.keys.get(index) == id.get() {
+                page.clear(index);
                 self.occupied -= 1;
-                page.live -= 1;
                 if page.live == 0 {
-                    *page = Page::default();
+                    self.pages[block] = None;
                 }
                 return;
             }
         }
-        self.overflow.remove(id);
+        if self.overflow.remove(id).is_some() && self.overflow.is_empty() {
+            self.overflow.shrink_to_fit();
+        }
     }
 
     fn get(&self, id: &PlayerId) -> Option<&ActionState> {
         let (block, index) = self.index(*id);
-        match self.pages.get(block)?.slots.get(index) {
-            Some(Some((key, state))) if key == id => Some(state),
+        match self.pages.get(block)? {
+            Some(page) if id.get() != 0 && page.keys.get(index) == id.get() => {
+                Some(&page.slots[index])
+            }
             _ => self.overflow.get(id),
         }
     }
@@ -321,8 +410,10 @@ impl ActionTable {
     #[inline]
     pub(crate) fn get_mut(&mut self, id: &PlayerId) -> Option<&mut ActionState> {
         let (block, index) = self.index(*id);
-        match self.pages.get_mut(block)?.slots.get_mut(index) {
-            Some(Some((key, state))) if key == id => Some(state),
+        match self.pages.get_mut(block)? {
+            Some(page) if id.get() != 0 && page.keys.get(index) == id.get() => {
+                Some(&mut page.slots[index])
+            }
             _ => self.overflow.get_mut(id),
         }
     }
@@ -340,6 +431,7 @@ enum Rule {
 #[derive(Debug)]
 pub struct Integrity {
     config: IntegrityConfig,
+    capacity: f64,
     rules: Vec<Rule>,
     events: VecDeque<ViolationEvent>,
     history: usize,
@@ -348,17 +440,22 @@ pub struct Integrity {
 
 impl Default for Integrity {
     fn default() -> Self {
-        Self {
-            config: IntegrityConfig::default(),
-            rules: Vec::new(),
-            events: VecDeque::new(),
-            history: HISTORY,
-            dropped: 0,
-        }
+        Self::from_config(IntegrityConfig::default(), HISTORY)
     }
 }
 
 impl Integrity {
+    fn from_config(config: IntegrityConfig, history: usize) -> Self {
+        Self {
+            capacity: f64::from(config.speed) * f64::from(1 + config.jitter_ticks),
+            config,
+            rules: Vec::new(),
+            events: VecDeque::new(),
+            history,
+            dropped: 0,
+        }
+    }
+
     /// Validates a policy before any player admission.
     pub fn new(config: IntegrityConfig) -> ComfortResult<Self> {
         Self::with_history(config, HISTORY)
@@ -386,11 +483,7 @@ impl Integrity {
         {
             return Err(ComfortError::validation("invalid integrity limits"));
         }
-        Ok(Self {
-            config,
-            history,
-            ..Self::default()
-        })
+        Ok(Self::from_config(config, history))
     }
     /// Returns the validated policy.
     pub fn config(&self) -> &IntegrityConfig {
@@ -521,7 +614,9 @@ impl Integrity {
     /// }
     /// # }
     /// ```
-    #[inline]
+    // Let fixed-action adapters discard unrelated branches and materialize
+    // the full context only on rejection or when invoking a rule.
+    #[inline(always)]
     pub fn inspect(
         &mut self,
         state: &mut ActionState,
@@ -535,14 +630,12 @@ impl Integrity {
         let cfg = &self.config;
         let speed = f64::from(cfg.speed);
         let elapsed = now.saturating_sub(state.last_tick);
-        let first = state.window.highest().is_none();
+        let first = state.distance < 0.;
         if first || elapsed != 0 {
-            let ticks = 1 + u64::from(cfg.jitter_ticks);
-            let capacity = speed * ticks as f64;
-            state.distance = if first || elapsed >= ticks {
-                capacity
+            state.distance = if elapsed > u64::from(cfg.jitter_ticks) || first {
+                self.capacity
             } else {
-                (state.distance + elapsed as f64 * speed).min(capacity)
+                (state.distance + elapsed as f64 * speed).min(self.capacity)
             };
             // Timers count down only on input. Even huge clock jumps cannot wrap.
             if state.score != 0 || state.cooldown != 0 || state.hold != 0 {
@@ -554,9 +647,11 @@ impl Integrity {
             state.last_tick = now;
             state.count = 0;
         }
-        if now < state.last_tick || !state.window.accept(ctx.intent.sequence) {
+        let previous = (!first).then_some(state.last_sequence);
+        if now < state.last_tick || !OrderedReplay::is_fresh(previous, ctx.intent.sequence) {
             return Err(self.flag(state, ctx, Violation::Stale));
         }
+        state.last_sequence = ctx.intent.sequence;
         if cfg.mode == Mode::Enforce && state.hold != 0 {
             return Err(self.flag(state, ctx, Violation::Throttled));
         }
@@ -568,19 +663,22 @@ impl Integrity {
             Action::Move(dx, dy) => {
                 let x = f64::from(dx);
                 let y = f64::from(dy);
-                let squared = x * x + y * y;
-                // Reject impossible vectors before computing a square root.
-                if !squared.is_finite() || squared > speed * speed {
-                    return Err(self.flag(state, ctx, Violation::Movement));
-                }
-                let cost = if cfg.fixed_step {
-                    speed
-                } else if y == 0. {
-                    x.abs()
-                } else if x == 0. {
-                    y.abs()
+                let cost = if !cfg.fixed_step && (x == 0. || y == 0.) {
+                    let length = x.abs() + y.abs();
+                    if !length.is_finite() || length > speed {
+                        return Err(self.flag(state, ctx, Violation::Movement));
+                    }
+                    length
                 } else {
-                    squared.sqrt()
+                    let squared = x * x + y * y;
+                    if !squared.is_finite() || squared > speed * speed {
+                        return Err(self.flag(state, ctx, Violation::Movement));
+                    }
+                    if cfg.fixed_step {
+                        speed
+                    } else {
+                        squared.sqrt()
+                    }
                 };
                 if cost > state.distance {
                     return Err(self.flag(state, ctx, Violation::Movement));
@@ -795,9 +893,89 @@ mod tests {
     use crate::ComfortEngine;
 
     #[test]
+    fn sequential_20k_with_full_history_and_rules_fits_one_decimal_mb() {
+        let mut table = ActionTable::new(20_000);
+        let mut guard = Integrity::default();
+        for _ in 0..MAX_RULES {
+            guard.register_rule(|_| 1).unwrap();
+        }
+        for n in 1..=20_000 {
+            let player = PlayerId::new(n).unwrap();
+            let session = SessionId::new(n).unwrap();
+            table.insert(player);
+            let state = table.get_mut(&player).unwrap();
+            state.account = NonZeroU64::new(n);
+            let ctx = Context {
+                intent: Intent {
+                    session,
+                    player,
+                    sequence: 0,
+                },
+                tick: TickNumber(0),
+                position: (1., 1.),
+                action: Action::Move(0.25, 0.),
+            };
+            guard.inspect(state, session, ctx).unwrap();
+        }
+        assert_eq!(guard.events.len(), HISTORY);
+        assert_eq!(table.occupied, 20_000);
+        assert_eq!(table.overflow.capacity(), 0);
+        let slots: usize = table
+            .pages
+            .iter()
+            .flatten()
+            .map(|page| {
+                assert!(matches!(page.keys, Keys::Sequential { .. }));
+                size_of_val(&*page.slots)
+            })
+            .sum();
+        let pages = table.pages.capacity() * size_of::<Option<Page>>();
+        let events = guard.events.capacity() * size_of::<ViolationEvent>();
+        let rules = guard.rules.capacity() * size_of::<Rule>();
+        let fixed = size_of::<Integrity>() + size_of::<ActionTable>();
+        let bytes = slots + pages + events + rules + fixed;
+        println!("{slots} slots + {pages} pages + {events} events + {rules} rules + {fixed} fixed = {bytes} bytes");
+        assert!(bytes < 1_000_000);
+    }
+
+    #[test]
+    fn mixed_generations_preserve_cursor_identity_and_release_storage() {
+        for capacity in [2, 64, 256, 512] {
+            let mut table = ActionTable::new(capacity);
+            let id = |n| PlayerId::new(n).unwrap();
+            let first = id(1);
+            let second = id(2);
+            let other = id(1 + capacity as u64);
+            let colliding = id(2 + capacity as u64);
+            table.insert(first);
+            table.insert(second);
+            table.get_mut(&first).unwrap().score = 9;
+            table.get_mut(&second).unwrap().last_sequence = u64::MAX;
+            table.remove(&first);
+            table.insert(other);
+            table.insert(colliding);
+            assert!(matches!(
+                table.pages[0].as_ref().unwrap().keys,
+                Keys::Mixed(_)
+            ));
+            assert!(table.get(&first).is_none());
+            assert!(table.get(&PlayerId::from_raw_unchecked(0)).is_none());
+            assert_eq!(table.get(&second).unwrap().last_sequence, u64::MAX);
+            assert_eq!(table.get(&other).unwrap().score(), 0);
+            table.get_mut(&colliding).unwrap().score = 12;
+            table.remove(&second);
+            table.remove(&other);
+            assert!(table.pages[0].is_none());
+            assert_eq!(table.get_mut(&colliding).unwrap().score, 12);
+            table.remove(&colliding);
+            assert_eq!(table.overflow.capacity(), 0);
+            assert_eq!(table.occupied, 0);
+        }
+    }
+
+    #[test]
     fn slot_budget_page_reclamation_and_zero_history_allocation() {
-        assert!(size_of::<ActionState>() <= 48);
-        assert!(size_of::<Slot>() <= 56);
+        assert!(size_of::<ActionState>() <= 40);
         let mut engine = ComfortEngine::new(Default::default()).unwrap();
         let s = engine.state_mut();
         let world = comfort_core::WorldId::parse("LOBBY").unwrap();
@@ -812,8 +990,8 @@ mod tests {
         for &id in &players[..PAGE] {
             s.despawn_player(id).unwrap();
         }
-        assert!(s.actions.pages[0].slots.is_empty());
-        assert_eq!(s.actions.pages[1].live, 1);
+        assert!(s.actions.pages[0].is_none());
+        assert_eq!(s.actions.pages[1].as_ref().unwrap().live, 1);
         s.integrity = Integrity::with_history(Default::default(), 0).unwrap();
         let last = players[PAGE];
         let session = s.players[&last].session_id;
@@ -822,7 +1000,7 @@ mod tests {
         }
         assert_eq!(s.integrity.events.capacity(), 0);
         s.despawn_player(last).unwrap();
-        assert!(s.actions.pages.iter().all(|page| page.slots.is_empty()));
+        assert!(s.actions.pages.iter().all(Option::is_none));
         assert!(s.actions.overflow.is_empty());
     }
 }
