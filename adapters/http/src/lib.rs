@@ -958,7 +958,9 @@ fn allows_websocket_origin(headers: &HeaderMap, policy: &WebSocketOriginPolicy) 
     let mut origins = all_origins.iter();
     match (origins.next(), origins.next()) {
         (None, _) => policy.allows(None),
-        (Some(value), None) => value.to_str().is_ok_and(|origin| policy.allows(Some(origin))),
+        (Some(value), None) => value
+            .to_str()
+            .is_ok_and(|origin| policy.allows(Some(origin))),
         (Some(_), Some(_)) => false,
     }
 }
@@ -1576,7 +1578,9 @@ mod tests {
         let acme_res = sender.send_request(acme_req).await.expect("send acme");
         assert_eq!(acme_res.status(), StatusCode::OK);
         assert!(acme_res.headers().contains_key("strict-transport-security"));
-        let csp = acme_res.headers()["content-security-policy"].to_str().unwrap();
+        let csp = acme_res.headers()["content-security-policy"]
+            .to_str()
+            .unwrap();
         assert!(csp.contains("script-src 'self'"));
         assert!(csp.contains("style-src 'self'"));
         assert!(!csp.contains("unsafe-inline"));
