@@ -86,6 +86,9 @@ fn validate_script_input(
             .saturating_add(key.len())
             .saturating_add(std::mem::size_of::<(String, i64)>())
     });
+    if config.max_depth > 128 {
+        return Err(ComfortError::config("script nesting ceiling exceeds 128"));
+    }
     if input_bytes > config.max_memory_bytes {
         return Err(ComfortError::limit_exceeded(
             "script inputs exceed memory budget",
@@ -462,9 +465,24 @@ pub mod luau_vm {
                 .map_err(|e| ComfortError::script(format!("Luau runtime error: {e}")))?;
 
             let mut out_vars = HashMap::new();
+            let mut output_bytes = 0usize;
             for pair in state_table.pairs::<String, i64>() {
                 let (k, v) = pair.map_err(|e| ComfortError::script(e.to_string()))?;
+                output_bytes = output_bytes
+                    .saturating_add(k.len())
+                    .saturating_add(std::mem::size_of::<(String, i64)>());
+                if output_bytes > self.cfg.max_memory_bytes {
+                    return Err(ComfortError::limit_exceeded(
+                        "Luau variable output exceeds memory budget",
+                    ));
+                }
                 out_vars.insert(k, v);
+            }
+            if !self.cfg.capabilities.contains(&ScriptCapability::StateVars) && &out_vars != inputs
+            {
+                return Err(ComfortError::forbidden(
+                    "Luau state changes require StateVars",
+                ));
             }
             let (emitted, emitted_bytes) = std::mem::take(
                 &mut *events_shared
@@ -474,7 +492,7 @@ pub mod luau_vm {
 
             let _ = lua.gc_collect();
             let retained = lua.used_memory().saturating_sub(baseline_mem);
-            let accounted = retained.saturating_add(emitted_bytes);
+            let accounted = retained.max(output_bytes).saturating_add(emitted_bytes);
             if accounted > self.cfg.max_memory_bytes {
                 return Err(ComfortError::script(format!(
                     "Luau retained memory {} exceeds max_memory_bytes {}",
@@ -569,6 +587,9 @@ mod tests {
             ..ScriptSandboxConfig::default()
         };
         let output_vm = luau_vm::LuauSandbox::new(output_cfg);
+        assert!(output_vm
+            .execute("ctx.new_value = 1", &HashMap::new())
+            .is_err());
         let output_error = output_vm.execute(
             "local message = string.rep('a', 512); for i=1,10 do emit_event('message', message) end",
             &HashMap::new(),

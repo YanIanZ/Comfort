@@ -2,42 +2,26 @@
 //! Comprehensive Integration, Second-Consumer (C7), Security/Overload (S7), Property, and
 //! Deterministic Simulation Test Suite exercising ONLY the public `comfort` SDK facade.
 
-use std::net::{IpAddr, SocketAddr};
-use std::sync::Arc;
-use std::time::Duration;
-
-use bytes::Bytes;
-use comfort::adapters::enet::{DeliveryMode, EnetConfig, EnetEndpoint};
-use comfort::adapters::http::{
-    spawn_gateway, BoundedWsCodec, GatewayRequest, GatewayResponse, GatewaySecurityContext,
-};
-use comfort::adapters::sqlite::SqliteStorage;
 use comfort::prelude::*;
-use comfort::security::firewall::AppFirewallFallback;
-use comfort::security::proxy::TrustedProxyPolicy;
-use comfort::security::tls::{
-    build_secure_client_config, generate_self_signed_pem, AcmeChallengeStore, TlsCertManager,
-};
-use comfort_testkit::{DeterministicRng, FaultInjector, ManualClock, SimulatedNetwork};
-use http::{Method, Request, StatusCode};
-use http_body_util::{BodyExt, Full};
-use hyper_util::rt::TokioIo;
-use tokio::io::AsyncWriteExt;
+use comfort_testkit::{DeterministicRng, FaultInjector};
+use std::time::Duration;
 use tokio::net::TcpStream;
-use tokio_rustls::TlsConnector;
 
 // =============================================================================
 // C7: Independent Second Consumer ("Arena Matchmaker" — Round-based PvP Server)
 // =============================================================================
 
+#[cfg(all(feature = "enet", feature = "sqlite"))]
 #[derive(Debug)]
 struct ArenaScoreboard {
     round_ticks: u64,
     matches_settled: u64,
 }
 
+#[cfg(all(feature = "enet", feature = "sqlite"))]
 struct ArenaMatchModule;
 
+#[cfg(all(feature = "enet", feature = "sqlite"))]
 impl Module for ArenaMatchModule {
     fn name(&self) -> &'static str {
         "arena_matchmaker"
@@ -63,8 +47,14 @@ impl Module for ArenaMatchModule {
     }
 }
 
+#[cfg(all(feature = "enet", feature = "sqlite"))]
 #[tokio::test]
 async fn c7_second_consumer_arena_matchmaker_over_enet_and_sqlite() {
+    use bytes::Bytes;
+    use comfort::adapters::enet::{DeliveryMode, EnetConfig, EnetEndpoint};
+    use comfort::adapters::sqlite::SqliteStorage;
+    use comfort_testkit::{ManualClock, SimulatedNetwork};
+    use std::net::SocketAddr;
     let cfg = ComfortConfig {
         server_name: "arena-duel-consumer".into(),
         ..ComfortConfig::default()
@@ -323,8 +313,25 @@ async fn c4_seeded_economy_property_and_fault_injection_preserves_total_supply()
 // S7 Mandatory Security, TLS Rotation, Slowloris, Proxy Spoofing & Overload Suite
 // =============================================================================
 
+#[cfg(feature = "http")]
 #[tokio::test]
 async fn s7_security_verification_tls_rotation_slow_client_spoofing_and_overload_recovery() {
+    use bytes::Bytes;
+    use comfort::adapters::http::{
+        spawn_gateway, BoundedWsCodec, GatewayRequest, GatewayResponse, GatewaySecurityContext,
+    };
+    use comfort::security::firewall::AppFirewallFallback;
+    use comfort::security::proxy::TrustedProxyPolicy;
+    use comfort::security::tls::{
+        build_secure_client_config, generate_self_signed_pem, AcmeChallengeStore, TlsCertManager,
+    };
+    use http::{Method, Request, StatusCode};
+    use http_body_util::{BodyExt, Full};
+    use hyper_util::rt::TokioIo;
+    use std::net::IpAddr;
+    use std::sync::Arc;
+    use tokio::io::AsyncWriteExt;
+    use tokio_rustls::TlsConnector;
     let (cert1, key1) = generate_self_signed_pem(&["localhost"]).expect("c1");
     let (cert2, key2) = generate_self_signed_pem(&["localhost"]).expect("c2");
     let acme = Arc::new(AcmeChallengeStore::new());
@@ -484,5 +491,31 @@ async fn s7_security_verification_tls_rotation_slow_client_spoofing_and_overload
         );
     }
 
+    shutdown.trigger();
+}
+
+#[tokio::test]
+async fn shield_override_reaches_tcp_before_session_allocation() {
+    use tokio::io::AsyncReadExt;
+    let engine = ComfortEngine::new(ComfortConfig::default()).unwrap();
+    engine
+        .shield()
+        .set_operator_override(OperatorShieldOverride::ForceShedPreAuth, 0);
+    let shutdown = engine.shutdown_controller();
+    let addr = comfort::net::spawn_tcp_listener(
+        ([127, 0, 0, 1], 0).into(),
+        engine.transport().clone(),
+        shutdown.clone(),
+    )
+    .await
+    .unwrap();
+    let mut socket = TcpStream::connect(addr).await.unwrap();
+    let mut buf = [0u8; 1];
+    let read = tokio::time::timeout(Duration::from_secs(2), socket.read(&mut buf))
+        .await
+        .unwrap();
+    assert!(matches!(read, Ok(0) | Err(_)));
+    assert_eq!(engine.shield().snapshot().dropped_pre_auth_shed, 1);
+    assert_eq!(engine.transport().metrics().accepted_total, 0);
     shutdown.trigger();
 }

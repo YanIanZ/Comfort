@@ -4,6 +4,10 @@ This document defines the component boundaries, invariants, threading model, and
 
 The [Software Design Document](docs/src/SDD.md) traces the native and browser paths through the current implementation and maps design requirements to tests. The pipeline diagram below shows how an application can compose these components.
 
+## Connection ownership in the 1.2 candidate
+
+The engine installs a Shield policy on the connection table. One accepted socket has one owner and one writer notification. A second TCP stream cannot inherit the same endpoint's pending data or identity. The listener can distribute connections across independent Tokio runtimes while sharing the admission and fair scheduling budgets. The authoritative simulation consumes frames on its own tick. Read [the design contracts](docs/src/SDD.md#protected-loadlab) and [gameplay policy](docs/src/integrity.md).
+
 ## Design Goals
 
 1. **Single Native Binary**: Run simulation, networking, TLS gateway, persistence, and metrics in one OS process without mandatory external brokers or runtimes.

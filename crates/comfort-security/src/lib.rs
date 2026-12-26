@@ -58,6 +58,93 @@ mod tests {
     };
 
     #[test]
+    fn rejected_peers_cannot_spend_the_remaining_shared_budget() {
+        let shield = ShieldEngine::new(
+            ShieldConfig {
+                per_ip_burst: 1,
+                per_subnet_burst: 2,
+                pre_auth_global_rps: 1,
+                ..Default::default()
+            },
+            0,
+        );
+        let ip = IpAddr::from([192, 0, 2, 1]);
+        shield.check_pre_auth(ip, 1, 0).unwrap();
+        for _ in 0..50 {
+            assert!(shield.check_pre_auth(ip, 1, 0).is_err());
+        }
+        shield
+            .check_pre_auth(IpAddr::from([192, 0, 2, 2]), 1, 0)
+            .unwrap();
+        for _ in 0..100 {
+            shield.update_utilization(100);
+            shield.update_utilization(0);
+        }
+        let events = shield.recent_events();
+        assert_eq!(events.len(), 64);
+        assert_eq!(events.last().unwrap().mode, OverloadMode::Normal);
+    }
+
+    #[test]
+    fn ambiguous_forwarding_never_selects_an_injected_client() {
+        let policy = TrustedProxyPolicy::from_cidr_strings(&["10.0.0.0/8".into()]).unwrap();
+        let peer = IpAddr::from([10, 0, 0, 1]);
+        let long = "192.0.2.1,".repeat(16) + "198.51.100.9";
+        for value in [
+            long.as_str(),
+            "192.0.2.1, bad",
+            "192.0.2.1:bad",
+            "[::1]junk",
+        ] {
+            assert_eq!(policy.resolve_client_ip(peer, Some(value), None), peer);
+        }
+        assert_eq!(
+            policy.resolve_client_ip(peer, None, Some("for=192.0.2.1;For=192.0.2.2")),
+            peer
+        );
+        assert_eq!(
+            policy.resolve_client_ip(peer, None, Some("For=192.0.2.1:80, for=10.1.2.3")),
+            IpAddr::from([192, 0, 2, 1])
+        );
+    }
+
+    #[test]
+    fn full_vault_reclaims_after_rotation_without_retaining_identity_in_events() {
+        let account = AccountId::new(987654).unwrap();
+        let vault = AuthGuardVault::new(64);
+        let issue = |now| vault.issue_session(account, vec![Role::Player], 60000, now);
+        let original = issue(0).unwrap();
+        for _ in 1..64 {
+            issue(0).unwrap();
+        }
+        assert!(issue(1).is_err());
+        let raw = std::str::from_utf8(original.expose_bytes()).unwrap();
+        vault.rotate_session(raw, 1000, 1).unwrap();
+        assert!(issue(1000).is_err());
+        issue(1001).unwrap();
+        assert!(vault
+            .recent_audits(128)
+            .iter()
+            .all(|e| e.subject == "account"));
+    }
+
+    #[test]
+    fn revocation_survives_duplicate_roles_and_oversized_input() {
+        let vault = AuthGuardVault::new(64);
+        let account = AccountId::new(8).unwrap();
+        let token = vault
+            .issue_session(account, vec![Role::Player; 50], 60000, 0)
+            .unwrap();
+        let raw = std::str::from_utf8(token.expose_bytes()).unwrap();
+        assert_eq!(vault.authenticate(raw, 1).unwrap().roles, [Role::Player]);
+        assert!(vault
+            .rotate_session(&format!("{raw:>256}"), 60000, 2)
+            .is_err());
+        assert!(vault.revoke_token(raw, 3).unwrap());
+        assert!(vault.authorize(raw, Permission::GameplayTrade, 4).is_err());
+    }
+
+    #[test]
     fn nftables_enforces_ipv6_only_origin_allowlists() {
         let spec = NftablesPlanSpec {
             https_allowed_origin_cidrs: vec!["2001:db8::1 / 32".into()],

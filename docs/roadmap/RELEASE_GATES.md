@@ -34,7 +34,7 @@ Every milestone and release candidate must satisfy all applicable gates before m
 - [ ] WebSocket origin validation, auth deadlines, bounded queues verified.
 - [ ] Native + browser interop demonstrated in one authoritative world.
 - [ ] LoadLab results recorded per tier with tick p50/p95/p99/p99.9, RSS, CPU, drops.
-- [ ] 10,000 sessions labeled experimental, not production capacity.
+- [ ] Label all tiers above 5,000 concurrent TCP connections as experimental. Keep simulated sessions separate from live socket results.
 
 ## RC gates
 
@@ -50,6 +50,7 @@ Every milestone and release candidate must satisfy all applicable gates before m
 
 ## Stable gates
 
+- [ ] Limit public connection claims to the [5,000-connection RC.1 TCP loopback result](../benchmarks/2026-12-26-rc1-loadlab-linux-x64.md) with its workload and duration. Label larger counts as roadmap targets until separately qualified.
 - [ ] All RC gates closed.
 - [ ] Signed tag, GitHub Release with artifacts.
 - [ ] crates.io publication authorized by owner.

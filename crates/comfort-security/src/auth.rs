@@ -4,9 +4,11 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::fmt;
+use std::io::Read;
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use zeroize::{Zeroize, Zeroizing};
 
 use argon2::password_hash::rand_core::OsRng;
 use argon2::password_hash::{PasswordHash, PasswordHasher as _, PasswordVerifier as _, SaltString};
@@ -37,6 +39,7 @@ impl SecretValue {
             return Self::from_file(Path::new(path_str.trim()));
         }
         if let Ok(val) = std::env::var(env_var) {
+            let val = Zeroizing::new(val);
             let trimmed = val.trim_end_matches(&['\r', '\n'][..]);
             if trimmed.is_empty() {
                 return Err(ComfortError::config(format!(
@@ -52,16 +55,23 @@ impl SecretValue {
 
     /// Loads secret bytes from a mounted credential file, stripping trailing newline characters.
     pub fn from_file(path: &Path) -> ComfortResult<Self> {
-        let raw = std::fs::read(path)
+        const MAX_BYTES: usize = 65536;
+        let mut raw = Self(Vec::new());
+        std::fs::File::open(path)
+            .and_then(|file| file.take(MAX_BYTES as u64 + 1).read_to_end(&mut raw.0))
             .map_err(|_| ComfortError::config("failed reading mounted secret file"))?;
-        let mut end = raw.len();
-        while end > 0 && matches!(raw[end - 1], b'\n' | b'\r') {
+        if raw.0.len() > MAX_BYTES {
+            return Err(ComfortError::config("mounted secret exceeds 64 KiB"));
+        }
+        let mut end = raw.0.len();
+        while end > 0 && matches!(raw.0[end - 1], b'\n' | b'\r') {
             end -= 1;
         }
         if end == 0 {
             return Err(ComfortError::config("mounted secret file is empty"));
         }
-        Ok(Self(raw[..end].to_vec()))
+        raw.0.truncate(end);
+        Ok(raw)
     }
 
     /// Exposes the underlying secret bytes to cryptographic primitives.
@@ -72,7 +82,7 @@ impl SecretValue {
 
 impl Drop for SecretValue {
     fn drop(&mut self) {
-        self.0.fill(0);
+        self.0.zeroize();
     }
 }
 
@@ -314,8 +324,7 @@ impl AuthenticatedPrincipal {
             Ok(())
         } else {
             Err(ComfortError::forbidden(format!(
-                "principal {} lacks required permission {:?}",
-                self.account_id, perm
+                "missing required permission {perm:?}"
             )))
         }
     }
@@ -336,14 +345,15 @@ pub struct SecurityAuditRecord {
     pub timestamp_ms: u64,
     /// Event category (`auth.issue`, `auth.rotate`, `auth.revoke`, `auth.denied`, `rbac.denied`).
     pub event: &'static str,
-    /// Pseudonymous account reference (`acct:42` or `anon`).
+    /// Coarse subject class (`account` or `anon`).
     pub subject: String,
     /// Redacted summary detail.
     pub detail: String,
 }
 
 struct VaultInner {
-    signing_key: [u8; 32],
+    signing_key: Zeroizing<[u8; 32]>,
+    earliest_expiry: u64,
     max_sessions: usize,
     sessions: HashMap<[u8; 32], StoredToken>,
     audits: VecDeque<SecurityAuditRecord>,
@@ -372,7 +382,8 @@ impl AuthGuardVault {
     pub fn with_signing_key(signing_key: [u8; 32], max_sessions: usize) -> Self {
         Self {
             inner: Mutex::new(VaultInner {
-                signing_key,
+                signing_key: Zeroizing::new(signing_key),
+                earliest_expiry: u64::MAX,
                 max_sessions: max_sessions.max(64),
                 sessions: HashMap::new(),
                 audits: VecDeque::with_capacity(1024),
@@ -391,11 +402,28 @@ impl AuthGuardVault {
         if roles.is_empty() {
             return Err(ComfortError::validation("at least one role is required"));
         }
+        let mut unique = Vec::with_capacity(4);
+        for role in roles {
+            if !unique.contains(&role) {
+                unique.push(role);
+            }
+        }
+        let roles = unique;
         let nonce = new_session_nonce()?;
         let mut inner = self.inner.lock().unwrap_or_else(|err| err.into_inner());
-        inner
-            .sessions
-            .retain(|_, session| session.expires_at_ms > now_ms);
+        // At capacity, repeated requests before the first possible expiry
+        // must take constant time. Revocation may leave an earlier safe bound.
+        if inner.sessions.len() >= inner.max_sessions && now_ms >= inner.earliest_expiry {
+            let mut earliest = u64::MAX;
+            inner.sessions.retain(|_, session| {
+                if session.expires_at_ms <= now_ms {
+                    return false;
+                }
+                earliest = earliest.min(session.expires_at_ms);
+                true
+            });
+            inner.earliest_expiry = earliest;
+        }
         if inner.sessions.len() >= inner.max_sessions {
             return Err(ComfortError::overloaded("session vault capacity reached"));
         }
@@ -405,7 +433,7 @@ impl AuthGuardVault {
             &mut inner.audits,
             now_ms,
             "auth.issue",
-            account_id.to_string(),
+            "account".into(),
             "issued session token".into(),
         );
         Ok(token)
@@ -441,7 +469,7 @@ impl AuthGuardVault {
                 &mut g.audits,
                 now_ms,
                 "auth.denied",
-                stored.account_id.to_string(),
+                "account".into(),
                 "token MAC mismatch".into(),
             );
             return Err(ComfortError::unauthorized("invalid token signature"));
@@ -452,7 +480,7 @@ impl AuthGuardVault {
                 &mut g.audits,
                 now_ms,
                 "auth.denied",
-                stored.account_id.to_string(),
+                "account".into(),
                 "expired session token".into(),
             );
             return Err(ComfortError::unauthorized("expired session token"));
@@ -481,7 +509,7 @@ impl AuthGuardVault {
                 &mut g.audits,
                 now_ms,
                 "rbac.denied",
-                principal.account_id.to_string(),
+                "account".into(),
                 format!("missing permission {required_permission:?}"),
             );
             return Err(err);
@@ -517,7 +545,7 @@ impl AuthGuardVault {
             &mut inner.audits,
             now_ms,
             "auth.rotate",
-            stored.account_id.to_string(),
+            "account".into(),
             "rotated session token".into(),
         );
         Ok(fresh)
@@ -534,13 +562,12 @@ impl AuthGuardVault {
         if stored.mac_tag.ct_eq(&wire_tag).unwrap_u8() != 1 {
             return Ok(false);
         }
-        let account = stored.account_id;
         inner.sessions.remove(&id_hash);
         push_audit(
             &mut inner.audits,
             now_ms,
             "auth.revoke",
-            account.to_string(),
+            "account".into(),
             "revoked session token".into(),
         );
         Ok(true)
@@ -563,7 +590,7 @@ impl AuthGuardVault {
             &mut g.audits,
             now_ms,
             "auth.revoke_account",
-            account_id.to_string(),
+            "account".into(),
             format!("revoked {count} sessions"),
         );
         count
@@ -603,6 +630,7 @@ impl VaultInner {
         now_ms: u64,
     ) -> SecretValue {
         let expires_at_ms = now_ms.saturating_add(ttl_ms.clamp(1_000, 86_400_000 * 7));
+        self.earliest_expiry = self.earliest_expiry.min(expires_at_ms);
         let tag = compute_token_mac(&self.signing_key, &nonce, account_id, expires_at_ms);
         self.sessions.insert(
             id,
@@ -660,6 +688,9 @@ fn compute_token_mac(
 }
 
 fn parse_wire_token(raw: &str) -> ComfortResult<([u8; 32], [u8; 32])> {
+    if raw.len() > 128 {
+        return Err(ComfortError::unauthorized("invalid token length"));
+    }
     let mut parts = raw.trim().split('.');
     let prefix = parts
         .next()
@@ -677,18 +708,11 @@ fn parse_wire_token(raw: &str) -> ComfortResult<([u8; 32], [u8; 32])> {
         return Err(ComfortError::unauthorized("invalid token length"));
     }
     let b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD;
-    let nonce_vec = b64
-        .decode(nonce_b64)
-        .map_err(|_| ComfortError::unauthorized("invalid token encoding"))?;
-    let tag_vec = b64
-        .decode(tag_b64)
-        .map_err(|_| ComfortError::unauthorized("invalid token encoding"))?;
-    if nonce_vec.len() != 32 || tag_vec.len() != 32 {
-        return Err(ComfortError::unauthorized("invalid token length"));
-    }
     let mut n = [0u8; 32];
     let mut t = [0u8; 32];
-    n.copy_from_slice(&nonce_vec);
-    t.copy_from_slice(&tag_vec);
+    b64.decode_slice(nonce_b64, &mut n)
+        .map_err(|_| ComfortError::unauthorized("invalid token encoding"))?;
+    b64.decode_slice(tag_b64, &mut t)
+        .map_err(|_| ComfortError::unauthorized("invalid token encoding"))?;
     Ok((n, t))
 }

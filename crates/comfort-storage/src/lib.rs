@@ -1166,6 +1166,42 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn transfers_check_ownership_before_replay_and_rollback_overflow() {
+        let store = WalStorage::in_memory();
+        let a = AccountId::new(1).unwrap();
+        let b = AccountId::new(2).unwrap();
+        for (id, amount, key) in [(a, 10, "seed-a"), (b, u64::MAX - 1, "seed-b")] {
+            store
+                .credit(
+                    StorageActor::System,
+                    id,
+                    amount,
+                    IdempotencyKey::parse(key).unwrap(),
+                    "seed",
+                )
+                .await
+                .unwrap();
+        }
+        let transfer = |account_id, amount, key: &str| {
+            store.transfer(
+                StorageActor::Player { account_id },
+                a,
+                b,
+                amount,
+                IdempotencyKey::parse(key).unwrap(),
+                "trade",
+            )
+        };
+        let (first, retry) = tokio::join!(transfer(a, 1, "same"), transfer(a, 1, "same"));
+        assert_ne!(first.unwrap().replayed, retry.unwrap().replayed);
+        assert!(transfer(b, 1, "same").await.is_err());
+        assert!(transfer(a, 2, "same").await.is_err());
+        assert!(transfer(a, 1, "overflow").await.is_err());
+        assert_eq!(store.balance(a).await.unwrap(), 9);
+        assert_eq!(store.balance(b).await.unwrap(), u64::MAX);
+    }
+
+    #[tokio::test]
     async fn wal_recovers_after_writer_process_is_killed() {
         const CHILD_WAL: &str = "COMFORT_WAL_KILL_TEST_PATH";
         let account = AccountId::new(10).expect("account");

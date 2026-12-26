@@ -1,5 +1,9 @@
 # Comfort Framework progress
 
+## Current connection benchmark
+
+The [RC.1 Linux report](../benchmarks/2026-12-26-rc1-loadlab-linux-x64.md) supports a public benchmark of 5,000 simultaneous TCP loopback connections in 10–30 second trials. Every higher tier is experimental. The [current roadmap](../../README.md#roadmap) sets goals of 20,000 for v1.2 and 50,000 for v1.3 and supersedes earlier milestone projections below.
+
 ## Comfort 1.2 gameplay integrity
 
 See the [integration handoff](../PROGRESS.md) and [SDK guide](../src/integrity.md).
@@ -157,3 +161,21 @@ TCP connect deadline and zero queue drops.
 - Correct malformed feature table, outdated release status and licensing metadata across documentation and package manifests.
 - Restore legacy `GatewayConfig` struct literals via explicit deployment-origin configuration; reject malformed or duplicate Origin headers and move sandbox styles to a same-origin static asset.
 - [PR #30](https://github.com/YanIanZ/Comfort/pull/30) merged at `b53dc1c` after all 17 checks passed. [Hosted CI](https://github.com/YanIanZ/Comfort/actions/runs/51967051844) covered four platforms, bounded fuzzing and the SDK package contents. The [security audit](https://github.com/YanIanZ/Comfort/actions/runs/51967051845) now reports the check name required by main. Release artifacts, full browser coverage and the soak still require separate qualification.
+
+
+## v1.2 Shield integration
+
+Security branch `security/v1.2-shield-hardening` starts at `14b1526`.
+Engine TCP and UDP listeners now apply Shield before allocation. Transport
+frame limits, ENet cookie replay tracking, proxy validation, request
+redaction, VM output checks and release gates have deterministic regression
+coverage. See [security handoff](../audits/v1.2-shield.md) for evidence,
+integration constraints and open qualification work.
+integration constraints and open qualification work.
+
+## TCP backlog experiment
+
+[Linux ARM64 loopback trials](../benchmarks/2026-12-27-backlog.md) compared
+128, 1,024 and 4,096 pending TCP connections with 5,000 paced joins or
+500 simultaneous starts. Larger backlogs showed no join advantage.
+The security branch retains the original listener.

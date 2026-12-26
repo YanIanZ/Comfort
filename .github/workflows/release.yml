@@ -17,7 +17,10 @@ env:
   RUSTUP_TOOLCHAIN: "nightly-2026-12-20"
 
 jobs:
+  security:
+    uses: ./.github/workflows/security.yml
   build-release:
+    needs: security
     name: Build (${{ matrix.target }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
@@ -81,4 +84,6 @@ jobs:
           pattern: release-*
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          subject-path: dist/release-*/comfort-*
+          subject-path: |
+            dist/release-*/comfort-*
+            dist/release-*/SHA256SUMS.txt

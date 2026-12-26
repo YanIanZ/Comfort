@@ -121,12 +121,17 @@ impl EngineState {
         y: f32,
     ) -> ComfortResult<PlayerId> {
         let max_per_world = self.resource_budget.max_players_per_world;
-        let current_in_world = self
-            .players
-            .values()
-            .filter(|p| p.world_id == world_id)
-            .count();
-        if current_in_world >= max_per_world {
+        // Total population is an upper bound, even if public player state
+        // was edited by a module. Avoid quadratic scans during a cold ramp.
+        if self.players.len() >= max_per_world
+            && self
+                .players
+                .values()
+                .filter(|p| p.world_id == world_id)
+                .take(max_per_world)
+                .count()
+                >= max_per_world
+        {
             return Err(ComfortError::limit_exceeded(format!(
                 "world '{}' reached max_players_per_world budget ({max_per_world})",
                 world_id.as_str()
@@ -427,6 +432,22 @@ impl std::fmt::Debug for ComfortEngine {
     }
 }
 
+#[derive(Debug)]
+struct ShieldAdmission(Arc<ShieldEngine>);
+
+impl comfort_net::session::ListenerAdmission for ShieldAdmission {
+    fn admit(
+        &self,
+        ip: std::net::IpAddr,
+        active: usize,
+        capacity: usize,
+        now_ms: u64,
+    ) -> ComfortResult<()> {
+        self.0
+            .check_connection_admission(ip, active, capacity, now_ms)
+    }
+}
+
 impl ComfortEngine {
     /// Constructs and validates a new [`ComfortEngine`] instance.
     pub fn new(config: ComfortConfig) -> ComfortResult<Self> {
@@ -445,6 +466,13 @@ impl ComfortEngine {
         let transport =
             TransportHub::from_config(&config.transport, config.shield.max_connections_per_ip);
         let shield = Arc::new(ShieldEngine::new(config.shield.clone(), 0));
+        transport.with_table(|table| {
+            table.set_listener_policy(
+                Arc::new(ShieldAdmission(Arc::clone(&shield))),
+                config.shield.per_ip_rps.saturating_mul(2),
+                config.shield.per_ip_burst.saturating_mul(2),
+            )
+        });
         let metrics = Arc::new(SentinelMetrics::new());
 
         Ok(Self {

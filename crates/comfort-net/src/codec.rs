@@ -130,8 +130,11 @@ impl FrameCodec {
             return Err(ComfortError::validation("unsupported frame version"));
         }
         let channel = header[3];
+        if channel & CHANNEL_BATCH_FLAG != 0 && channel != CHANNEL_BATCH_FLAG {
+            return Err(ComfortError::validation("invalid batch channel"));
+        }
         let len = u32::from_be_bytes([header[4], header[5], header[6], header[7]]) as usize;
-        if len > self.max_frame_bytes {
+        if len > self.max_frame_bytes || len.checked_add(FRAME_HEADER_LEN).is_none() {
             return Err(ComfortError::limit_exceeded(format!(
                 "frame payload {} exceeds max_frame_bytes {}",
                 len, self.max_frame_bytes

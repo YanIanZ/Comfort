@@ -1,4 +1,32 @@
-# Comfort Integrity integration handoff
+# Comfort 1.2 engineering ledger
+
+**Release held at 1.2.0-rc.1**. Local engineering branch `engineering/v1.2-active-qualification`. No public change authorized.
+
+## M0 reconciliation, 2026-12-27
+
+Fetched upstream main at `14b1526`. No open pull requests. Main CI 51968706044 and security 51968705911 passed on that revision. These runs predate this work. Integrated the Shield changes through `04f00fb`, Integrity through `521fa44`, and reviewed local runtime, transport and qualification changes from the release and reconciliation worktrees. Retained the idle scan guard, outbound notifications, full replay range, 128 backlog, extended tier limits and reusable event storage. Separate worktrees remain untouched. The legacy process harness still supports the existing tier interface.
+
+Reviewed all workspace members, feature wiring, deployment limits, protocols, auth, storage, gateways, scripting adapters, client examples, releases, CI, benchmark and roadmap files. Findings are scoped to source review and the checks listed here. See [Shield review](audits/v1.2-shield.md), [Integrity decision](adr/0007-gameplay-integrity.md) and [release gates](roadmap/RELEASE_GATES.md).
+
+| Priority | Finding | Status and acceptance |
+|---|---|---|
+| P0 | Release evidence for the combined candidate is missing. | Hold Stable for independent review, cross-platform CI, reproducible artifacts, authorized signing, security disposition and 24-hour soak. |
+| P0 | Listener admission, bounded pre-auth traffic, replay and origin isolation must survive reconciliation. | Integrated the security branch, retained mandatory server authority and ran engine, net and security tests. |
+| P1 | RC.1 recorded connect deadline failures and listen queue pressure above 5K. A single process measured both ends. | Separate the drivers. Measure errors and throughput at fixed rates. The historical cause remains open. |
+| P1 | Fixed cohort joins lack teardown for replacement players and the first frame is treated as identity. | Require a bounded authenticated benchmark session, expire abandoned handshakes and verify reclamation after churn. |
+| P1 | At 20 Hz the default 4,096 commands per tick serve at most 81,920 commands/s. 20K at five requests/s requires 100,000. | Preserve production defaults. Size benchmark command budget explicitly and count backlog and drops. |
+| P1 | The TCP reader resets its first-frame timer on decoded data. Framing alone cannot enforce application auth. | Keep the generic echo API and enforce an absolute auth deadline for opt-in authenticated listeners. |
+| P2 | Process samples conflate client and server, timer distributions mask offered-load shortfalls. | Add separate measurements and acceptance checks for completed work. |
+| P2 | Original bounded rules have a shared threshold and no independent sampling or review interface. | Add bounded rule policies without sampling authoritative validation. |
+| P3 | Reactor sharding, affinity, io_uring and distributed scale beyond the current target. | Defer until profiling and v1.2 acceptance. |
+
+The 18 [backlog trials](benchmarks/2026-12-27-backlog.md) establish a scheduling constraint. With 5 ms spacing the last start is at 4,999 × 5 ms = 24,995 ms. This accounts for almost all of 25,064–25,068 ms. The 500 simultaneous cohort is a different workload. Neither establishes the cause of failed x86_64 trials.
+
+## Qualification contract before split trials
+
+Linux ARM64 isolated loopback, default Shield token rates and 16 connections/IP, eight sockets per source, 128 listen backlog, 20 Hz ticks. Test 1K, 5K, 10K, 15K and 20K with 25K overload. Five requests/s per participant, including gameplay, with 24–256 byte payloads. Use a separate ramp and at least five seconds of full-cohort active traffic. A short screening pass requires the full authenticated cohort, at least 95% of scheduled replies, zero unexpected errors or drops, tick p99 below 40 ms and each I/O operation within 750 ms. Record stress scenarios separately. An idle connection or a rejected action is never a successful move. Longer holds, deployment budgets and the full release matrix remain independent gates.
+
+## Historical Comfort Integrity integration handoff
 
 Local feature branch `feat/v1.2-gameplay-integrity` starts at `14b1526`. Intended for Agent 1’s 1.2 stable integration. The workspace version remains under release management. No dependency or protocol framing change.
 

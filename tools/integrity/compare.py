@@ -25,10 +25,10 @@ def build(stage, guarded, quick=False, previous=False, trusted=False):
         source = source.replace("WARMUP: usize = 100;", "WARMUP: usize = 20;")
         source = source.replace("TICKS: usize = 2000;", "TICKS: usize = 200;")
     if guarded and not previous:
-        shutil.rmtree(engine / "src")
-        shutil.copytree(ROOT / "crates/comfort-engine/src", engine / "src", copy_function=shutil.copy)
-        replay = Path("crates/comfort-security/src/shield.rs")
-        shutil.copy(ROOT / replay, stage / replay)
+        for crate in ("comfort-core", "comfort-net", "comfort-security", "comfort-engine", "comfort-storage"):
+            rel = Path("crates") / crate / "src"
+            shutil.rmtree(stage / rel)
+            shutil.copytree(ROOT / rel, stage / rel, copy_function=shutil.copy)
     if guarded and not trusted:
         old = "state.move_player(player, dx, 0.0)?"
         if source.count(old) != 1:

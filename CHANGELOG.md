@@ -6,6 +6,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Documentation
+
+- Limit the public benchmark claim to 5,000 concurrent TCP connections in short RC.1 loopback trials. Mark higher tiers as experimental and update the [roadmap](README.md#roadmap) through v2.5.
+
+### Performance and qualification
+
+- Wake TCP writers when outbound data arrives, reuse bounded socket buffers and retain the 128-connection listen backlog. Reject overlapping TCP endpoints until the old connection releases its identity.
+- Avoid full player-map scans below the per-world budget and redundant spatial bucket scans on entry.
+- Add experimental LoadLab tiers above 5,000 through 20,000, per-client reply checks, a full-cohort hold clock, bounded latency histograms and Linux process CPU deltas. Report incomplete runs as failures.
+- Allow the minimal facade test suite to run independently of optional ENet, HTTP and SQLite adapters. See the [migration guide](docs/src/migrating-1.2.md).
+
 ### Added
 
 - Comfort Integrity adds server-side ordered gameplay intents, configurable detection,
@@ -22,6 +33,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Compact Comfort Integrity player records and reclaim empty blocks on despawn.
   Add state-aware scoring rules, typed rejection reasons and configurable event
   history. The browser preview keeps counters without a per-socket event queue.
+
+
+### Security
+
+- Apply Shield to engine TCP and UDP admission, isolate noisy sources, cap
+  per-session frame rates and limit unauthenticated UDP reply bytes.
+- Validate ENet sequence windows, forwarding chains, WebSocket handshakes
+  and control frames. Bound credential reads and sandbox input and output.
+- Gate package and binary releases on dependency and secret scans and
+  include checksums in release attestations.
 
 ### Fixed
 

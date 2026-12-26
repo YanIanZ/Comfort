@@ -29,7 +29,7 @@ let decoded = protocol.decode(&dst)?;
 
 ## Part of Comfort Framework
 
-Dependency-free besides `comfort-core` and `bytes`. Designed for native TCP/UDP/ENet and browser WebSocket clients; clean extension point for WebTransport in 1.7.
+Dependency-free besides `comfort-core` and `bytes`. The protocol supports native TCP, UDP and ENet clients and browser WebSocket clients. WebTransport is planned for v2.0.
 
 ## License
 

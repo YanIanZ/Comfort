@@ -188,10 +188,9 @@ impl SpatialInterestGrid {
             }
         }
         self.player_cell.insert(player_id, new_cell);
-        let bucket = self.cells.entry(new_cell).or_default();
-        if !bucket.contains(&player_id) {
-            bucket.push(player_id);
-        }
+        // player_cell is the unique membership index. An unchanged cell
+        // already returned above, so avoid rescanning every crowded spawn.
+        self.cells.entry(new_cell).or_default().push(player_id);
     }
 
     /// Removes a player from the spatial grid.

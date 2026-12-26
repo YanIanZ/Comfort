@@ -13,7 +13,8 @@ Baseline: docs/benchmarks/2026-12-25-baseline-1.1.1.md (commit e3d2db5, Apple M2
 | FrameCodec | 40.1M fps single run (18.3-50.4M historical) | >= 48M fps | 6+ trials |
 | Minimal binary | 487,856 B | <= 500,000 B | release-minimal stripped |
 | LoadLab 5k tick p99 | 5.82 ms historical | <= 5.5 ms | full LoadLab run |
-| LoadLab 10k | not qualified | experimental target, document actual | B2 |
+| LoadLab 10k | unqualified | experimental tier, report all results | B2 |
+| LoadLab 20k | unqualified | experimental research target | v1.2 roadmap |
 
 Rules:
 - Never cherry-pick trials. Report every trial; aggregates use median.

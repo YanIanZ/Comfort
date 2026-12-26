@@ -1,308 +1,219 @@
 #![forbid(unsafe_code)]
+//! Bounded, process-wide TCP loopback qualification with a separate admission ramp.
+
+mod measurements;
 
 use std::collections::HashMap;
 use std::net::{Ipv4Addr, SocketAddr};
-use std::process::{Command, ExitCode};
+use std::process::ExitCode;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use bytes::Bytes;
 use comfort::adapters::sqlite::SqliteStorage;
-use comfort::net::spawn_tcp_listener;
+use comfort::net::transport::spawn_tcp_listener_on;
 use comfort::prelude::*;
 use comfort::storage::{KeyValueStore, StorageActor};
+use measurements::{Histogram, Resources};
 use tokio::task::JoinSet;
 use tokio::time::{self, Instant};
 
-const TIERS: [usize; 8] = [100, 250, 500, 1_000, 2_500, 5_000, 7_500, 10_000];
+const TIERS: [usize; 12] = [
+    100, 250, 500, 1_000, 2_500, 5_000, 7_500, 10_000, 12_500, 15_000, 17_500, 20_000,
+];
 const TICK_INTERVAL: Duration = Duration::from_millis(50);
 const CLIENT_INTERVAL: Duration = Duration::from_millis(200);
 const IO_DEADLINE: Duration = Duration::from_millis(750);
-const MAX_TICK_P99_US: u128 = 40_000;
+const MAX_P99_US: u64 = 40_000;
 const MAX_RSS_KIB: u64 = 384 * 1024;
-const MAX_CPU_PCT: f64 = 400.0;
-const MAX_CPU_PCT_EXPERIMENTAL: f64 = 700.0;
-const EXPERIMENTAL_TIERS: [usize; 2] = [7_500, 10_000];
-/// 10k-tier note: the harness host must raise net.ipv4.ip_local_port_range and add
-/// loopback aliases (127.0.0.2-16) or the OS refuses most client connects. The
-/// measured result then reflects the host ceiling, not the engine's.
-const MAX_DB_P99_US: u128 = 40_000;
+const FRAME_BYTES: usize = 512;
+const USAGE: &str = "comfort-loadlab <max-clients> <hold-seconds: 5..86400> [--single-tier] [--loopback-sources (Linux)]";
 
-#[tokio::main]
-async fn main() -> ExitCode {
-    if let Err(error) = run().await {
+struct Options {
+    clients: usize,
+    seconds: u64,
+    single: bool,
+    multiple: bool,
+}
+
+impl Options {
+    fn parse(mut args: impl Iterator<Item = String>) -> Result<Self, &'static str> {
+        let clients = args.next().ok_or(USAGE)?.parse().map_err(|_| USAGE)?;
+        let seconds = args.next().ok_or(USAGE)?.parse().map_err(|_| USAGE)?;
+        if !TIERS.contains(&clients) || !(5..=86_400).contains(&seconds) {
+            return Err(USAGE);
+        }
+        let (mut single, mut multiple) = (false, false);
+        for flag in args {
+            match flag.as_str() {
+                "--single-tier" if !single => single = true,
+                "--loopback-sources" if !multiple && cfg!(target_os = "linux") => multiple = true,
+                _ => return Err(USAGE),
+            }
+        }
+        Ok(Self {
+            clients,
+            seconds,
+            single,
+            multiple,
+        })
+    }
+}
+
+fn main() -> ExitCode {
+    if let Err(error) = run() {
         eprintln!("{error}");
         return ExitCode::FAILURE;
     }
     ExitCode::SUCCESS
 }
 
-async fn run() -> Result<(), Box<dyn std::error::Error>> {
-    let args: Vec<_> = std::env::args().skip(1).collect();
-    let (clients, seconds, multiple_sources) = match args.as_slice() {
-        [clients, seconds] => (clients, seconds, false),
-        [clients, seconds, flag] if flag == "--loopback-sources" && cfg!(target_os = "linux") => {
-            (clients, seconds, true)
+fn run() -> Result<(), Box<dyn std::error::Error>> {
+    let opts = Options::parse(std::env::args().skip(1))?;
+    // Independent reactors bound Tokio scheduler contention. Both ends of
+    // every connection still use real TCP and count toward process RSS/CPU.
+    let workers = opts.clients.div_ceil(2_000).min(6);
+    let drivers = (0..workers)
+        .map(|_| {
+            tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(1)
+                .thread_name("loadlab-io")
+                .enable_all()
+                .build()
+        })
+        .collect::<std::io::Result<Vec<_>>>()?;
+    let handles = drivers
+        .iter()
+        .map(|rt| rt.handle().clone())
+        .collect::<Vec<_>>();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    println!("shared_io_workers={workers}");
+    for clients in TIERS.into_iter().take_while(|&n| n <= opts.clients) {
+        if !opts.single || clients == opts.clients {
+            runtime.block_on(qualify(
+                clients,
+                Duration::from_secs(opts.seconds),
+                opts.multiple,
+                &drivers,
+                &handles,
+            ))?;
         }
-        _ => return Err(
-            "usage: comfort-loadlab <max-clients> <seconds-per-tier> [--loopback-sources (Linux)]"
-                .into(),
-        ),
-    };
-    let max_clients = clients.parse::<usize>()?;
-    let seconds = seconds.parse::<u64>()?;
-    if !TIERS.contains(&max_clients) || !(5..=600).contains(&seconds) {
-        return Err(
-            "choose a tier of 100, 250, 500, 1000, 2500, 5000, 7500 or 10000 and 5 to 600 seconds"
-                .into(),
-        );
-    }
-    let initial = process_sample().ok_or("process CPU and RSS sampling via ps is required")?;
-    if initial.0 >= MAX_RSS_KIB {
-        return Err("initial RSS exceeds the load budget".into());
-    }
-    for clients in TIERS.into_iter().take_while(|&tier| tier <= max_clients) {
-        let experimental = EXPERIMENTAL_TIERS.contains(&clients);
-        qualify(
-            clients,
-            Duration::from_secs(seconds),
-            multiple_sources,
-            experimental,
-        )
-        .await?;
     }
     Ok(())
 }
 
-async fn qualify(
-    clients: usize,
-    duration: Duration,
-    multiple_sources: bool,
-    experimental: bool,
-) -> ComfortResult<()> {
+fn server(clients: usize, multiple: bool) -> ComfortResult<ComfortEngine> {
     let mut deployment = DeploymentConfig::default();
-    deployment.config.transport.tcp_bind = "127.0.0.1:0".parse().expect("loopback");
-    deployment.config.transport.max_connections = clients;
-    deployment.config.transport.max_frame_bytes = 512;
-    deployment.config.transport.session_queue_capacity = 8;
-    // All simulated clients share the loopback address: raise the per-IP quota
-    // for the harness so admission reflects server capacity, not NAT assumptions.
-    deployment.config.shield.max_connections_per_ip = clients.max(16) as u32;
+    let config = &mut deployment.config;
+    config.transport.tcp_bind = ([127, 0, 0, 1], 0).into();
+    // Operating headroom below the unchanged adaptive admission watermarks.
+    config.transport.max_connections = clients * 3 / 2;
+    config.transport.max_frame_bytes = FRAME_BYTES;
+    config.transport.session_queue_capacity = 8;
+    if !multiple {
+        // Single-source local development only. Distributed loopback preserves the default quota.
+        config.shield.max_connections_per_ip = clients.max(16) as u32;
+    }
+    config.shield.limiter_table_capacity = config.shield.limiter_table_capacity.max(clients * 2);
     deployment.resource_budget.max_players_per_world = clients;
-    let max_frame = deployment.config.transport.max_frame_bytes;
-    let bind = deployment.config.transport.tcp_bind;
+    // At 20K, 5 frames/s at 20 Hz requires 5,000 commands per tick on average.
+    config.engine.max_commands_per_tick = config.engine.max_commands_per_tick.max(clients * 3 / 8);
     let mut engine = ComfortEngine::from_deployment(deployment)?;
     let hub = engine.transport().clone();
-    let shutdown = engine.shutdown_controller();
+    let shield = Arc::clone(engine.shield());
     let world = WorldId::parse("LOADLAB")?;
     let mut players = HashMap::with_capacity(clients);
     engine.set_frame_handler(move |state, envelope| {
         let session = envelope.session_id;
-        if players.len() >= clients && !players.contains_key(&session) {
-            hub.with_table(|table| {
-                players.retain(|id, player| {
-                    if table.get(*id).is_some() {
-                        return true;
-                    }
-                    state.despawn_player(*player);
-                    false
-                })
-            });
-            if players.len() >= clients {
-                return Err(ComfortError::limit_exceeded("loadlab player capacity"));
-            }
-        }
+        let payload: &[u8; 24] = envelope
+            .frame
+            .payload
+            .as_ref()
+            .try_into()
+            .map_err(|_| ComfortError::validation("invalid loadlab packet"))?;
+        let seq = u64::from_le_bytes(payload[..8].try_into().expect("fixed packet"));
+        // This is a fixed cohort. No replacement participant can inherit a slot.
+        let full = players.len() >= clients;
         let player = match players.entry(session) {
             std::collections::hash_map::Entry::Occupied(entry) => *entry.get(),
             std::collections::hash_map::Entry::Vacant(entry) => {
-                *entry.insert(state.spawn_player(session, world.clone(), 5.0, 5.0)?)
+                if full || seq != 0 || envelope.frame.channel != 2 {
+                    return Err(ComfortError::forbidden("unexpected loadlab join"));
+                }
+                let player = state.spawn_player(session, world.clone(), 5.0, 5.0)?;
+                hub.with_table(|table| table.mark_authenticated(session, Some(player)))?;
+                *entry.insert(player)
             }
         };
+        shield.check_authenticated_session(
+            session,
+            envelope.peer_addr.ip(),
+            1,
+            state.current_tick.0.saturating_mul(50),
+        )?;
         if envelope.frame.channel == 1 {
-            let payload: &[u8; 24] = envelope
-                .frame
-                .payload
-                .as_ref()
-                .try_into()
-                .map_err(|_| ComfortError::validation("invalid loadlab input"))?;
-            let sequence = u64::from_le_bytes(payload[..8].try_into().expect("fixed frame"));
-            let dx = if sequence.is_multiple_of(2) {
-                0.25
-            } else {
-                -0.25
-            };
-            state.move_intent(session, player, sequence, dx, 0.0)?;
+            let dx = if seq.is_multiple_of(2) { 0.25 } else { -0.25 };
+            state.move_intent(session, player, seq, dx, 0.0)?;
         }
         hub.send_to(session, envelope.frame)
     });
-    let address = spawn_tcp_listener(bind, engine.transport().clone(), shutdown.clone()).await?;
-    let db = SqliteStorage::open_in_memory(32)?;
-    let deadline = Instant::now() + duration;
-    let mut tasks = JoinSet::new();
-    for index in 0..clients {
-        let source = multiple_sources.then(|| {
-            let group = index / 8;
-            Ipv4Addr::new(127, 99, (group / 254) as u8, (group % 254 + 1) as u8)
-        });
-        tasks.spawn(simulate(address, source, index, max_frame, deadline));
-    }
+    Ok(engine)
+}
 
-    let mut interval = time::interval(TICK_INTERVAL);
-    interval.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
-    let started = Instant::now();
-    let mut tick_us = Vec::new();
-    let mut db_us = Vec::new();
-    let mut bytes = 0_u64;
-    let mut responses = 0_u64;
-    let mut errors = 0_u64;
-    let mut fd_errors = 0_u64;
-    let mut first_error = None;
-    let mut peak_sessions = 0;
-    let mut peak_rss = 0;
-    let mut peak_cpu = 0.0_f64;
-    let mut over_budget_streak = 0_u32;
-    let mut limit = None;
-    let mut ticks = 0_u64;
-    while !tasks.is_empty() {
-        tokio::select! {
-            completed = tasks.join_next() => {
-                match completed {
-                    Some(Ok(Ok((count, octets)))) => {
-                        responses += count;
-                        bytes += octets;
-                    }
-                    Some(Ok(Err(error))) => {
-                        let text = error.to_string();
-                        if experimental
-                            && (text.contains("Too many open files")
-                                || text.contains("assign requested address"))
-                        {
-                            fd_errors += 1;
-                        } else {
-                            errors += 1;
-                            first_error.get_or_insert(text);
-                        }
-                    }
-                    Some(Err(error)) => {
-                        errors += 1;
-                        first_error.get_or_insert_with(|| error.to_string());
-                    }
-                    None => {}
-                }
-            }
-            _ = interval.tick() => {
-                let elapsed = started.elapsed().as_millis() as u64;
-                let before = Instant::now();
-                engine.step_tick(elapsed)?;
-                let _ = engine.state_mut().events.drain();
-                tick_us.push(before.elapsed().as_micros());
-                peak_sessions = peak_sessions.max(engine.transport().metrics().active_sessions);
-                if ticks.is_multiple_of(20) {
-                    let before = Instant::now();
-                    time::timeout(IO_DEADLINE, db.put_cas(
-                        StorageActor::System, "loadlab", "checkpoint",
-                        Bytes::copy_from_slice(&ticks.to_le_bytes()), None,
-                    )).await.map_err(|_| ComfortError::storage("SQLite checkpoint deadline"))??;
-                    db_us.push(before.elapsed().as_micros());
-                    let Some((rss, _)) = process_sample() else {
-                        ticks += 1;
-                        continue;
-                    };
-                    let cpu = instantaneous_cpu_pct().unwrap_or(peak_cpu);
-                    peak_rss = peak_rss.max(rss);
-                    peak_cpu = peak_cpu.max(cpu);
-                    let cpu_budget = if experimental { MAX_CPU_PCT_EXPERIMENTAL } else { MAX_CPU_PCT };
-                    over_budget_streak = if peak_rss >= MAX_RSS_KIB || peak_cpu >= cpu_budget {
-                        over_budget_streak.saturating_add(1)
-                    } else {
-                        0
-                    };
-                    if over_budget_streak >= 3 {
-                        limit = Some("process resource budget");
-                        break;
-                    }
-                }
-                ticks += 1;
-            }
-        }
-        if started.elapsed() > duration + IO_DEADLINE + IO_DEADLINE {
-            limit = Some("experiment deadline");
-            break;
-        }
-    }
-    shutdown.trigger();
-    tasks.shutdown().await;
-    engine.shutdown()?;
-    let tick_p99_us = p99(&mut tick_us);
-    let db_p99_us = p99(&mut db_us);
-    let elapsed_secs = started.elapsed().as_secs_f64();
-    let transport = engine.transport().metrics();
-    let rejected = transport.rejected_quota_total;
-    println!(
-        "inbound_drops={} outbound_drops={} first_error={}",
-        transport.inbound_backpressure_drops,
-        transport.outbound_backpressure_drops,
-        first_error.as_deref().unwrap_or("none")
-    );
-    println!(
-        "clients={clients} peak_sessions={peak_sessions} responses={responses} errors={errors} admission_rejections={rejected}          elapsed_s={elapsed_secs:.2} payload_bytes_per_sec={:.0} tick_p99_us={tick_p99_us}          sqlite_p99_us={db_p99_us} peak_rss_kib={peak_rss} peak_cpu_pct={peak_cpu:.1}",
-        bytes as f64 / elapsed_secs,
-    );
+struct Cohort {
+    ready: AtomicUsize,
+    release: tokio::sync::watch::Sender<bool>,
+    window: OnceLock<(Instant, Instant)>,
+}
 
-    if let Some(limit) = limit {
-        return Err(ComfortError::overloaded(format!(
-            "load stopped at {clients}: {limit}"
-        )));
-    }
-    let session_floor = if experimental {
-        clients * 95 / 100
-    } else {
-        clients
-    };
-    let _ = fd_errors;
-    if peak_sessions < session_floor
-        || responses == 0
-        || errors > 0
-        || tick_p99_us > MAX_TICK_P99_US
-        || db_p99_us > MAX_DB_P99_US
-    {
-        return Err(ComfortError::overloaded(format!(
-            "qualification threshold exceeded at {clients} clients"
-        )));
-    }
-    Ok(())
+fn source_ip(index: usize) -> Ipv4Addr {
+    // Eight sockets per IP. Interleave /24s rather than concentrating the ramp on one subnet.
+    let group = index / 8;
+    Ipv4Addr::new(127, 99, (group % 254) as u8, (group / 254 + 1) as u8)
 }
 
 async fn simulate(
     addr: SocketAddr,
     source: Option<Ipv4Addr>,
     index: usize,
-    max_frame: usize,
-    deadline: Instant,
-) -> ComfortResult<(u64, u64)> {
-    time::sleep(Duration::from_millis((index % 1_000) as u64)).await;
+    start: Instant,
+    cohort: Arc<Cohort>,
+) -> ComfortResult<u64> {
+    time::sleep_until(start).await;
     let mut client = time::timeout(IO_DEADLINE, async {
         if let Some(source) = source {
             let socket = tokio::net::TcpSocket::new_v4()?;
             socket.bind(SocketAddr::from((source, 0)))?;
             let stream = socket.connect(addr).await?;
-            Ok(FramedTcpClient::from_stream(stream, max_frame))
+            Ok(FramedTcpClient::from_stream(stream, FRAME_BYTES))
         } else {
-            FramedTcpClient::connect(addr, max_frame).await
+            FramedTcpClient::connect(addr, FRAME_BYTES).await
         }
     })
     .await
     .map_err(|_| ComfortError::overloaded("TCP connect deadline"))??;
-    let mut cadence = time::interval_at(
-        Instant::now() + Duration::from_millis((index % 200) as u64),
-        CLIENT_INTERVAL,
-    );
+    let mut cadence = time::interval_at(start, CLIENT_INTERVAL);
     cadence.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
-    let mut count = 0_u64;
-    let mut bytes = 0_u64;
-    while cadence.tick().await < deadline && Instant::now() < deadline {
-        let channel = if count.is_multiple_of(5) { 2 } else { 1 };
+    let mut ordinal = 0_u64;
+    let mut measured = 0_u64;
+    let mut last = Instant::now();
+    loop {
+        cadence.tick().await;
+        let sent = Instant::now();
+        let window = cohort.window.get().copied();
+        if window.is_some_and(|(_, end)| sent >= end) {
+            let mut end = cohort.release.subscribe();
+            end.wait_for(|released| *released)
+                .await
+                .map_err(|_| ComfortError::shutdown("missing final sample"))?;
+            return Ok(measured);
+        }
+        let channel = if ordinal.is_multiple_of(5) { 2 } else { 1 };
         let mut payload = [0_u8; 24];
-        payload[..8].copy_from_slice(&count.to_le_bytes());
+        payload[..8].copy_from_slice(&ordinal.to_le_bytes());
         payload[8..16].copy_from_slice(&(index as u64).to_le_bytes());
         let frame = WireFrame::new(channel, Bytes::copy_from_slice(&payload))?;
         time::timeout(IO_DEADLINE, client.send(&frame))
@@ -312,45 +223,224 @@ async fn simulate(
         if response.channel != channel || response.payload != frame.payload {
             return Err(ComfortError::validation("unexpected frame response"));
         }
-        count += 1;
-        bytes += 2 * payload.len() as u64;
+        if last.elapsed() > IO_DEADLINE {
+            return Err(ComfortError::overloaded("client activity gap"));
+        }
+        last = Instant::now();
+        if ordinal == 0 {
+            cohort.ready.fetch_add(1, Ordering::Release);
+        }
+        if window.is_some_and(|(begin, _)| sent >= begin) {
+            measured += 1;
+        }
+        ordinal += 1;
     }
-    Ok((count, bytes))
 }
 
-fn p99(samples: &mut [u128]) -> u128 {
-    samples.sort_unstable();
-    samples
-        .get((samples.len() * 99).div_ceil(100).saturating_sub(1))
-        .copied()
-        .unwrap_or(0)
+async fn qualify(
+    clients: usize,
+    duration: Duration,
+    multiple: bool,
+    drivers: &[tokio::runtime::Runtime],
+    handles: &[tokio::runtime::Handle],
+) -> ComfortResult<()> {
+    let mut resources = Resources::default();
+    resources.sample()?;
+    let mut engine = server(clients, multiple)?;
+    let shutdown = engine.shutdown_controller();
+    let address = spawn_tcp_listener_on(
+        ([127, 0, 0, 1], 0).into(),
+        engine.transport().clone(),
+        shutdown.clone(),
+        handles,
+    )
+    .await?;
+    let db = SqliteStorage::open_in_memory(32)?;
+    let mut tasks = JoinSet::new();
+    let cohort = Arc::new(Cohort {
+        ready: AtomicUsize::new(0),
+        window: OnceLock::new(),
+        release: tokio::sync::watch::channel(false).0,
+    });
+    let spacing = Duration::from_millis(if multiple { 5 } else { 50 });
+    let started = Instant::now();
+    let ramp_limit = started + spacing * clients as u32 + Duration::from_secs(15);
+    for index in 0..clients {
+        tasks.spawn_on(
+            simulate(
+                address,
+                multiple.then(|| source_ip(index)),
+                index,
+                started + spacing * index as u32,
+                cohort.clone(),
+            ),
+            drivers[index % drivers.len()].handle(),
+        );
+    }
+    let mut interval = time::interval(TICK_INTERVAL);
+    interval.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
+    let mut ticks = Histogram::default();
+    let mut ramp_ticks = Histogram::default();
+    let mut storage = Histogram::default();
+    let mut min_sessions = clients;
+    let mut peak_sessions = 0;
+    let mut responses = 0;
+    let mut completed = 0;
+    let mut least = u64::MAX;
+    let mut iterations = 0_u64;
+    let mut held = Duration::ZERO;
+    let mut error = None;
+    let mut samples_at = started;
+    let mut next_report = started + Duration::from_secs(30);
+    let mut over_cpu = 0;
+    while !tasks.is_empty() {
+        tokio::select! {
+            result = tasks.join_next() => {
+                match result {
+                    Some(Ok(Ok(count))) => {
+                        least=least.min(count);
+                        responses+=count;
+                        completed+=1;
+                    }
+                    Some(Ok(Err(e))) => {error=Some(e.to_string());break;}
+                    Some(Err(e)) => {error=Some(e.to_string());break;}
+                    None => break,
+                }
+            }
+            _ = interval.tick() => {
+                let now=Instant::now();
+                if now > ramp_limit + duration + Duration::from_secs(5)
+                    || (now > ramp_limit && cohort.window.get().is_none()) {
+                    error=Some("cohort deadline".into());break;
+                }
+                let measuring=cohort.window.get().is_some_and(|&(begin,end)| (begin..end).contains(&now));
+                engine.step_tick(started.elapsed().as_millis() as u64)?;
+                engine.state_mut().events.clear();
+                let tick=now.elapsed();
+                let m=engine.transport().metrics();
+                peak_sessions=peak_sessions.max(m.active_sessions);
+                if cohort.window.get().is_none(){ramp_ticks.record(tick);}
+                if measuring {
+                    min_sessions=min_sessions.min(m.active_sessions.min(m.authenticated_sessions));
+                    ticks.record(tick);
+                    if min_sessions != clients {
+                        error=Some("lost active session during hold".into());break;
+                    }
+                }
+                if m.inbound_backpressure_drops + m.outbound_backpressure_drops + m.rejected_quota_total
+                    + engine.state().events.dropped_total() > 0 {
+                    error=Some("quota, queue or event loss".into());break;
+                }
+                if samples_at<=now {
+                    let before=Instant::now();
+                    time::timeout(IO_DEADLINE,db.put_cas(StorageActor::System,"loadlab","checkpoint",
+                        Bytes::copy_from_slice(&iterations.to_le_bytes()),None)).await
+                        .map_err(|_|ComfortError::storage("SQLite checkpoint deadline"))??;
+                    if measuring {storage.record(before.elapsed());}
+                    resources.sample()?;
+                    samples_at+=Duration::from_secs(1);
+                    let cpu_limit=if clients>5000 {700.0} else {400.0};
+                    over_cpu=if resources.cpu>=cpu_limit {over_cpu+1} else {0};
+                    if resources.peak_rss>MAX_RSS_KIB || over_cpu>=3 {
+                        error=Some("process resource budget".into());break;
+                    }
+                }
+                iterations+=1;
+                if cohort.window.get().is_none() && cohort.ready.load(Ordering::Acquire)==clients
+                    && m.authenticated_sessions==clients && m.active_sessions==clients {
+                    let begin=Instant::now()+TICK_INTERVAL;
+                    cohort.window.set((begin,begin+duration)).expect("single coordinator");
+                    println!("ready={clients} ramp_ms={} hold_s={}",started.elapsed().as_millis(),duration.as_secs());
+                }
+                if let Some(&(begin,end))=cohort.window.get() {
+                    held=now.saturating_duration_since(begin).min(duration);
+                    if now>=end && !*cohort.release.borrow() {
+                        if m.active_sessions!=clients || m.authenticated_sessions!=clients {
+                            error=Some("incomplete final session sample".into());break;
+                        }
+                        cohort.release.send_replace(true);
+                    }
+                    if now>end+Duration::from_secs(3) {
+                        error=Some("client drain deadline".into());break;
+                    }
+                }
+                if now>=next_report {
+                    println!("elapsed_s={} held_s={} active={} authenticated={} tick_p99_us={} peak_rss_kib={} cpu_pct={:.1}",
+                        started.elapsed().as_secs(),held.as_secs(),m.active_sessions,m.authenticated_sessions,ticks.percentile(990),resources.peak_rss,resources.cpu);
+                    next_report+=Duration::from_secs(30);
+                }
+            }
+        }
+    }
+    if let Some(&(begin, _)) = cohort.window.get() {
+        held = begin.elapsed().min(duration);
+    }
+    let m = engine.transport().metrics();
+    shutdown.trigger();
+    tasks.shutdown().await;
+    engine.shutdown()?;
+    resources.sample()?;
+    let drop_count = engine.state().events.dropped_total();
+    if completed == 0 {
+        least = 0;
+    }
+    let min_active = if ticks.count == 0 { 0 } else { min_sessions };
+    println!("ramp_tick_p99_us={}", ramp_ticks.percentile(990));
+    println!("clients={clients} completed={completed} peak_sessions={peak_sessions} min_active={min_active} held_ms={} responses={responses} min_responses={least} ticks={} tick_p50_us={} tick_p95_us={} tick_p99_us={} tick_p999_us={} sqlite_p99_us={} peak_rss_kib={} peak_cpu_pct={:.1} inbound_drops={} outbound_drops={} event_drops={drop_count} admission_rejections={} errors={} first_error={}",
+        held.as_millis(),ticks.count,ticks.percentile(500),ticks.percentile(950),ticks.percentile(990),ticks.percentile(999),storage.percentile(990),
+        resources.peak_rss,resources.peak_cpu,m.inbound_backpressure_drops,m.outbound_backpressure_drops,m.rejected_quota_total,
+        usize::from(error.is_some()),error.as_deref().unwrap_or("none"));
+    if error.is_some()
+        || completed != clients
+        || min_active != clients
+        || held < duration
+        || least < duration.as_secs() * 5 - 1
+        || ticks.count < duration.as_secs() * 20 * 99 / 100
+        || ticks.percentile(990) > MAX_P99_US
+        || storage.count == 0
+        || storage.percentile(990) > MAX_P99_US
+        || resources.peak_rss > MAX_RSS_KIB
+        || m.accepted_total != clients as u64
+        || m.rejected_quota_total
+            + m.inbound_backpressure_drops
+            + m.outbound_backpressure_drops
+            + drop_count
+            > 0
+    {
+        return Err(ComfortError::overloaded(format!(
+            "qualification failed at {clients} clients"
+        )));
+    }
+    Ok(())
 }
 
-/// CPU sample derived from the ps pcpu lifetime-average delta between calls.
-fn instantaneous_cpu_pct() -> Option<f64> {
-    let output = Command::new("ps")
-        .args(["-o", "pcpu=", "-p", &std::process::id().to_string()])
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    let value: f64 = std::str::from_utf8(&output.stdout)
-        .ok()?
-        .trim()
-        .parse()
-        .ok()?;
-    Some(value)
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-fn process_sample() -> Option<(u64, f64)> {
-    let output = Command::new("ps")
-        .args(["-o", "rss=,pcpu=", "-p", &std::process::id().to_string()])
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
+    #[test]
+    fn supported_tiers_and_windows_are_bounded() {
+        for tier in [12_500, 15_000, 17_500, 20_000] {
+            let args = [tier.to_string(), "600".into(), "--single-tier".into()];
+            let opts = Options::parse(args.into_iter()).unwrap();
+            assert_eq!(opts.clients, tier);
+            assert!(opts.single);
+        }
+        for args in [["20001", "600"], ["20000", "86401"], ["100", "4"]] {
+            assert!(Options::parse(args.into_iter().map(String::from)).is_err());
+        }
+        assert!(Options::parse(["20000", "86400"].into_iter().map(String::from)).is_ok());
     }
-    let mut fields = std::str::from_utf8(&output.stdout).ok()?.split_whitespace();
-    Some((fields.next()?.parse().ok()?, fields.next()?.parse().ok()?))
+
+    #[test]
+    fn distributed_sources_fit_default_ip_quota() {
+        let mut groups = HashMap::new();
+        for i in 0..20_000 {
+            let ip = source_ip(i);
+            assert!(ip.is_loopback());
+            *groups.entry(ip).or_insert(0) += 1;
+        }
+        assert_eq!(groups.len(), 2_500);
+        assert!(groups.values().all(|&n| n == 8));
+    }
 }

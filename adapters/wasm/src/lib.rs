@@ -261,10 +261,11 @@ impl WasmSandbox {
         export_name: &str,
         inputs: &HashMap<String, i64>,
     ) -> ComfortResult<ScriptExecutionOutcome> {
-        let initial_host_bytes: usize = inputs
-            .keys()
-            .map(|k| k.len().saturating_add(std::mem::size_of::<i64>()))
-            .sum();
+        let initial_host_bytes = inputs.keys().fold(0usize, |total, key| {
+            total
+                .saturating_add(key.len())
+                .saturating_add(std::mem::size_of::<(String, i64)>())
+        });
         if initial_host_bytes > self.cfg.max_host_output_bytes
             || initial_host_bytes > self.cfg.sandbox.max_memory_bytes
         {

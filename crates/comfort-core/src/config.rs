@@ -149,6 +149,26 @@ impl ComfortConfig {
                 "gateway.admin_bind must bind loopback (127.0.0.1 / ::1) unless allow_non_loopback_admin is explicitly enabled",
             ));
         }
+        if self.shield.per_ip_rps == 0
+            || self.shield.per_subnet_rps == 0
+            || self.shield.pre_auth_global_rps == 0
+            || self.shield.max_connections_per_ip == 0
+            || self.shield.per_ip_burst < 2
+            || self.shield.per_subnet_burst < 2
+        {
+            return Err(ComfortError::config(
+                "Shield rates and connection quotas must be positive and bursts must allow a two-token handshake",
+            ));
+        }
+        if self.transport.idle_timeout_ms == 0
+            || self.gateway.handshake_timeout_ms == 0
+            || self.gateway.request_timeout_ms == 0
+            || self.gateway.idle_timeout_ms == 0
+        {
+            return Err(ComfortError::config(
+                "transport and gateway deadlines must be positive",
+            ));
+        }
         if self.shield.limiter_table_capacity < 64 {
             return Err(ComfortError::config(
                 "shield.limiter_table_capacity must be >= 64",
@@ -620,5 +640,21 @@ impl ResourceBudgetConfig {
             ));
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod listener_tests {
+    use super::*;
+    #[test]
+    fn admission_requires_two_tokens_even_on_an_empty_listener() {
+        let mut config = ComfortConfig::default();
+        config.shield.per_ip_burst = 1;
+        assert!(config.validate().is_err());
+        config.shield.per_ip_burst = 2;
+        config.shield.per_subnet_burst = 1;
+        assert!(config.validate().is_err());
+        config.shield.per_subnet_burst = 2;
+        assert!(config.validate().is_ok());
     }
 }
