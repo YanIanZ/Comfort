@@ -1,8 +1,12 @@
 # Benchmarks & Release Profiles (P0–P6)
 
+## RC1 TCP loopback trials
+
+The [Linux x86_64 report and raw data](https://github.com/YanIanZ/Comfort/blob/main/docs/benchmarks/2026-12-26-rc1-loadlab-linux-x64.md) cover three CPU configurations at commit `2328a38`. At 5,000 sessions, tick p99 ranged from 12.561 to 28.044 ms. All trials passed the 40 ms harness limit and missed the 5.5 ms research target. The 16-vCPU trial passed 7,500 sessions and failed at 10,000. The trials used short windows and a local TCP echo workload. Browser traffic and production capacity remain unmeasured.
+
 ## Methodology & Recorded Environment (P0)
 
-All measurements below were executed locally using seeded deterministic workloads (`DeterministicRng::from_seed(0xBE4C_2026)`) via:
+The P0–P6 measurements below were executed locally using seeded deterministic workloads (`DeterministicRng::from_seed(0xBE4C_2026)`) via:
 
 ```bash
 cargo run --release -p comfort-benches

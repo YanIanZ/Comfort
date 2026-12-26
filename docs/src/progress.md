@@ -2,6 +2,8 @@
 
 The 1.2.0-rc.1 workspace records A1–A5, B1–B2 and RC.1 as implemented. RC.1 artifacts were verified on the tagged revision; follow-up compatibility, browser/device, soak and stable release gates remain pending. See the [HyperCore roadmap](https://github.com/YanIanZ/Comfort/blob/main/docs/roadmap/COMFORT_1.2_ROADMAP.md) and [progress ledger](https://github.com/YanIanZ/Comfort/blob/main/docs/roadmap/PROGRESS.md).
 
+The [software design document](SDD.md#web-preview-regression-coverage) records the WebSocket handshake and session isolation tests. See the [LoadLab results](benchmarks.md#rc1-tcp-loopback-trials) for per-tier limits on Linux x86_64.
+
 ## Historical 1.0 milestones
 
 For current status and revised milestone evidence, see the [1.1 qualification ledger](https://github.com/YanIanZ/Comfort/blob/main/docs/roadmap/PROGRESS.md). The entries below record the original milestone claims.

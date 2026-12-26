@@ -141,11 +141,13 @@ TCP connect deadline and zero queue drops.
 | B2 Comfort LoadLab 2 | MERGED (ede5ff9) | tools/loadlab/, docs/benchmarks/2026-12-26-b2-loadlab2.md | ede5ff9 | 7 tiers qualified (100-7500), 10k host-limited; harness hysteresis + fd_errors + 95% floor |
 | B1 Comfort Web | MERGED (1b2cc06) | examples/web-sandbox/, clients/typescript/ | 1b2cc06 | Playable browser sandbox + TS SDK preview. 90/90 Rust tests + 7/7 TS tests + interop test, fmt/clippy clean, smoke-test passes |
 | RC1 Qualification | MERGED (2f33204) | adapters/http/, comfort-security/, comfort-core/, web-sandbox | 2f33204 | WS origin allowlist (403 live-verified) + CSP/referrer headers; 85+ tests, fmt/clippy/doc/deny/audit clean; ASAN fuzz 200k x2 clean |
+| RC1 LoadLab on Linux x86_64 | PARTIAL | [Report and raw trials](../benchmarks/2026-12-26-rc1-loadlab-linux-x64.md) | `2328a38` | All three trials passed 5,000 sessions but missed the 5.5 ms tick p99 target. Only the 16-vCPU run passed 7,500. It failed at 10,000 with 438 errors and 94.743 ms tick p99. The 24-hour soak remains open. |
 | Roadmap 1.2 | WRITTEN | docs/roadmap/COMFORT_1.2_ROADMAP.md, RELEASE_GATES.md, PERFORMANCE_BUDGET.md | eec3d01 | A1-A5/B1-B2/RC1/stable plan with gates |
+| RC1 web sandbox handshake and session isolation | VERIFIED LOCALLY | examples/web-sandbox/, clients/typescript/, adapters/http/, [SDD](../src/SDD.md#web-preview-regression-coverage) | `b9e3d19` | The real gateway passed four loopback tests covering handshake, Pong, movement, duplicate ID rejection, non-finite input and idle peers. A bounded broadcast test checked receiver lag. The bundled client and TypeScript SDK exchanged positions via Node.js with a simulated DOM. Two tabs in Chrome 159 passed a chat and disconnect smoke test. The full browser matrix remains open. |
 
 
 ### RC.1 follow-up (unreleased)
 
 - Correct malformed feature table, outdated release status and licensing metadata across documentation and package manifests.
 - Restore legacy `GatewayConfig` struct literals via explicit deployment-origin configuration; reject malformed or duplicate Origin headers and move sandbox styles to a same-origin static asset.
-- Regression tests added; hosted Rust, packaging, browser, fuzz and cross-platform qualification remain pending on this revision. Historical RC.1 evidence applies only to its original source and artifacts.
+- [PR #30](https://github.com/YanIanZ/Comfort/pull/30) merged at `b53dc1c` after all 17 checks passed. [Hosted CI](https://github.com/YanIanZ/Comfort/actions/runs/51967051844) covered four platforms, bounded fuzzing and the SDK package contents. The [security audit](https://github.com/YanIanZ/Comfort/actions/runs/51967051845) now reports the check name required by main. Release artifacts, full browser coverage and the soak still require separate qualification.

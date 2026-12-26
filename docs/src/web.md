@@ -4,6 +4,8 @@ Comfort 1.2 introduced an experimental browser multiplayer example and TypeScrip
 
 ## Run locally
 
+The [live WebSocket tests](SDD.md#web-preview-regression-coverage) use the same server as the example and a fresh loopback port for each test.
+
 ```sh
 cargo run -p comfort-example-web-sandbox
 ```
@@ -12,6 +14,7 @@ Open http://127.0.0.1:8080/ in two tabs. Move with WASD, arrow keys or touch; us
 
 ```sh
 cargo run -p comfort-example-web-sandbox -- --smoke-test
+cargo test --locked -p comfort-example-web-sandbox --test loopback_regression
 ```
 
 ## Client SDK and protocol
@@ -23,8 +26,9 @@ The gameplay protocol uses a versioned 16-byte big-endian header with magic 0x43
 ## Security and limitations
 
 - Development binds loopback using HTTP/WS; remote deployments require correctly configured TLS/WSS.
-- Handshake deadline: 10 seconds. Chat is limited to 200 bytes and validated as UTF-8.
-- Movement values must be finite and are clamped server-side.
+- The handshake deadline is 10 seconds. The example limits chat to 200 bytes after lossy UTF-8 conversion.
+- Movement requires two finite, big-endian 32-bit floats. The server clamps each delta to ±0.5 tiles per input.
+- One task owns each socket. A client that falls behind the 256-event broadcast history or exceeds the five-second application write deadline disconnects. Other players' updates do not reset its 30-second input deadline.
 - Configure exact browser origins, rate limits, bounded queues and isolated administration.
   Origin-less native clients still require separate application authentication. The example
   uses same-origin external JavaScript and CSS to satisfy gateway CSP. Browser/device
