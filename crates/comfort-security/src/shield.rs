@@ -167,11 +167,40 @@ pub enum OperatorShieldOverride {
     ForceShedPreAuth,
 }
 
+/// Strictly ordered replay guard. Zero is valid on a fresh stream. Never wraps.
+///
+/// ```
+/// use comfort_security::shield::OrderedReplay;
+/// let mut order = OrderedReplay::default();
+/// assert!(order.accept(0));
+/// assert!(order.accept(2));
+/// assert!(!order.accept(1));
+/// ```
+#[derive(Clone, Debug, Default)]
+pub struct OrderedReplay(Option<u64>);
+
+impl OrderedReplay {
+    /// Highest accepted sequence, or None before the first input.
+    #[inline]
+    pub fn highest(&self) -> Option<u64> {
+        self.0
+    }
+
+    /// Records a sequence only if it advances this stream.
+    #[inline]
+    pub fn accept(&mut self, seq: u64) -> bool {
+        if self.0.is_some_and(|last| seq <= last) {
+            return false;
+        }
+        self.0 = Some(seq);
+        true
+    }
+}
+
 /// Sliding 64-packet anti-replay window for sequenced authenticated protocol messages.
 #[derive(Clone, Debug, Default)]
 pub struct ReplayWindow {
-    highest_seq: u64,
-    initialized: bool,
+    order: OrderedReplay,
     bitmap: u64,
 }
 
@@ -179,8 +208,7 @@ impl ReplayWindow {
     /// Creates a fresh replay protection window.
     pub const fn new() -> Self {
         Self {
-            highest_seq: 0,
-            initialized: false,
+            order: OrderedReplay(None),
             bitmap: 0,
         }
     }
@@ -195,38 +223,28 @@ impl ReplayWindow {
     /// ```
     #[inline]
     pub fn accept_ordered(&mut self, seq: u64) -> bool {
-        (!self.initialized || seq > self.highest_seq) && self.accept(seq)
+        let previous = self.order.highest();
+        if !self.order.accept(seq) {
+            return false;
+        }
+        self.bitmap = match previous {
+            Some(last) if seq - last < 64 => (self.bitmap << (seq - last)) | 1,
+            _ => 1,
+        };
+        true
     }
 
     /// Validates and records `seq`, returning `false` if `seq` is a duplicate or older than the 64-packet window.
     pub fn accept(&mut self, seq: u64) -> bool {
-        if !self.initialized {
-            self.initialized = true;
-            self.highest_seq = seq;
-            self.bitmap = 1;
+        if self.accept_ordered(seq) {
             return true;
         }
-        if seq > self.highest_seq {
-            let shift = seq - self.highest_seq;
-            if shift >= 64 {
-                self.bitmap = 1;
-            } else {
-                self.bitmap = (self.bitmap << shift) | 1;
-            }
-            self.highest_seq = seq;
-            true
-        } else {
-            let delta = self.highest_seq - seq;
-            if delta >= 64 {
-                return false;
-            }
-            let mask = 1u64 << delta;
-            if (self.bitmap & mask) != 0 {
-                return false;
-            }
-            self.bitmap |= mask;
-            true
+        let delta = self.order.highest().expect("already initialized") - seq;
+        if delta >= 64 || self.bitmap & (1 << delta) != 0 {
+            return false;
         }
+        self.bitmap |= 1 << delta;
+        true
     }
 }
 

@@ -402,3 +402,141 @@ fn colliding_slots_never_share_replay_scores_or_cleanup() {
     assert!(state.action_state(p3).is_none());
     assert!(state.action_state(p5).is_some());
 }
+
+#[test]
+fn history_rules_can_distinguish_bursts_without_a_packet_log() {
+    let (mut engine, intent, _) = fixture(IntegrityConfig::observe_only());
+    let s = engine.state_mut();
+    s.integrity
+        .register_history_rule(|ctx, state| {
+            if matches!(ctx.action, Action::Move(..))
+                && state.actions_this_tick() >= 3
+                && state.movement_credit() == 0.
+                && state.violations() > 0
+            {
+                7
+            } else {
+                0
+            }
+        })
+        .unwrap();
+    assert!(s
+        .move_intent(intent.session, intent.player, 0, 8., 0.)
+        .is_err());
+    s.current_tick = TickNumber(1);
+    for seq in 1..=3 {
+        s.move_intent(intent.session, intent.player, seq, 2., 0.)
+            .unwrap();
+    }
+    let stats = s.action_state(intent.player).unwrap();
+    assert_eq!((stats.violations(), stats.score()), (2, 10));
+    assert_eq!(
+        s.integrity.drain().last().unwrap().reason,
+        Violation::Rule(0)
+    );
+    s.current_tick = TickNumber(500);
+    s.move_intent(intent.session, intent.player, 4, 2., 0.)
+        .unwrap();
+    let stats = s.action_state(intent.player).unwrap();
+    assert_eq!(
+        (
+            stats.actions_this_tick(),
+            stats.movement_credit(),
+            stats.score()
+        ),
+        (1, 4., 0)
+    );
+}
+
+#[test]
+fn compact_replay_agrees_with_shield_and_never_wraps() {
+    use comfort_security::shield::{OrderedReplay, ReplayWindow};
+    let mut order = OrderedReplay::default();
+    let mut window = ReplayWindow::new();
+    for (seq, expected) in [
+        (0, true),
+        (0, false),
+        (5, true),
+        (4, false),
+        (69, true),
+        (1, false),
+        (u64::MAX, true),
+        (0, false),
+        (u64::MAX, false),
+    ] {
+        assert_eq!(order.accept(seq), expected);
+        assert_eq!(window.accept_ordered(seq), expected);
+    }
+    assert_eq!(order.highest(), Some(u64::MAX));
+    // Ordered checks must preserve the independent unordered packet window.
+    assert!(window.accept(u64::MAX - 63));
+    assert!(!window.accept(u64::MAX - 63));
+    assert!(!window.accept(u64::MAX - 64));
+    assert!(window.accept(u64::MAX - 1));
+}
+
+#[test]
+fn no_history_retains_mandatory_checks_throttle_and_long_cooldowns() {
+    let (_, intent, _) = fixture(Default::default());
+    let mut state = ActionState::default();
+    let mut guard = Integrity::with_history(
+        IntegrityConfig {
+            cooldown: u16::MAX,
+            threshold: 1,
+            throttle_ticks: 200,
+            ..Default::default()
+        },
+        0,
+    )
+    .unwrap();
+    let input = |tick, sequence| Context {
+        intent: Intent { sequence, ..intent },
+        tick: TickNumber(tick),
+        action: Action::Chat,
+        position: (1., 1.),
+    };
+    let mut check = |tick, seq| guard.inspect(&mut state, intent.session, input(tick, seq));
+    assert_eq!(check(0, 0), Ok(()));
+    assert_eq!(check(1, 1), Err(Violation::Cooldown));
+    assert_eq!(check(200, 2), Err(Violation::Throttled));
+    assert_eq!(check(201, 3), Err(Violation::Cooldown));
+    assert_eq!(check(65534, 4), Err(Violation::Cooldown));
+    assert_eq!(check(65734, 5), Ok(()));
+    assert_eq!(check(u64::MAX, 6), Ok(()));
+    assert_eq!(check(u64::MAX, 7), Err(Violation::Cooldown));
+    assert_eq!(check(u64::MAX, 8), Err(Violation::Throttled));
+    assert_eq!(guard.drain().count(), 0);
+    assert_eq!(guard.dropped(), 6);
+    assert_eq!(state.violations(), 4);
+    assert!(Integrity::with_history(Default::default(), 257).is_err());
+}
+
+#[test]
+fn typed_rejections_and_small_event_fifo_preserve_order() {
+    let (_, intent, _) = fixture(Default::default());
+    let mut state = ActionState::default();
+    let mut guard = Integrity::with_history(IntegrityConfig::observe_only(), 2).unwrap();
+    for seq in 0..4 {
+        let ctx = Context {
+            intent: Intent {
+                sequence: seq,
+                ..intent
+            },
+            tick: TickNumber(0),
+            position: (4., 4.),
+            action: Action::Move(f32::NAN, 1.),
+        };
+        assert_eq!(
+            guard.inspect(&mut state, intent.session, ctx),
+            Err(Violation::Movement)
+        );
+    }
+    assert_eq!(guard.dropped(), 2);
+    assert_eq!(
+        guard
+            .drain()
+            .map(|e| e.context.intent.sequence)
+            .collect::<Vec<_>>(),
+        [2, 3]
+    );
+}

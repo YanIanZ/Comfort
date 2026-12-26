@@ -68,9 +68,36 @@ let policy = Integrity::new(IntegrityConfig {
 
 Each new server tick removes `decay` points (default one), evaluated lazily at the next input. Stale, frequency and cooldown violations add one point each. Other mandatory failures add four. Wrong-owner events never affect the victim. Throttled fresh retries add zero. A rule returns zero or a positive number of points and cannot authorize a forbidden action. Register up to eight trusted, deterministic, inexpensive functions. They run in registration order after input checks and before world or transaction commit. They must avoid I/O, panics and unbounded work.
 
-Scores and lifetime counts saturate at 65,535. Inspect `state.action_state(player)`. Drain events regularly. Each `Integrity` keeps the latest 256 records and reports evictions via `dropped()`. An event describes one check. A custom signal alone leaves the current action eligible. Enforcement can hold subsequent actions for at most 200 ticks per trigger. Zero disables holds. Recommendations for temporary quarantine or disconnect are opt-in operator advice only. No automatic bans or score-driven disconnects occur.
+Scores and lifetime counts saturate at 65,535. Inspect `state.action_state(player)`. Drain events regularly. By default each `Integrity` keeps the latest 256 records. Use `Integrity::with_history(config, limit)` for a capacity from 0 to 256. Zero retains scoring and all checks without allocating an event queue. `dropped()` counts both evictions and skipped events. Leave history enabled to receive advice. An event describes one check. A custom signal alone leaves the current action eligible. Enforcement can hold subsequent actions for at most 200 ticks per trigger. Zero disables holds. Recommendations for temporary quarantine or disconnect are opt-in operator advice only. No automatic bans or score-driven disconnects occur.
 
 Start with observation. Compare rates by reason and rule index against delayed-input, legitimate burst and server-stall fixtures. Check game speed, tick rate and operator logs before changing limits. Review recurrent false positives and disable the implicated rule or return to observation. Restrict event access, redact identifiers on export and set short retention. The module records no chat content, tokens or hardware data.
+
+## Stateful rules and compact deployments
+
+`register_history_rule` shares the eight-rule cap with `register_rule`. The callback sees the action count and movement credit after the proposed action was charged, plus the score after tick decay and any earlier rule signals. There is no per-player packet log. For example, observe repeated bursts that use all the allowed distance after a prior signal.
+
+```rust
+use comfort::engine::integrity::*;
+let mut guard = Integrity::with_history(IntegrityConfig::observe_only(), 32)?;
+guard.register_history_rule(|ctx, state| {
+    if matches!(ctx.action, Action::Move(..))
+        && state.actions_this_tick() >= 3
+        && state.movement_credit() < 0.1
+        && state.score() > 0
+    {
+        1
+    } else {
+        0
+    }
+})?;
+# Ok::<(), comfort::prelude::ComfortError>(())
+```
+
+Delayed packets can match this example. Validate it with your own game traces before enabling responses. Do not let player-controlled data supply a score.
+
+Use `Integrity::inspect` for a typed `Result<(), Violation>` without allocating an error string. The existing `check` adapter returns `ComfortResult<()>`. Call one of the two exactly once per action because both consume sequence numbers. Custom simulations must still apply authoritative physics, ownership and transaction checks. Native engine integrations should continue using the guarded engine methods above.
+
+The engine allocates slots in blocks of at most 256 and frees the storage of each empty block on despawn. Player ID comparisons include the full generation. Live collisions keep separate records. The common movement path skips the square root for axial and fixed-step inputs. Time counters update on demand, including after long gaps. Sequence numbers and server ticks keep their full 64-bit range.
 
 ## Inventory and economy
 
@@ -82,6 +109,6 @@ Use the same transaction key and a fresh action sequence for a settlement retry.
 
 ## Web preview
 
-The sandbox has a separate 32×32 simulation. Its connection owns its assigned ID, position, replay window and counters. Movement and chat use the shared guard with a monotonic 50 ms tick. Controls retain the half-tile per-axis clamp, a 0.71-tile diagonal ceiling, a full step per input and the existing map bounds. Duplicate, stale and excess actions do not broadcast. Malformed movement and session mismatch close only the sender. Ping is a transport diagnostic. Browser clients must send increasing gameplay sequences after the handshake. Connection teardown drops all private state.
+The sandbox has a separate 32×32 simulation. Its connection owns its assigned ID, position, replay window and counters. Movement and chat use the shared guard with a monotonic 50 ms tick. Controls retain the half-tile per-axis clamp, a 0.71-tile diagonal ceiling, a full step per input and the existing map bounds. Duplicate, stale and excess actions do not broadcast. Malformed movement and session mismatch close only the sender. Ping is a transport diagnostic. Browser clients must send increasing gameplay sequences after the handshake. The preview uses `inspect` with a zero-length event history because no event consumer runs in the socket task. Connection teardown drops all private state.
 
 Run `cargo test -p comfort-engine --test integrity` and `cargo test -p comfort-example-web-sandbox --test loopback_regression`. The paired simulation driver is `python3 tools/integrity/compare.py` from a checkout containing the baseline commit.

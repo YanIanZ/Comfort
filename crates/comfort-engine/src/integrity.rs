@@ -11,12 +11,13 @@
 //! # Ok::<(), comfort_core::ComfortError>(())
 //! ```
 use std::collections::{HashMap, VecDeque};
+use std::num::NonZeroU64;
 
 use comfort_core::{
     AccountId, ComfortError, ComfortResult, IdempotencyKey, ItemId, PlayerId, SessionId, TickNumber,
 };
 use comfort_security::auth::{AuthenticatedPrincipal, Permission};
-use comfort_security::shield::ReplayWindow;
+use comfort_security::shield::OrderedReplay;
 use comfort_storage::{EconomyLedger, LedgerReceipt, StorageActor};
 
 use crate::EngineState;
@@ -191,19 +192,28 @@ pub struct ViolationEvent {
 /// Fixed-size replay, budget and detection state. Drop on despawn.
 #[derive(Debug, Default, Clone)]
 pub struct ActionState {
-    window: ReplayWindow,
-    account: Option<AccountId>,
+    window: OrderedReplay,
+    account: Option<NonZeroU64>,
     last_tick: u64,
-    next_interaction: u64,
-    hold: u64,
+    cooldown: u16,
+    hold: u8,
     distance: f64,
     count: u8,
-    initialized: bool,
     score: u16,
     violations: u16,
 }
 
 impl ActionState {
+    /// Remaining movement credit in tiles after the current input.
+    pub fn movement_credit(&self) -> f64 {
+        self.distance
+    }
+
+    /// Fresh actions charged this tick, including the current attempt.
+    pub fn actions_this_tick(&self) -> u8 {
+        self.count
+    }
+
     /// Saturating lifetime violation count, excluding throttled retries.
     pub fn violations(&self) -> u16 {
         self.violations
@@ -214,12 +224,20 @@ impl ActionState {
     }
 }
 
-// Monotonic server IDs normally hit one contiguous slot. A still-live older
-// generation is never overwritten on wrap. Only colliding players need hashing.
-// The same world admission limits bound both paths together.
+// Lazily allocate blocks. Unlike a flat vector, a single long-lived connection
+// cycling through IDs cannot pin the whole connection budget in memory.
+const PAGE: usize = 256;
+type Slot = Option<(PlayerId, ActionState)>;
+
+#[derive(Debug, Default)]
+struct Page {
+    slots: Box<[Slot]>,
+    live: usize,
+}
+
 #[derive(Debug)]
 pub(crate) struct ActionTable {
-    slots: Vec<Option<(PlayerId, ActionState)>>,
+    pages: Vec<Page>,
     mask: usize,
     occupied: usize,
     overflow: HashMap<PlayerId, ActionState>,
@@ -228,7 +246,7 @@ pub(crate) struct ActionTable {
 impl ActionTable {
     pub(crate) fn new(connections: usize) -> Self {
         Self {
-            slots: Vec::new(),
+            pages: Vec::new(),
             mask: connections.clamp(1, 65536).next_power_of_two() - 1,
             occupied: 0,
             overflow: HashMap::new(),
@@ -236,45 +254,65 @@ impl ActionTable {
     }
 
     #[inline]
-    fn index(&self, id: PlayerId) -> usize {
-        id.get().wrapping_sub(1) as usize & self.mask
+    fn index(&self, id: PlayerId) -> (usize, usize) {
+        let index = id.get().wrapping_sub(1) as usize & self.mask;
+        (index / PAGE, index % PAGE)
     }
 
     pub(crate) fn spawn(&mut self, id: PlayerId, players: &HashMap<PlayerId, crate::PlayerEntity>) {
         // Also support legacy hosts that remove players directly.
         if self.occupied + self.overflow.len() > players.len() {
-            for slot in &mut self.slots {
-                if matches!(slot, Some((key,_)) if !players.contains_key(key)) {
-                    *slot = None;
-                    self.occupied -= 1;
+            for page in &mut self.pages {
+                for slot in &mut page.slots {
+                    if matches!(slot, Some((key,_)) if !players.contains_key(key)) {
+                        *slot = None;
+                        self.occupied -= 1;
+                        page.live -= 1;
+                    }
+                }
+                if page.live == 0 {
+                    *page = Page::default();
                 }
             }
             self.overflow.retain(|key, _| players.contains_key(key));
         }
-        let index = self.index(id);
-        if index >= self.slots.len() {
-            self.slots.resize_with(index + 1, || None);
+        let (block, index) = self.index(id);
+        if block >= self.pages.len() {
+            self.pages.resize_with(block + 1, Page::default);
         }
-        if self.slots[index].is_none() {
-            self.slots[index] = Some((id, ActionState::default()));
+        let page = &mut self.pages[block];
+        if page.live == 0 {
+            page.slots = vec![None; PAGE.min(self.mask + 1)].into_boxed_slice();
+        }
+        if page.slots[index].is_none() {
+            page.slots[index] = Some((id, ActionState::default()));
+            page.live += 1;
             self.occupied += 1;
         } else {
+            // A previous generation can still own this slot. Never overwrite it.
             self.overflow.insert(id, ActionState::default());
         }
     }
 
     pub(crate) fn remove(&mut self, id: &PlayerId) {
-        let index = self.index(*id);
-        if matches!(self.slots.get(index), Some(Some((key, _))) if key == id) {
-            self.slots[index] = None;
-            self.occupied -= 1;
-        } else {
-            self.overflow.remove(id);
+        let (block, index) = self.index(*id);
+        if let Some(page) = self.pages.get_mut(block) {
+            if matches!(page.slots.get(index),Some(Some((key,_))) if key==id) {
+                page.slots[index] = None;
+                self.occupied -= 1;
+                page.live -= 1;
+                if page.live == 0 {
+                    *page = Page::default();
+                }
+                return;
+            }
         }
+        self.overflow.remove(id);
     }
 
     fn get(&self, id: &PlayerId) -> Option<&ActionState> {
-        match self.slots.get(self.index(*id)) {
+        let (block, index) = self.index(*id);
+        match self.pages.get(block)?.slots.get(index) {
             Some(Some((key, state))) if key == id => Some(state),
             _ => self.overflow.get(id),
         }
@@ -282,8 +320,8 @@ impl ActionTable {
 
     #[inline]
     pub(crate) fn get_mut(&mut self, id: &PlayerId) -> Option<&mut ActionState> {
-        let index = self.index(*id);
-        match self.slots.get_mut(index) {
+        let (block, index) = self.index(*id);
+        match self.pages.get_mut(block)?.slots.get_mut(index) {
             Some(Some((key, state))) if key == id => Some(state),
             _ => self.overflow.get_mut(id),
         }
@@ -292,24 +330,54 @@ impl ActionTable {
 
 const HISTORY: usize = 256;
 const MAX_RULES: usize = 8;
-type Rule = fn(&Context) -> u16;
+#[derive(Debug, Clone, Copy)]
+enum Rule {
+    Input(fn(&Context) -> u16),
+    History(fn(&Context, &ActionState) -> u16),
+}
 
 /// Server policy with bounded FIFO telemetry and ordered rule registration.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Integrity {
     config: IntegrityConfig,
     rules: Vec<Rule>,
     events: VecDeque<ViolationEvent>,
+    history: usize,
     dropped: u64,
+}
+
+impl Default for Integrity {
+    fn default() -> Self {
+        Self {
+            config: IntegrityConfig::default(),
+            rules: Vec::new(),
+            events: VecDeque::new(),
+            history: HISTORY,
+            dropped: 0,
+        }
+    }
 }
 
 impl Integrity {
     /// Validates a policy before any player admission.
     pub fn new(config: IntegrityConfig) -> ComfortResult<Self> {
-        if !(config.speed > 0.
-            && config.speed <= 16.
-            && config.reach > 0.
-            && config.reach <= 65536.)
+        Self::with_history(config, HISTORY)
+    }
+
+    /// Set a smaller event history (0 to 256). At zero, only counters, scoring,
+    /// responses and typed results remain. No event buffer is allocated.
+    ///
+    /// ```
+    /// use comfort_engine::integrity::Integrity;
+    /// let guard = Integrity::with_history(Default::default(), 0)?;
+    /// # Ok::<(), comfort_core::ComfortError>(())
+    /// ```
+    pub fn with_history(config: IntegrityConfig, history: usize) -> ComfortResult<Self> {
+        if history > HISTORY
+            || !(config.speed > 0.
+                && config.speed <= 16.
+                && config.reach > 0.
+                && config.reach <= 65536.)
             || config.jitter_ticks > 8
             || config.actions_per_tick == 0
             || config.cooldown == 0
@@ -320,6 +388,7 @@ impl Integrity {
         }
         Ok(Self {
             config,
+            history,
             ..Self::default()
         })
     }
@@ -329,17 +398,40 @@ impl Integrity {
     }
     /// Adds one of up to eight deterministic functions. Return zero or suspicion points.
     pub fn register_rule(&mut self, rule: fn(&Context) -> u16) -> ComfortResult<()> {
+        self.add_rule(Rule::Input(rule))
+    }
+
+    /// Score a pattern using bounded server counters and remaining movement credit.
+    /// Rules run in registration order after charging this action.
+    ///
+    /// ```
+    /// use comfort_engine::integrity::*;
+    /// let mut policy = Integrity::new(IntegrityConfig::observe_only())?;
+    /// policy.register_history_rule(|ctx, state| {
+    ///     if matches!(ctx.action, Action::Move(..)) && state.actions_this_tick() >= 3
+    ///         && state.movement_credit() < 0.1 && state.score() > 0 { 1 } else { 0 }
+    /// })?;
+    /// # Ok::<(), comfort_core::ComfortError>(())
+    /// ```
+    pub fn register_history_rule(
+        &mut self,
+        rule: fn(&Context, &ActionState) -> u16,
+    ) -> ComfortResult<()> {
+        self.add_rule(Rule::History(rule))
+    }
+
+    fn add_rule(&mut self, rule: Rule) -> ComfortResult<()> {
         if self.rules.len() >= MAX_RULES {
             return Err(ComfortError::limit_exceeded("integrity rule limit"));
         }
         self.rules.push(rule);
         Ok(())
     }
-    /// Drains the last 256 events in insertion order.
+    /// Drains retained events (up to 256) in insertion order.
     pub fn drain(&mut self) -> impl Iterator<Item = ViolationEvent> + '_ {
         self.events.drain(..)
     }
-    /// Number of older events evicted before collection.
+    /// Number of events evicted or skipped because history was disabled.
     pub fn dropped(&self) -> u64 {
         self.dropped
     }
@@ -353,41 +445,43 @@ impl Integrity {
             if cfg.mode != Mode::Disabled {
                 state.score = state.score.saturating_add(points);
                 if cfg.mode == Mode::Enforce && state.score >= cfg.threshold {
-                    if state.hold <= ctx.tick.0 {
-                        state.hold = ctx.tick.0.saturating_add(u64::from(cfg.throttle_ticks));
+                    if state.hold == 0 {
+                        state.hold = cfg.throttle_ticks as u8;
                     }
                     advice = cfg.recommendation;
                 }
             }
         }
-        if self.events.len() == HISTORY {
-            self.events.pop_front();
+        if self.events.len() == self.history {
             self.dropped = self.dropped.saturating_add(1);
+            if self.history == 0 {
+                return;
+            }
+            self.events.pop_front();
         }
         self.events.push_back(ViolationEvent {
             context: ctx,
             reason,
             score: state.score,
             rejected: !matches!(reason, Violation::Rule(_)),
-            throttle_until: TickNumber(state.hold),
+            throttle_until: if state.hold == 0 {
+                TickNumber(0)
+            } else {
+                TickNumber(state.last_tick.saturating_add(u64::from(state.hold)))
+            },
             recommendation: advice,
         });
     }
 
     #[cold]
-    pub(crate) fn reject(
-        &mut self,
-        state: &mut ActionState,
-        ctx: Context,
-        reason: Violation,
-    ) -> ComfortError {
+    fn flag(&mut self, state: &mut ActionState, ctx: Context, reason: Violation) -> Violation {
         let points = match reason {
             Violation::Throttled => 0,
             Violation::Stale | Violation::Cooldown | Violation::Frequency => 1,
             _ => 4,
         };
         self.record(state, ctx, reason, points);
-        ComfortError::forbidden("gameplay intent rejected")
+        reason
     }
 
     /// Validates an ordered action for a connection-local simulation such as the web preview.
@@ -411,68 +505,112 @@ impl Integrity {
         owner: SessionId,
         ctx: Context,
     ) -> ComfortResult<()> {
+        self.inspect(state, owner, ctx)
+            .map_err(|_| ComfortError::forbidden("gameplay intent rejected"))
+    }
+
+    /// Like [Self::check], returning the typed rejection without constructing an
+    /// error string. Suitable for connection-local ingress and burst filtering.
+    ///
+    /// ```
+    /// # use comfort_engine::integrity::*;
+    /// # use comfort_core::SessionId;
+    /// # fn admit(guard:&mut Integrity, state:&mut ActionState, owner:SessionId, ctx:Context) {
+    /// if let Err(reason) = guard.inspect(state,owner,ctx) {
+    ///     // Discard the input. Scoring and counters already ran.
+    /// }
+    /// # }
+    /// ```
+    #[inline]
+    pub fn inspect(
+        &mut self,
+        state: &mut ActionState,
+        owner: SessionId,
+        ctx: Context,
+    ) -> Result<(), Violation> {
         if ctx.intent.session != owner || owner.get() == 0 {
-            return Err(self.reject(&mut ActionState::default(), ctx, Violation::Ownership));
+            return Err(self.flag(&mut ActionState::default(), ctx, Violation::Ownership));
         }
         let now = ctx.tick.0;
         let cfg = &self.config;
-        if !state.initialized || now > state.last_tick {
-            let elapsed = now.saturating_sub(state.last_tick);
-            let capacity = f64::from(cfg.speed) * (1. + f64::from(cfg.jitter_ticks));
-            state.distance = if !state.initialized {
+        let speed = f64::from(cfg.speed);
+        let elapsed = now.saturating_sub(state.last_tick);
+        let first = state.window.highest().is_none();
+        if first || elapsed != 0 {
+            let ticks = 1 + u64::from(cfg.jitter_ticks);
+            let capacity = speed * ticks as f64;
+            state.distance = if first || elapsed >= ticks {
                 capacity
             } else {
-                (state.distance + elapsed as f64 * f64::from(cfg.speed)).min(capacity)
+                (state.distance + elapsed as f64 * speed).min(capacity)
             };
-            state.score = state.score.saturating_sub(
-                u16::try_from(elapsed)
-                    .unwrap_or(u16::MAX)
-                    .saturating_mul(cfg.decay),
-            );
-            state.initialized = true;
+            // Timers count down only on input. Even huge clock jumps cannot wrap.
+            if state.score != 0 || state.cooldown != 0 || state.hold != 0 {
+                let dt = u16::try_from(elapsed).unwrap_or(u16::MAX);
+                state.cooldown = state.cooldown.saturating_sub(dt);
+                state.hold = state.hold.saturating_sub(dt.min(255) as u8);
+                state.score = state.score.saturating_sub(dt.saturating_mul(cfg.decay));
+            }
             state.last_tick = now;
             state.count = 0;
         }
-        if now < state.last_tick || !state.window.accept_ordered(ctx.intent.sequence) {
-            return Err(self.reject(state, ctx, Violation::Stale));
+        if now < state.last_tick || !state.window.accept(ctx.intent.sequence) {
+            return Err(self.flag(state, ctx, Violation::Stale));
         }
-        if cfg.mode == Mode::Enforce && now < state.hold {
-            return Err(self.reject(state, ctx, Violation::Throttled));
+        if cfg.mode == Mode::Enforce && state.hold != 0 {
+            return Err(self.flag(state, ctx, Violation::Throttled));
         }
         if state.count >= cfg.actions_per_tick {
-            return Err(self.reject(state, ctx, Violation::Frequency));
+            return Err(self.flag(state, ctx, Violation::Frequency));
         }
         state.count += 1;
         match ctx.action {
             Action::Move(dx, dy) => {
-                let distance = (f64::from(dx).powi(2) + f64::from(dy).powi(2)).sqrt();
+                let x = f64::from(dx);
+                let y = f64::from(dy);
+                let squared = x * x + y * y;
+                // Reject impossible vectors before computing a square root.
+                if !squared.is_finite() || squared > speed * speed {
+                    return Err(self.flag(state, ctx, Violation::Movement));
+                }
                 let cost = if cfg.fixed_step {
-                    f64::from(cfg.speed)
+                    speed
+                } else if y == 0. {
+                    x.abs()
+                } else if x == 0. {
+                    y.abs()
                 } else {
-                    distance
+                    squared.sqrt()
                 };
-                if !distance.is_finite() || distance > f64::from(cfg.speed) || cost > state.distance
-                {
-                    return Err(self.reject(state, ctx, Violation::Movement));
+                if cost > state.distance {
+                    return Err(self.flag(state, ctx, Violation::Movement));
                 }
                 state.distance -= cost;
             }
             _ => {
-                if now < state.next_interaction {
-                    return Err(self.reject(state, ctx, Violation::Cooldown));
+                if state.cooldown != 0 {
+                    return Err(self.flag(state, ctx, Violation::Cooldown));
                 }
-                state.next_interaction = now.saturating_add(u64::from(cfg.cooldown));
+                state.cooldown = cfg.cooldown;
             }
         }
-        if cfg.mode != Mode::Disabled {
-            for index in 0..self.rules.len() {
-                let points = (self.rules[index])(&ctx);
-                if points != 0 {
-                    self.record(state, ctx, Violation::Rule(index as u8), points);
-                }
-            }
+        if !self.rules.is_empty() && cfg.mode != Mode::Disabled {
+            self.evaluate_rules(state, ctx);
         }
         Ok(())
+    }
+
+    #[cold]
+    fn evaluate_rules(&mut self, state: &mut ActionState, ctx: Context) {
+        for index in 0..self.rules.len() {
+            let points = match self.rules[index] {
+                Rule::Input(f) => f(&ctx),
+                Rule::History(f) => f(&ctx, state),
+            };
+            if points != 0 {
+                self.record(state, ctx, Violation::Rule(index as u8), points);
+            }
+        }
     }
 }
 
@@ -533,7 +671,8 @@ impl EngineState {
             .actions
             .get_mut(&ctx.intent.player)
             .expect("checked actor");
-        self.integrity.reject(state, ctx, reason)
+        self.integrity.flag(state, ctx, reason);
+        ComfortError::forbidden("gameplay intent rejected")
     }
 
     /// Give tradeable items to a nearby player under exclusive simulation access.
@@ -597,7 +736,7 @@ impl EngineState {
         if p.session_id != session || state.account.is_some() || principal.account_id.get() == 0 {
             return Err(ComfortError::forbidden("invalid account binding"));
         }
-        state.account = Some(principal.account_id);
+        state.account = NonZeroU64::new(principal.account_id.get());
         Ok(())
     }
 
@@ -627,7 +766,12 @@ impl EngineState {
     ) -> ComfortResult<Payment> {
         let ctx = self.interaction(intent, Action::Pay(amount))?;
         let source = principal.account_id;
-        if self.actions.get(&intent.player).and_then(|s| s.account) != Some(source)
+        if self
+            .actions
+            .get(&intent.player)
+            .and_then(|s| s.account)
+            .map(NonZeroU64::get)
+            != Some(source.get())
             || principal.expires_at_ms <= now_ms
             || principal.require(Permission::GameplayTrade).is_err()
             || target == source
@@ -642,5 +786,43 @@ impl EngineState {
             amount,
             key,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ComfortEngine;
+
+    #[test]
+    fn slot_budget_page_reclamation_and_zero_history_allocation() {
+        assert!(size_of::<ActionState>() <= 48);
+        assert!(size_of::<Slot>() <= 56);
+        let mut engine = ComfortEngine::new(Default::default()).unwrap();
+        let s = engine.state_mut();
+        let world = comfort_core::WorldId::parse("LOBBY").unwrap();
+        let mut players = Vec::with_capacity(PAGE + 1);
+        for id in 1..=PAGE + 1 {
+            players.push(
+                s.spawn_player(SessionId::new(id as u64).unwrap(), world.clone(), 1., 1.)
+                    .unwrap(),
+            );
+        }
+        assert_eq!(s.actions.pages.len(), 2);
+        for &id in &players[..PAGE] {
+            s.despawn_player(id).unwrap();
+        }
+        assert!(s.actions.pages[0].slots.is_empty());
+        assert_eq!(s.actions.pages[1].live, 1);
+        s.integrity = Integrity::with_history(Default::default(), 0).unwrap();
+        let last = players[PAGE];
+        let session = s.players[&last].session_id;
+        for seq in 0..1000 {
+            assert!(s.move_intent(session, last, seq, 100., 0.).is_err());
+        }
+        assert_eq!(s.integrity.events.capacity(), 0);
+        s.despawn_player(last).unwrap();
+        assert!(s.actions.pages.iter().all(|page| page.slots.is_empty()));
+        assert!(s.actions.overflow.is_empty());
     }
 }

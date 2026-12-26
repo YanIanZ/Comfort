@@ -223,11 +223,15 @@ async fn play(
     };
     // Unit-vector controls are clamped per axis. Charge a full step even for
     // short moves so sending extra packets cannot accelerate axial movement.
-    let mut guard = Integrity::new(IntegrityConfig {
-        speed: 0.71,
-        fixed_step: true,
-        ..IntegrityConfig::default()
-    })?;
+    // No event consumer lives in the socket task. Retain only bounded counters.
+    let mut guard = Integrity::with_history(
+        IntegrityConfig {
+            speed: 0.71,
+            fixed_step: true,
+            ..IntegrityConfig::default()
+        },
+        0,
+    )?;
     let mut actions = ActionState::default();
     let owner = SessionId::new(u64::from(id)).expect("nonzero handshake ID");
     let entity = PlayerId::new(u64::from(id)).expect("nonzero handshake ID");
@@ -258,7 +262,7 @@ async fn play(
         }
         let mut admit = |action| {
             guard
-                .check(
+                .inspect(
                     &mut actions,
                     owner,
                     Context {

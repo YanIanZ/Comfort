@@ -13,6 +13,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   LoadLab and the web preview validate gameplay. Browser movement and chat now
   require increasing sequence numbers. See [SDK integration](docs/src/integrity.md).
 
+### Changed
+
+- Compact Comfort Integrity player records and reclaim empty blocks on despawn.
+  Add state-aware scoring rules, typed rejection reasons and configurable event
+  history. The browser preview keeps counters without a per-socket event queue.
+
 ### Fixed
 
 - Preserve 256-slot inventory capacity and avoid allocating empty slots on failed deposits.

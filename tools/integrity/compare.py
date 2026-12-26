@@ -11,10 +11,11 @@ from threading import Barrier
 
 ROOT = Path(__file__).resolve().parents[2]
 BASE = "14b15264301b8e79d8c22a4cdcb5ae3de5be501f"
+PREVIOUS = "f28723eb511c4379070fd9db729f496ea67d9974"
 TIERS = (5000, 10000, 20000)
 
 
-def build(stage, guarded, quick=False):
+def build(stage, guarded, quick=False, previous=False):
     """Stage engine, replay helper and the movement call in the guarded arm."""
     engine = stage / "crates/comfort-engine"
     fixture = engine / "examples/integrity_qualification.rs"
@@ -23,11 +24,12 @@ def build(stage, guarded, quick=False):
     if quick:
         source = source.replace("WARMUP: usize = 100;", "WARMUP: usize = 20;")
         source = source.replace("TICKS: usize = 2000;", "TICKS: usize = 200;")
-    if guarded:
+    if guarded and not previous:
         shutil.rmtree(engine / "src")
         shutil.copytree(ROOT / "crates/comfort-engine/src", engine / "src", copy_function=shutil.copy)
         replay = Path("crates/comfort-security/src/shield.rs")
         shutil.copy(ROOT / replay, stage / replay)
+    if guarded:
         old = "state.move_player(player, dx, 0.0)?"
         if source.count(old) != 1:
             raise RuntimeError("fixture movement call changed")
@@ -38,7 +40,7 @@ def build(stage, guarded, quick=False):
          "--example", fixture.stem],
         cwd=stage, env=dict(os.environ, CARGO_TARGET_DIR=str(stage / "target")), check=True,
     )
-    binary = stage / ("integrity" if guarded else "baseline")
+    binary = stage / ("previous" if previous else "integrity" if guarded else "baseline")
     shutil.copy2(stage / "target/release/examples" / fixture.stem, binary)
     return binary
 
@@ -86,6 +88,22 @@ def run(binary, clients, barrier=None):
     return row
 
 
+def compare_compact(binaries, rounds, concurrent):
+    """Rotate the three builds, optionally aligning their post-warmup samples."""
+    for clients in TIERS:
+        for i in range(rounds):
+            order = binaries[i % 3:] + binaries[:i % 3]
+            if concurrent:
+                gate = Barrier(len(order))
+                with ThreadPoolExecutor(max_workers=len(order)) as pool:
+                    jobs = [pool.submit(run, arm, clients, gate) for arm in order]
+                    for job in jobs:
+                        job.result()
+            else:
+                for arm in order:
+                    run(arm, clients)
+
+
 def shared_window(binaries):
     """Start both arms of each tier together after warmup on a contended host."""
     with ThreadPoolExecutor(max_workers=2 * len(TIERS)) as pool:
@@ -116,6 +134,8 @@ if __name__ == "__main__":
                         help="one screening pair, 20 warmup and 200 measured ticks")
     parser.add_argument("--shared-window", action="store_true",
                         help="one concurrent pair per tier, all tiers in parallel")
+    parser.add_argument("--compare-compact", action="store_true",
+                        help="rotate baseline, f28723e and candidate for each tier")
     args = parser.parse_args()
     quick = args.quick
     with tempfile.TemporaryDirectory() as tmp:
@@ -123,9 +143,19 @@ if __name__ == "__main__":
         archive = path / "baseline.tar"
         subprocess.run(["git", "archive", "-o", archive, BASE], cwd=ROOT, check=True)
         subprocess.run(["tar", "-xf", archive], cwd=path, check=True)
-        binaries = [build(path, False, quick), build(path, True, quick)]
+        binaries = [build(path, False, quick)]
+        if args.compare_compact:
+            subprocess.run(["git", "archive", "-o", archive, PREVIOUS,
+                            "crates/comfort-engine/src", "crates/comfort-security/src/shield.rs"],
+                           cwd=ROOT, check=True)
+            # Refresh mtimes so Cargo rebuilds both crates after the baseline.
+            subprocess.run(["tar", "-xmf", archive], cwd=path, check=True)
+            binaries.append(build(path, True, quick, previous=True))
+        binaries.append(build(path, True, quick))
         print("clients arm intents rejected CPU_s p50_us p95_us p99_us RSS_MiB", flush=True)
-        if args.shared_window:
+        if args.compare_compact:
+            compare_compact(binaries, 1 if quick else 3, args.shared_window)
+        elif args.shared_window:
             shared_window(binaries)
         else:
             compare(binaries, 1 if quick else 3)

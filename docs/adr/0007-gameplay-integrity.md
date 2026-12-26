@@ -14,7 +14,11 @@ A connected client may forge an actor or session field, submit non-finite or exc
 
 ## Decision
 
-Use one engine-owned action record per spawned player, removed with the entity. Preserve the public player struct. Index a lazily grown slot array by server player ID, capped at the connection limit rounded up to a power of two or 65,536, whichever is smaller. Compare the complete ID before access. Live collisions use a separate map bounded by admitted players. This avoids a second hash lookup on the usual path without recycling an older player’s action history. Reuse Shield's replay window with strict ordering for state-changing messages. Keep mandatory validation independent of optional scores. Bound per-tick work, history, custom rule count, counters, movement credit and hold duration. No automation can permanently ban a player. No extra dependency, storage service or client inspection is required.
+Use one engine-owned action record per spawned player, removed with the entity. Preserve the public player struct. Index a lazily grown slot array by server player ID, capped at the connection limit rounded up to a power of two or 65,536, whichever is smaller. Compare the complete ID before access. Live collisions use a separate map bounded by admitted players. This avoids a second hash lookup on the usual path without recycling an older player’s action history. Use the same ordered sequence check as Shield, without keeping the unordered datagram bitmap for gameplay. Keep mandatory validation independent of optional scores. Bound per-tick work, history, custom rule count, counters, movement credit and hold duration. No automation can permanently ban a player. No extra dependency, storage service or client inspection is required.
+
+## Compact storage revision, 2026-12-27
+
+Allocate up to 256 slots per block on demand and release empty blocks. Store the account binding using the existing nonzero ID invariant. Cooldown and hold counters count down from their validated limits with saturating arithmetic. Sequence numbers and tick timestamps stay 64-bit. The guard still rejects stale input, overspeed, invalid ownership and exhausted limits in every mode. The web sandbox retains counters but omits the per-socket FIFO because it has no event consumer. Trusted servers can read the charged counters in a custom rule without retaining client packets.
 
 ## Consequences
 
