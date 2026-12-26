@@ -3,7 +3,7 @@ use comfort::prelude::{ComfortError, ComfortResult};
 use std::time::Duration;
 
 pub(super) struct Histogram {
-    bins: Vec<u32>,
+    bins: Vec<u64>,
     pub count: u64,
 }
 
@@ -28,7 +28,7 @@ impl Histogram {
         let rank = (self.count * per_mille).div_ceil(1000);
         let mut seen = 0;
         for (us, count) in self.bins.iter().enumerate() {
-            seen += u64::from(*count);
+            seen += *count;
             if seen >= rank {
                 return (us.min(40_000) + us.saturating_sub(40_000) * 100) as u64;
             }

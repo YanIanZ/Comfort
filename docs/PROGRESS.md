@@ -63,3 +63,7 @@ Owner approval is required before public push or merge.
 ### M4 listener and player lifecycle
 
 Opt-in TCP authentication deadline covers reads, blocked writes and attempts to authenticate after the deadline. The existing listener interface remains available for non-game transports. Opt-in departure tracking reserves one admission slot per pending authenticated player until the game drains it. This bounds cleanup even if simulation stops. Applications verify session ownership before despawn. Tests include late marks after valid frames, idle reap, queue saturation and quota recovery.
+
+## M1 independent LoadLab processes
+
+The server and generator binaries share the existing codec and TransportHub. The server provisions one-use synthetic tickets with AuthGuardVault. Each authenticated participant receives a common future measurement window. Reports separate scheduling lag, join latency, per-process resources, tick time, replies and errors. The Python runner verifies the aggregate counters, retains failures and collects Linux scheduler counters. The older SQLite combined harness remains available. Windows synchronization uses a disposable detached worktree.

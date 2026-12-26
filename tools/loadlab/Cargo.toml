@@ -1,5 +1,6 @@
 [package]
 name = "comfort-loadlab"
+default-run = "comfort-loadlab"
 description = "Isolated loopback qualification driver for Comfort Framework"
 version.workspace = true
 edition.workspace = true
@@ -15,3 +16,4 @@ workspace = true
 comfort = { workspace = true, features = ["minimal", "sqlite"] }
 bytes.workspace = true
 tokio.workspace = true
+serde_json.workspace = true

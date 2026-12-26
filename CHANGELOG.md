@@ -12,6 +12,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Performance and qualification
 
+- Add separate LoadLab server and generator executables with one-use authentication, measured cohort holds, configurable mixed payloads, reconnection and machine-readable reports.
+
 - Wake TCP writers when outbound data arrives, reuse bounded socket buffers and retain the 128-connection listen backlog. Reject overlapping TCP endpoints until the old connection releases its identity.
 - Avoid full player-map scans below the per-world budget and redundant spatial bucket scans on entry.
 - Add experimental LoadLab tiers above 5,000 through 20,000, per-client reply checks, a full-cohort hold clock, bounded latency histograms and Linux process CPU deltas. Report incomplete runs as failures.
