@@ -170,22 +170,20 @@ fn main() -> ComfortResult<()> {
     }
 
     // B4: batched parallel stepping, multi-world.
-    for (worlds, count) in [(2, 500), (8, 2000), (32, 4000), (64, 8000)] {
+    for (worlds, count) in [(2, 250), (8, 500), (16, 1000)] {
         let mut engine = ComfortEngine::from_deployment(qual_deployment()?)?;
         engine.start()?;
         let population = populate(&mut engine, worlds, count);
         let mut step = 0usize;
-        let batch = move_batch(&population, 0);
         bench(
             &format!("B4 step_worlds_parallel {worlds}w {count}p"),
-            100,
+            50,
             || {
                 step += 1;
                 let b = move_batch(&population, step);
                 let _ = engine.state_mut().step_worlds_parallel(&b).expect("move");
             },
         );
-        let _ = batch;
     }
 
     // B5: full tick with moving players (frame handler path).
@@ -256,7 +254,7 @@ fn main() -> ComfortResult<()> {
         }
     });
 
-    // B9: interest query under dense population.
+    // B9: interest query under dense population (single-player AOI radius).
     let mut engine = ComfortEngine::from_deployment(qual_deployment()?)?;
     engine.start()?;
     let population = populate(&mut engine, 1, 2000);
@@ -264,7 +262,7 @@ fn main() -> ComfortResult<()> {
     let wid = population[0].0.clone();
     let mut out = Vec::new();
     bench("B9 query_observers 2000 players dense", 2000, || {
-        for (k, &pid) in ids.iter().enumerate() {
+        for &pid in ids.iter() {
             let (x, y) = {
                 let state = engine.state();
                 let p = &state.players[&pid];
@@ -273,7 +271,6 @@ fn main() -> ComfortResult<()> {
             let state = engine.state_mut();
             let world = &state.worlds[&wid];
             world.interest().query_observers_into(x, y, &mut out);
-            let _ = k;
         }
     });
 

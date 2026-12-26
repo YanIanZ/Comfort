@@ -2,8 +2,6 @@
 use comfort_core::config::ComfortConfig;
 use libfuzzer_sys::fuzz_target;
 
-/// Fuzzes TOML configuration parsing: arbitrary bytes as UTF-8 TOML must
-/// never panic and must either parse+validate or return an error.
 fuzz_target!(|data: &[u8]| {
     let text = match std::str::from_utf8(data) {
         Ok(text) => text,

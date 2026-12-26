@@ -40,7 +40,9 @@ pub use gameplay::{
     EventBus, GameEvent, QuestDefinition, QuestTracker, ScheduledActivity,
 };
 pub use inventory::{Inventory, ItemDef, ItemRegistry, ItemStack};
-pub use runtime::{ComfortEngine, EngineState, PlayerEntity, TickReport};
+pub use runtime::{
+    ComfortEngine, EngineDiagnostics, EnginePhase, EngineState, PlayerEntity, TickReport,
+};
 pub use world::{
     filter_entities_within_radius_soa, filter_entities_within_radius_soa_into, Aabb2D, Chunk,
     SpatialInterestGrid, TileCell, TileFlags, WorldInstance,

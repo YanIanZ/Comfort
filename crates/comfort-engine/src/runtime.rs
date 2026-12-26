@@ -53,6 +53,56 @@ pub struct TickReport {
 pub type FrameHandlerFn =
     Box<dyn FnMut(&mut EngineState, SessionEnvelope) -> ComfortResult<()> + Send + Sync + 'static>;
 
+/// Explicit runtime lifecycle phase of a [`ComfortEngine`].
+///
+/// Transitions are deterministic:
+/// `Created -> Starting -> Running -> Stopping -> Stopped`.
+/// A failed start rolls back to `Created`; a failed stop still reaches `Stopped`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EnginePhase {
+    /// Constructed and configured, modules not yet initialized.
+    Created,
+    /// Modules are being initialized and started.
+    Starting,
+    /// Tick loop may run; modules are `Running`.
+    Running,
+    /// Reverse-order module shutdown in progress.
+    Stopping,
+    /// Shutdown completed; no further ticks are accepted until a new engine is built.
+    Stopped,
+}
+
+/// Snapshot of framework diagnostics for health reporting and operational visibility.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EngineDiagnostics {
+    /// Current lifecycle phase.
+    pub phase: EnginePhase,
+    /// Configured server name.
+    pub server_name: String,
+    /// Current simulation tick.
+    pub tick: TickNumber,
+    /// Number of registered modules.
+    pub modules_registered: usize,
+    /// Number of resources in the instance-owned typed registry.
+    pub registry_resources: usize,
+    /// Active transport sessions.
+    pub active_sessions: usize,
+    /// Authenticated transport sessions.
+    pub authenticated_sessions: usize,
+    /// Total sessions accepted over the engine lifetime.
+    pub accepted_sessions_total: u64,
+    /// Total connection attempts rejected by quotas or admission.
+    pub rejected_sessions_total: u64,
+    /// Bytes currently charged to the shared transport frame queues.
+    pub queued_frame_bytes: usize,
+    /// Loaded worlds.
+    pub worlds_loaded: usize,
+    /// Live players.
+    pub players_online: usize,
+    /// Readiness flag matching [`SentinelMetrics::is_ready`] and [`EnginePhase::Running`].
+    pub ready: bool,
+}
+
 /// Upper bound on worker threads used by parallel world stepping (A2).
 const MAX_PARALLEL_WORKERS: usize = 8;
 /// Minimum batch size before paying parallel dispatch overhead (A2).
@@ -419,7 +469,7 @@ pub struct ComfortEngine {
     frame_handler: Option<FrameHandlerFn>,
     inbound_scratch: Vec<SessionEnvelope>,
     activity_transitions_scratch: Vec<(ActivityId, ActivityPhase)>,
-    started: bool,
+    phase: EnginePhase,
 }
 
 impl std::fmt::Debug for ComfortEngine {
@@ -427,7 +477,7 @@ impl std::fmt::Debug for ComfortEngine {
         f.debug_struct("ComfortEngine")
             .field("server_name", &self.state.config.server_name)
             .field("tick", &self.state.current_tick)
-            .field("started", &self.started)
+            .field("phase", &self.phase)
             .finish()
     }
 }
@@ -501,7 +551,7 @@ impl ComfortEngine {
             frame_handler: None,
             inbound_scratch: Vec::new(),
             activity_transitions_scratch: Vec::new(),
-            started: false,
+            phase: EnginePhase::Created,
         })
     }
 
@@ -553,13 +603,76 @@ impl ComfortEngine {
         self.shutdown.clone()
     }
 
+    /// Current explicit lifecycle phase.
+    pub const fn phase(&self) -> EnginePhase {
+        self.phase
+    }
+
+    /// Returns `true` only while the engine is in [`EnginePhase::Running`].
+    pub const fn is_running(&self) -> bool {
+        matches!(self.phase, EnginePhase::Running)
+    }
+
+    /// Returns `true` once shutdown has reached [`EnginePhase::Stopped`].
+    pub const fn is_stopped(&self) -> bool {
+        matches!(self.phase, EnginePhase::Stopped)
+    }
+
+    /// Consistent snapshot of lifecycle, resource, and transport state for health reporting.
+    pub fn diagnostics(&self) -> EngineDiagnostics {
+        let t_metrics = self.transport.metrics();
+        EngineDiagnostics {
+            phase: self.phase,
+            server_name: self.state.config.server_name.clone(),
+            tick: self.state.current_tick,
+            modules_registered: self.modules.len(),
+            registry_resources: self.state.registry.len(),
+            active_sessions: t_metrics.active_sessions,
+            authenticated_sessions: t_metrics.authenticated_sessions,
+            accepted_sessions_total: t_metrics.accepted_total,
+            rejected_sessions_total: t_metrics.rejected_quota_total,
+            queued_frame_bytes: self.transport.queued_frame_bytes(),
+            worlds_loaded: self.state.worlds.len(),
+            players_online: self.state.players.len(),
+            ready: matches!(self.phase, EnginePhase::Running),
+        }
+    }
+
     /// Initializes and starts all registered modules in topological dependency order.
+    ///
+    /// Calling `start` while already running is a no-op. If any module fails to
+    /// initialize or start, previously started modules are stopped in reverse
+    /// order and the engine returns to [`EnginePhase::Created`].
     pub fn start(&mut self) -> ComfortResult<()> {
-        if self.started {
+        if matches!(self.phase, EnginePhase::Running) {
             return Ok(());
         }
-        self.modules.init_and_start(&mut self.state.registry)?;
-        self.started = true;
+        if matches!(self.phase, EnginePhase::Stopping | EnginePhase::Stopped) {
+            return Err(ComfortError::shutdown(
+                "engine cannot start after shutdown began",
+            ));
+        }
+        if matches!(self.phase, EnginePhase::Starting) {
+            return Err(ComfortError::internal("engine start is not re-entrant"));
+        }
+        self.phase = EnginePhase::Starting;
+        if let Err(err) = self.modules.init_and_start(&mut self.state.registry) {
+            // ModuleManager already rolled back started modules; return to a clean phase.
+            self.phase = EnginePhase::Created;
+            self.metrics.set_ready(false);
+            self.logger.log(
+                0,
+                LogLevel::Error,
+                "engine",
+                "Comfort Engine start failed",
+                &[
+                    ("server", &self.state.config.server_name),
+                    ("error", err.code()),
+                ],
+            );
+            return Err(err);
+        }
+        self.phase = EnginePhase::Running;
         self.metrics.set_ready(true);
         self.logger.log(
             0,
@@ -577,8 +690,13 @@ impl ComfortEngine {
     /// 3. Advances scheduled activities and registered modules
     /// 4. Records tick duration metrics in Sentinel
     pub fn step_tick(&mut self, now_ms: u64) -> ComfortResult<TickReport> {
-        if !self.started {
+        if matches!(self.phase, EnginePhase::Created) {
             self.start()?;
+        }
+        if !matches!(self.phase, EnginePhase::Running) {
+            return Err(ComfortError::shutdown(
+                "engine is not running; step_tick rejected",
+            ));
         }
         let t0 = Instant::now();
         let tick = self.state.current_tick;
@@ -673,12 +791,21 @@ impl ComfortEngine {
 
     /// Stops all modules in reverse dependency order and marks readiness `false`.
     pub fn shutdown(&mut self) -> ComfortResult<()> {
+        if matches!(self.phase, EnginePhase::Stopped) {
+            return Ok(());
+        }
+        self.phase = EnginePhase::Stopping;
         self.metrics.set_ready(false);
         self.shutdown.trigger();
-        if self.started {
-            self.started = false;
-            self.modules.stop_all(&mut self.state.registry)?;
-        }
-        Ok(())
+        let result = self.modules.stop_all(&mut self.state.registry);
+        self.phase = EnginePhase::Stopped;
+        self.logger.log(
+            0,
+            LogLevel::Info,
+            "engine",
+            "Comfort Engine stopped",
+            &[("server", &self.state.config.server_name)],
+        );
+        result
     }
 }

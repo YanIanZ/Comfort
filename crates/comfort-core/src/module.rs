@@ -228,6 +228,12 @@ impl ModuleManager {
     }
 
     /// Initializes and starts all registered modules in topological dependency order.
+    ///
+    /// Failure atomicity: if a module's `on_init` or `on_start` returns an error, every
+    /// module that already reached `Initialized` or `Running` is stopped in reverse
+    /// dependency order before the original error is returned. The failed module is
+    /// marked `Stopped` so a retry starts from a clean slate instead of assuming
+    /// half-initialized state.
     pub fn init_and_start(&mut self, registry: &mut TypedRegistry) -> ComfortResult<()> {
         if self.order.len() != self.entries.len() {
             self.resolve_order()?;
@@ -235,17 +241,44 @@ impl ModuleManager {
         let order = self.order.clone();
         for &idx in &order {
             if self.entries[idx].state == ModuleState::Registered {
-                self.entries[idx].module.on_init(registry)?;
+                if let Err(err) = self.entries[idx].module.on_init(registry) {
+                    self.entries[idx].state = ModuleState::Stopped;
+                    let _ = self.stop_all(registry);
+                    return Err(err);
+                }
                 self.entries[idx].state = ModuleState::Initialized;
             }
         }
         for &idx in &order {
             if self.entries[idx].state == ModuleState::Initialized {
-                self.entries[idx].module.on_start(registry)?;
+                if let Err(err) = self.entries[idx].module.on_start(registry) {
+                    self.entries[idx].state = ModuleState::Stopped;
+                    let _ = self.stop_all(registry);
+                    return Err(err);
+                }
                 self.entries[idx].state = ModuleState::Running;
             }
         }
         Ok(())
+    }
+
+    /// Returns `true` when every registered module is `Running`.
+    pub fn all_running(&self) -> bool {
+        !self.entries.is_empty()
+            && self
+                .entries
+                .iter()
+                .all(|entry| entry.state == ModuleState::Running)
+    }
+
+    /// Number of registered modules in any lifecycle state.
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// True when no modules are registered.
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
     }
 
     /// Advances all running modules by one authoritative simulation tick without heap allocation.

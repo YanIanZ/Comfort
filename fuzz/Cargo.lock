@@ -209,9 +209,12 @@ dependencies = [
  "bytes",
  "comfort-adapter-enet",
  "comfort-adapter-http",
+ "comfort-core",
  "comfort-net",
+ "comfort-protocol",
  "comfort-security",
  "libfuzzer-sys",
+ "toml",
 ]
 
 [[package]]
@@ -222,6 +225,14 @@ dependencies = [
  "comfort-core",
  "smallvec",
  "tokio",
+]
+
+[[package]]
+name = "comfort-protocol"
+version = "1.2.0-rc.1"
+dependencies = [
+ "bytes",
+ "comfort-core",
 ]
 
 [[package]]
