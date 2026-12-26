@@ -400,6 +400,7 @@ dependencies = [
  "comfort-security",
  "comfort-storage",
  "comfort-testkit",
+ "proptest",
  "serde",
  "serde_json",
  "slotmap",

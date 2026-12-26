@@ -25,3 +25,4 @@ tokio.workspace = true
 
 [dev-dependencies]
 comfort-testkit.workspace = true
+proptest = "1.12.0"
