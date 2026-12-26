@@ -30,6 +30,7 @@
 //! ```
 
 pub mod gameplay;
+pub mod integrity;
 pub mod inventory;
 pub mod runtime;
 pub mod world;

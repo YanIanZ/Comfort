@@ -14,6 +14,7 @@
 - [Software Design Document](SDD.md)
 - [Modules, Lifecycle & Typed Registry](engine.md)
 - [Worlds, Spatial Interest, Inventory & Collision](worlds.md)
+- [Comfort Integrity](integrity.md)
 - [Commands, Dialogs, Events, Quests & Scripting](scripting.md)
 
 # Web Development

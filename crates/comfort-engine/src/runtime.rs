@@ -17,6 +17,7 @@ use comfort_security::shield::ShieldEngine;
 use crate::gameplay::{
     ActivityPhase, CommandRouter, EventBus, GameEvent, QuestTracker, ScheduledActivity,
 };
+use crate::integrity::{Action, ActionTable, Context, Integrity, Intent};
 use crate::inventory::{Inventory, ItemRegistry};
 use crate::world::{Aabb2D, WorldInstance};
 
@@ -82,6 +83,9 @@ pub struct EngineState {
     pub quests: QuestTracker,
     /// Active scheduled world/server activities.
     pub activities: Vec<ScheduledActivity>,
+    /// Gameplay policy and bounded violation history.
+    pub integrity: Integrity,
+    pub(crate) actions: ActionTable,
     next_player_raw: u64,
     resource_budget: ResourceBudgetConfig,
 }
@@ -141,6 +145,7 @@ impl EngineState {
         }
         world.interest_mut().upsert_player(id, body.x, body.y);
 
+        self.actions.spawn(id, &self.players);
         self.players.insert(
             id,
             PlayerEntity {
@@ -158,37 +163,141 @@ impl EngineState {
         Ok(id)
     }
 
-    /// Moves `player_id` by `(dx, dy)` using swept AABB collision and updates the spatial interest grid.
+    /// Removes a player, including their spatial entry, replay and score state.
+    pub fn despawn_player(&mut self, player: PlayerId) -> Option<PlayerEntity> {
+        self.actions.remove(&player);
+        let entity = self.players.remove(&player)?;
+        if let Some(world) = self.worlds.get_mut(&entity.world_id) {
+            world.interest_mut().remove_player(player);
+        }
+        Some(entity)
+    }
+
+    /// Handles an untrusted displacement using the transport session and server tick.
+    /// Returns the authoritative correction and collision flag.
+    ///
+    /// ```
+    /// use comfort_engine::ComfortEngine;
+    /// use comfort_core::{SessionId, WorldId};
+    /// let mut engine = ComfortEngine::new(Default::default())?;
+    /// let s = SessionId::new(1).unwrap();
+    /// let state = engine.state_mut();
+    /// let p = state.spawn_player(s, WorldId::parse("HUB")?, 2., 2.)?;
+    /// state.move_intent(s, p, 1, 0.25, 0.)?;
+    /// assert!(state.move_intent(s, p, 1, 0.25, 0.).is_err());
+    /// # Ok::<(), comfort_core::ComfortError>(())
+    /// ```
+    pub fn move_intent(
+        &mut self,
+        session: SessionId,
+        player: PlayerId,
+        sequence: u64,
+        dx: f32,
+        dy: f32,
+    ) -> ComfortResult<(Aabb2D, bool)> {
+        self.apply_move(
+            player,
+            dx,
+            dy,
+            Some(Intent {
+                session,
+                player,
+                sequence,
+            }),
+        )
+    }
+
+    /// Trusted simulation movement (e.g. knockback). For client input use [Self::move_intent].
     pub fn move_player(
         &mut self,
         player_id: PlayerId,
         dx: f32,
         dy: f32,
     ) -> ComfortResult<(Aabb2D, bool)> {
+        self.apply_move(player_id, dx, dy, None)
+    }
+
+    #[inline]
+    fn apply_move(
+        &mut self,
+        player_id: PlayerId,
+        dx: f32,
+        dy: f32,
+        intent: Option<Intent>,
+    ) -> ComfortResult<(Aabb2D, bool)> {
         let p = self
             .players
             .get_mut(&player_id)
             .ok_or_else(|| ComfortError::not_found("player not found"))?;
-        let world_id = p.world_id.clone();
+        if let Some(intent) = intent {
+            self.integrity.check(
+                self.actions
+                    .get_mut(&player_id)
+                    .ok_or_else(|| ComfortError::forbidden("unregistered player"))?,
+                p.session_id,
+                Context {
+                    intent,
+                    tick: self.current_tick,
+                    action: Action::Move(dx, dy),
+                    position: (p.body.x, p.body.y),
+                },
+            )?;
+        }
         let world = self
             .worlds
-            .get_mut(&world_id)
+            .get_mut(&p.world_id)
             .ok_or_else(|| ComfortError::not_found("world not loaded"))?;
-        let (new_body, collided) = world.move_and_collide(p.body, dx, dy)?;
-        p.body = new_body;
-        world
-            .interest_mut()
-            .upsert_player(player_id, new_body.x, new_body.y);
-        let _ = self.events.publish(GameEvent::PlayerMoved {
-            player_id,
-            world_id,
-            x: new_body.x,
-            y: new_body.y,
-        });
-        Ok((new_body, collided))
+        let (body, hit) = world.move_and_collide(p.body, dx, dy)?;
+        Self::commit_position(p, world, &mut self.events, body);
+        Ok((body, hit))
     }
 
-    /// Executes batched movement & spatial-interest updates across multiple independent worlds in
+    fn commit_position(
+        p: &mut PlayerEntity,
+        world: &mut WorldInstance,
+        events: &mut EventBus,
+        body: Aabb2D,
+    ) {
+        p.body = body;
+        world.interest_mut().upsert_player(p.id, body.x, body.y);
+        let _ = events.publish(GameEvent::PlayerMoved {
+            player_id: p.id,
+            world_id: p.world_id.clone(),
+            x: body.x,
+            y: body.y,
+        });
+    }
+
+    /// Server-only teleport or respawn. Preserve all replay and action budgets.
+    /// Never pass through a destination supplied by an untrusted client.
+    ///
+    /// ```
+    /// # use comfort_engine::ComfortEngine;
+    /// # use comfort_core::{SessionId, WorldId};
+    /// # let mut engine = ComfortEngine::new(Default::default())?;
+    /// # let state = engine.state_mut();
+    /// # let p = state.spawn_player(SessionId::new(1).unwrap(), WorldId::parse("HUB")?, 2., 2.)?;
+    /// state.teleport_player(p, 10., 10.)?;
+    /// # Ok::<(), comfort_core::ComfortError>(())
+    /// ```
+    pub fn teleport_player(&mut self, player: PlayerId, x: f32, y: f32) -> ComfortResult<()> {
+        let p = self
+            .players
+            .get_mut(&player)
+            .ok_or_else(|| ComfortError::not_found("player not found"))?;
+        let world = self
+            .worlds
+            .get_mut(&p.world_id)
+            .ok_or_else(|| ComfortError::not_found("world not loaded"))?;
+        let body = Aabb2D::new(x, y, p.body.width, p.body.height)?;
+        if world.intersects_solid(body) {
+            return Err(ComfortError::validation("invalid teleport destination"));
+        }
+        Self::commit_position(p, world, &mut self.events, body);
+        Ok(())
+    }
+
+    /// Executes trusted simulation movement (never raw network input) & spatial-interest updates across multiple independent worlds in
     /// parallel using scoped worker threads, committing entity positions and `PlayerMoved` events
     /// in deterministic caller input order. Invalid batches leave the world state unchanged.
     pub fn step_worlds_parallel(
@@ -336,6 +445,7 @@ impl ComfortEngine {
 
         Ok(Self {
             state: EngineState {
+                actions: ActionTable::new(config.transport.max_connections),
                 config,
                 current_tick: TickNumber(0),
                 registry: TypedRegistry::new(),
@@ -346,6 +456,7 @@ impl ComfortEngine {
                 events: EventBus::new(8192),
                 quests: QuestTracker::new(),
                 activities: Vec::new(),
+                integrity: Integrity::default(),
                 next_player_raw: 1,
                 resource_budget: deployment.resource_budget,
             },

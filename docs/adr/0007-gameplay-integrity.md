@@ -1,0 +1,23 @@
+# ADR 0007 — Server-authoritative gameplay integrity
+
+Status: proposed for 1.2 integration, 2026-12-26.
+
+## Threat model and audit
+
+A connected client may forge an actor or session field, submit non-finite or excessive movement, accelerate through repeated deltas, replay ordered actions or retry a transfer against changed state. A valid transport frame does not authorize a gameplay mutation. The trusted computing base includes the application handler, world simulation, verified principal provider, item registry and ledger. Malicious Rust plugins, compromised hosts and client automation that stays within legal inputs are outside scope.
+
+- Shield, quotas, authentication and gateway validation remain upstream. Raw native frames carry opaque bytes. The engine dispatches fair inbound frames to game code. The only native network movement handler in this tree is LoadLab. Its payload already has a sequence.
+- World sweeps check finite deltas, a 16-tile per-axis sanity limit, solid cells and map boundaries. This alone does not cap cumulative distance across packets. Server simulation and batched movement remain trusted.
+- Inventory already implements exact capacity checks and all-or-nothing transfers. The 256-slot maximum needed a wider capacity field. Quests already guard repeat claims. Dialog submissions and command permissions remain in their existing handlers.
+- Storage already authorizes actors, checks amounts and balances, binds receipt keys to operations and audits settlement. These invariants belong in the ledger. The engine binds the debit source and checks authorization at submission.
+- Browser gameplay runs inside a socket task. Its old client reused sequence zero. Both ends now support ordered movement and chat without changing protocol framing.
+
+## Decision
+
+Use one engine-owned action record per spawned player, removed with the entity. Preserve the public player struct. Index a lazily grown slot array by server player ID, capped at the connection limit rounded up to a power of two or 65,536, whichever is smaller. Compare the complete ID before access. Live collisions use a separate map bounded by admitted players. This avoids a second hash lookup on the usual path without recycling an older player’s action history. Reuse Shield's replay window with strict ordering for state-changing messages. Keep mandatory validation independent of optional scores. Bound per-tick work, history, custom rule count, counters, movement credit and hold duration. No automation can permanently ban a player. No extra dependency, storage service or client inspection is required.
+
+## Consequences
+
+Applications supply authenticated bindings, fresh principals, server clocks, disconnect cleanup and bounded storage dispatch. Direct trusted simulation calls bypass input policy. Adapters must use the intent API. The web sandbox is a loopback preview with no account, inventory or payment protocol. The engine exposes Rust entry points for supported transactions without adding speculative network messages. Rule tuning and tier-specific performance measurements remain release responsibilities.
+
+See [integration and operational guidance](../src/integrity.md).

@@ -205,3 +205,22 @@ async fn invalid_movement_disconnects_only_the_sender() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn stale_and_duplicate_actions_cannot_move_or_broadcast_chat() {
+    with_server(async |addr| {
+        let mut client = Client::join(addr).await;
+        let step = [0.5f32.to_be_bytes(), 0.0f32.to_be_bytes()].concat();
+        client.send(MessageId::PlayerInput, 7, &step).await;
+        client.expect(MessageId::EntityState, 7).await;
+        client.send(MessageId::PlayerInput, 7, &step).await;
+        client.send(MessageId::Chat, 6, b"stale").await;
+        client.send(MessageId::PlayerInput, 8, &step).await;
+        let state = client.expect(MessageId::EntityState, 8).await;
+        assert_eq!(&state.payload[4..8], &17.0f32.to_be_bytes());
+        client.id += 1;
+        client.send(MessageId::PlayerInput, 9, &step).await;
+        client.expect_disconnect().await;
+    })
+    .await;
+}

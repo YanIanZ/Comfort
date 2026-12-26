@@ -185,6 +185,19 @@ impl ReplayWindow {
         }
     }
 
+    /// Accepts only a new high-water mark on an ordered action stream.
+    ///
+    /// ```
+    /// use comfort_security::shield::ReplayWindow;
+    /// let mut window = ReplayWindow::new();
+    /// assert!(window.accept_ordered(10));
+    /// assert!(!window.accept_ordered(9));
+    /// ```
+    #[inline]
+    pub fn accept_ordered(&mut self, seq: u64) -> bool {
+        (!self.initialized || seq > self.highest_seq) && self.accept(seq)
+    }
+
     /// Validates and records `seq`, returning `false` if `seq` is a duplicate or older than the 64-packet window.
     pub fn accept(&mut self, seq: u64) -> bool {
         if !self.initialized {

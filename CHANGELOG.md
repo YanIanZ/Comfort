@@ -6,8 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- Comfort Integrity adds server-side ordered gameplay intents, configurable detection,
+  bounded responses, guarded item transfers and ledger payment authorization.
+  LoadLab and the web preview validate gameplay. Browser movement and chat now
+  require increasing sequence numbers. See [SDK integration](docs/src/integrity.md).
+
 ### Fixed
 
+- Preserve 256-slot inventory capacity and avoid allocating empty slots on failed deposits.
 - Restore the pre-RC.1 `GatewayConfig` struct layout. TOML `gateway.ws_allowed_origins`
   is available via `DeploymentConfig`; pass it to `spawn_gateway_with_limits_and_origins`.
 - Reject malformed and duplicate WebSocket Origin headers without treating them as

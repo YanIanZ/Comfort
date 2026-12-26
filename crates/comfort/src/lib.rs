@@ -72,6 +72,7 @@ pub mod prelude {
         ErrorKind, GatewayLimits, IdempotencyKey, ItemId, LogLevel, Module, PlayerId, QuestId,
         SessionId, SlugId, TickNumber, TypedRegistry, VersionToken, WorldId,
     };
+    pub use comfort_engine::integrity::{Integrity, IntegrityConfig, Intent};
     pub use comfort_engine::{
         Aabb2D, ActivityPhase, ComfortEngine, CommandContext, CommandRouter, DialogSpec,
         EngineState, GameEvent, Inventory, ItemDef, ItemRegistry, QuestDefinition, TileCell,

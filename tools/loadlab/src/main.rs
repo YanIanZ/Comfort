@@ -97,6 +97,20 @@ async fn qualify(
     let mut players = HashMap::with_capacity(clients);
     engine.set_frame_handler(move |state, envelope| {
         let session = envelope.session_id;
+        if players.len() >= clients && !players.contains_key(&session) {
+            hub.with_table(|table| {
+                players.retain(|id, player| {
+                    if table.get(*id).is_some() {
+                        return true;
+                    }
+                    state.despawn_player(*player);
+                    false
+                })
+            });
+            if players.len() >= clients {
+                return Err(ComfortError::limit_exceeded("loadlab player capacity"));
+            }
+        }
         let player = match players.entry(session) {
             std::collections::hash_map::Entry::Occupied(entry) => *entry.get(),
             std::collections::hash_map::Entry::Vacant(entry) => {
@@ -104,17 +118,19 @@ async fn qualify(
             }
         };
         if envelope.frame.channel == 1 {
-            let dx = if envelope
+            let payload: &[u8; 24] = envelope
                 .frame
                 .payload
-                .first()
-                .is_some_and(|byte| byte.is_multiple_of(2))
-            {
+                .as_ref()
+                .try_into()
+                .map_err(|_| ComfortError::validation("invalid loadlab input"))?;
+            let sequence = u64::from_le_bytes(payload[..8].try_into().expect("fixed frame"));
+            let dx = if sequence.is_multiple_of(2) {
                 0.25
             } else {
                 -0.25
             };
-            let _ = state.move_player(player, dx, 0.0)?;
+            state.move_intent(session, player, sequence, dx, 0.0)?;
         }
         hub.send_to(session, envelope.frame)
     });

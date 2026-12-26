@@ -19,6 +19,7 @@ const logEl = document.getElementById("log");
 
 let ws = null;
 let myId = 0;
+let sequence = 0;
 let connected = false;
 let entities = new Map(); // id -> {x, y}
 let input = { dx: 0, dy: 0 };
@@ -91,12 +92,12 @@ function sendInput(dx, dy) {
   const dv = new DataView(buf);
   dv.setFloat32(0, dx);
   dv.setFloat32(4, dy);
-  ws.send(encodeMessage(myId, 0, MSG.PlayerInput, new Uint8Array(buf)));
+  ws.send(encodeMessage(myId, ++sequence, MSG.PlayerInput, new Uint8Array(buf)));
 }
 
 function sendChat(text) {
-  if (!connected || !text) return;
-  ws.send(encodeMessage(myId, 0, MSG.Chat, new TextEncoder().encode(text)));
+  if (!connected || !myId || !text) return;
+  ws.send(encodeMessage(myId, ++sequence, MSG.Chat, new TextEncoder().encode(text)));
 }
 
 function sendPing() {
@@ -105,7 +106,7 @@ function sendPing() {
   const dv = new DataView(buf);
   dv.setFloat64(0, performance.now());
   lastPingSent = performance.now();
-  ws.send(encodeMessage(myId, 0, MSG.Ping, new Uint8Array(buf)));
+  ws.send(encodeMessage(myId, ++sequence, MSG.Ping, new Uint8Array(buf)));
 }
 
 // ---- connection lifecycle ----
@@ -142,6 +143,7 @@ function handleMessage(msg) {
     case MSG.HandshakeAck: {
       if (msg.payload.length < 1) return;
       myId = msg.sessionId;
+      sequence = 0;
       setStatus(true, "connected as #" + myId);
       pingTimer = setInterval(sendPing, 2000);
       sendPing();

@@ -1,4 +1,10 @@
-# Comfort 1.1 progress
+# Comfort Framework progress
+
+## Comfort 1.2 gameplay integrity
+
+See the [integration handoff](../PROGRESS.md) and [SDK guide](../src/integrity.md).
+
+## Comfort 1.1 progress
 
 | Task | Owner | Status | Changed files | Commit reference | Evidence and next action |
 | --- | --- | --- | --- | --- | --- |
