@@ -6,10 +6,6 @@ use comfort_core::{ItemId, SlugId};
 
 use proptest::prelude::*;
 
-fn item_ids() -> impl Strategy<Value = ItemId> {
-    (1u64..=1000).prop_map(|n| ItemId::from_raw_unchecked(n))
-}
-
 fn registries() -> impl Strategy<Value = (ItemRegistry, ItemId, u16)> {
     (1u16..=64).prop_map(|max_stack| {
         let mut registry = ItemRegistry::new();
