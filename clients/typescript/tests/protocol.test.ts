@@ -7,6 +7,7 @@ import {
   decodeEntityState,
   decodeMessage,
   encodeMessage,
+  encodeHandshakePayload,
   encodePlayerInput,
   PROTOCOL_MAGIC,
   PROTOCOL_VERSION,
@@ -75,4 +76,19 @@ test("websocket capability preset is reliable and ordered", () => {
 test("PROTOCOL_MAGIC matches the Rust wire format", () => {
   assert.equal(PROTOCOL_MAGIC, 0x43504700);
   assert.equal(PROTOCOL_VERSION, 1);
+});
+
+test("handshake wire bytes match the golden single-ID frame", () => {
+  const payload = encodeHandshakePayload(WEBSOCKET_CAPS);
+  assert.equal(payload.byteLength, 6);
+  const wire = encodeMessage({
+    sessionId: 0,
+    sequence: 0,
+    messageId: MessageId.Handshake,
+    payload,
+  });
+  const hex = Array.from(wire)
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+  assert.equal(hex, "43504700018000000000000000000008000101330000ea60");
 });

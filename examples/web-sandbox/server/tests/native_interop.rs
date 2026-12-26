@@ -1,6 +1,4 @@
-//! B1 Comfort Web: native-client interoperability test against the browser
-//! gameplay protocol. Verifies that a native comfort-protocol WebSocket client
-//! joins the same authoritative world as browser clients.
+//! In-memory v1 protocol fixtures. The live gateway tests are in loopback_regression.rs.
 
 use bytes::Bytes;
 use comfort_protocol::{GameplayMessage, GameplayProtocol, MessageId, PROTOCOL_VERSION};
@@ -22,9 +20,8 @@ fn encode_frame(msg: &GameplayMessage) -> Bytes {
 }
 
 #[test]
-fn native_client_joins_browser_world() {
+fn native_codec_matches_browser_message_shapes() {
     // This test exercises the protocol layer shared by native and browser clients.
-    // The full gateway round-trip is covered by the web-sandbox smoke test.
     let protocol = GameplayProtocol::default();
 
     // Native handshake, same bytes a browser sends.
@@ -50,13 +47,9 @@ fn native_client_joins_browser_world() {
     assert_eq!(version, PROTOCOL_VERSION);
     assert!(caps.reliable && caps.ordered && !caps.datagram);
 
-    // Server HandshakeAck assigns a session id.
-    let ack_payload = {
-        let mut p = bytes::BytesMut::new();
-        p.extend_from_slice(&(MessageId::HandshakeAck as u16).to_be_bytes());
-        p.extend_from_slice(&[PROTOCOL_VERSION, 0, 0, 0, 0, 0, 0, 0]);
-        p.freeze()
-    };
+    // Server HandshakeAck assigns a session id. The payload is the body only;
+    // encode_frame prepends the message ID exactly once.
+    let ack_payload: Bytes = Bytes::from_static(&[PROTOCOL_VERSION, 0, 0, 0, 0, 0, 0, 0]);
     let ack = GameplayMessage {
         session_id: 1,
         sequence: 0,
@@ -90,4 +83,19 @@ fn native_client_joins_browser_world() {
         decoded_state.payload[3],
     ]);
     assert_eq!(id, 1);
+
+    // Ping/Pong: the server echoes the 8-byte timestamp in a fully framed
+    // Pong whose payload starts with exactly one 0x0021 message ID.
+    let timestamp = 1234.5f64.to_be_bytes();
+    let pong = GameplayMessage {
+        session_id: 1,
+        sequence: 2,
+        message_id: MessageId::Pong,
+        payload: Bytes::from(timestamp.to_vec()),
+    };
+    let pong_wire = encode_frame(&pong);
+    assert_eq!(&pong_wire[16..18], &[0x00, 0x21], "single Pong ID");
+    let decoded_pong = protocol.decode(&pong_wire).expect("decode pong");
+    assert_eq!(decoded_pong.message_id, MessageId::Pong);
+    assert_eq!(&decoded_pong.payload[..], &timestamp[..], "timestamp echo");
 }

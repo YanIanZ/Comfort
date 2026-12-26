@@ -2,6 +2,8 @@
 
 This document defines the component boundaries, invariants, threading model, and security design of **Comfort Framework**. Consequential design choices are recorded in [`docs/adr/`](docs/adr/).
 
+The [Software Design Document](docs/src/SDD.md) traces the native and browser paths through the current implementation and maps design requirements to tests. The pipeline diagram below shows how an application can compose these components.
+
 ## Design Goals
 
 1. **Single Native Binary**: Run simulation, networking, TLS gateway, persistence, and metrics in one OS process without mandatory external brokers or runtimes.

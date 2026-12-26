@@ -1,0 +1,22 @@
+start_utc=2026-12-26T09:09:19+00:00
+command=taskset -c 0-15 ./target/release/comfort-loadlab 10000 10 --loopback-sources
+nofile=65536
+inbound_drops=0 outbound_drops=0 first_error=none
+clients=100 peak_sessions=100 responses=4999 errors=0 admission_rejections=0          elapsed_s=10.20 payload_bytes_per_sec=23528 tick_p99_us=143          sqlite_p99_us=484 peak_rss_kib=5512 peak_cpu_pct=28.0
+inbound_drops=0 outbound_drops=0 first_error=none
+clients=250 peak_sessions=250 responses=12348 errors=0 admission_rejections=0          elapsed_s=10.20 payload_bytes_per_sec=58121 tick_p99_us=342          sqlite_p99_us=473 peak_rss_kib=8216 peak_cpu_pct=36.7
+inbound_drops=0 outbound_drops=0 first_error=none
+clients=500 peak_sessions=500 responses=24395 errors=0 admission_rejections=0          elapsed_s=10.20 payload_bytes_per_sec=114818 tick_p99_us=748          sqlite_p99_us=534 peak_rss_kib=13100 peak_cpu_pct=54.2
+inbound_drops=0 outbound_drops=0 first_error=none
+clients=1000 peak_sessions=1000 responses=47487 errors=0 admission_rejections=0          elapsed_s=10.20 payload_bytes_per_sec=223510 tick_p99_us=1321          sqlite_p99_us=502 peak_rss_kib=21880 peak_cpu_pct=89.0
+inbound_drops=0 outbound_drops=0 first_error=none
+clients=2500 peak_sessions=2500 responses=119324 errors=0 admission_rejections=0          elapsed_s=10.19 payload_bytes_per_sec=561862 tick_p99_us=6189          sqlite_p99_us=738 peak_rss_kib=46184 peak_cpu_pct=204.0
+inbound_drops=0 outbound_drops=0 first_error=none
+clients=5000 peak_sessions=5000 responses=237267 errors=0 admission_rejections=0          elapsed_s=10.19 payload_bytes_per_sec=1117776 tick_p99_us=28044          sqlite_p99_us=837 peak_rss_kib=87120 peak_cpu_pct=321.0
+inbound_drops=0 outbound_drops=0 first_error=none
+clients=7500 peak_sessions=7500 responses=356312 errors=0 admission_rejections=0          elapsed_s=10.19 payload_bytes_per_sec=1679012 tick_p99_us=36847          sqlite_p99_us=994 peak_rss_kib=133272 peak_cpu_pct=405.0
+inbound_drops=0 outbound_drops=0 first_error=[overloaded] TCP connect deadline
+clients=10000 peak_sessions=9562 responses=453799 errors=438 admission_rejections=0          elapsed_s=10.25 payload_bytes_per_sec=2125606 tick_p99_us=94743          sqlite_p99_us=1074 peak_rss_kib=164048 peak_cpu_pct=476.0
+[overloaded] qualification threshold exceeded at 10000 clients
+end_utc=2026-12-26T09:10:41+00:00
+exit=1

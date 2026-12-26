@@ -52,6 +52,8 @@ cargo run -p comfort-example-minimal-server -- --smoke-test
 
 ### Run a browser multiplayer game
 
+Run `cargo test --locked -p comfort-example-web-sandbox --test loopback_regression` to verify the [live WebSocket exchange](docs/src/SDD.md#web-preview-regression-coverage) on loopback.
+
 ```bash
 cargo run -p comfort-example-web-sandbox
 ```
@@ -131,6 +133,8 @@ Performance is measured, not assumed. The following are repository-reported resu
 
 A1 p99 improvement was inconclusive; multicore scaling and per-session memory targets require further qualification. Simulated ticks and socket workloads are not directly comparable. These figures do not establish production capacity.
 
+In the [RC1 Linux x86_64 trials](docs/benchmarks/2026-12-26-rc1-loadlab-linux-x64.md), all three CPU configurations passed the 5,000-session TCP loopback tier. Each exceeded the 5.5 ms tick p99 research target. Only the 16-vCPU trial passed 7,500 sessions, then failed at 10,000.
+
 [Benchmark reports](docs/benchmarks/) · [Methodology](docs/src/benchmarks.md) · [Performance budget](docs/roadmap/PERFORMANCE_BUDGET.md)
 
 ## Roadmap
@@ -177,6 +181,7 @@ Supported CI targets include macOS ARM64, Linux x64/ARM64 and Windows x64. Consu
 | Resource | Link |
 | --- | --- |
 | Developer guide | [mdBook](docs/src/SUMMARY.md) |
+| Software Design Document | [Design, runtime contracts and acceptance tests](docs/src/SDD.md) |
 | Architecture | [ARCHITECTURE.md](ARCHITECTURE.md) |
 | Release history | [CHANGELOG.md](CHANGELOG.md) |
 | Contribution guide | [CONTRIBUTING.md](CONTRIBUTING.md) |

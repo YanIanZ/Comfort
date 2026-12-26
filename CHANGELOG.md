@@ -19,6 +19,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Add SDK build/test/package content verification and web-sandbox smoke to CI.
 - Reopen affected release gates pending verification on the new revision. Previously
   published RC.1 artifacts are not changed by this follow-up.
+- The browser sandbox and TypeScript SDK send one handshake ID. The sandbox returns framed acknowledgements and Pong replies. Duplicate handshake IDs and non-finite movement are rejected.
+- Each sandbox connection now owns its socket. An idle player can no longer block other players' movement or broadcasts. The loopback regression suite starts the same server as the example.
+
+### Threat model
+
+- A slow reader can exhaust its own 256-event history or five-second application write deadline. The server disconnects that reader and retains the existing gateway connection budget, origin policy and handshake deadline. The HTTP adapter rejects further writes after an interrupted frame to prevent partial writes from corrupting the stream.
 
 ## [1.2.0-rc.1] - 2026-12-26
 

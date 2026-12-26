@@ -1,0 +1,20 @@
+start_utc=2026-12-26T09:05:35+00:00
+command=taskset -c 0-3 ./target/release/comfort-loadlab 10000 30 --loopback-sources
+nofile=65536
+inbound_drops=0 outbound_drops=0 first_error=none
+clients=100 peak_sessions=100 responses=14999 errors=0 admission_rejections=0          elapsed_s=30.20 payload_bytes_per_sec=23840 tick_p99_us=188          sqlite_p99_us=480 peak_rss_kib=6520 peak_cpu_pct=25.0
+inbound_drops=0 outbound_drops=0 first_error=none
+clients=250 peak_sessions=250 responses=37348 errors=0 admission_rejections=0          elapsed_s=30.20 payload_bytes_per_sec=59363 tick_p99_us=334          sqlite_p99_us=515 peak_rss_kib=9512 peak_cpu_pct=34.6
+inbound_drops=0 outbound_drops=0 first_error=none
+clients=500 peak_sessions=500 responses=74399 errors=0 admission_rejections=0          elapsed_s=30.20 payload_bytes_per_sec=118252 tick_p99_us=542          sqlite_p99_us=451 peak_rss_kib=13636 peak_cpu_pct=47.1
+inbound_drops=0 outbound_drops=0 first_error=none
+clients=1000 peak_sessions=1000 responses=147490 errors=0 admission_rejections=0          elapsed_s=30.20 payload_bytes_per_sec=234440 tick_p99_us=1240          sqlite_p99_us=540 peak_rss_kib=22136 peak_cpu_pct=68.4
+inbound_drops=0 outbound_drops=0 first_error=none
+clients=2500 peak_sessions=2500 responses=369313 errors=0 admission_rejections=0          elapsed_s=30.19 payload_bytes_per_sec=587097 tick_p99_us=4475          sqlite_p99_us=540 peak_rss_kib=46732 peak_cpu_pct=110.0
+inbound_drops=0 outbound_drops=0 first_error=none
+clients=5000 peak_sessions=5000 responses=737132 errors=0 admission_rejections=0          elapsed_s=30.29 payload_bytes_per_sec=1168208 tick_p99_us=12561          sqlite_p99_us=1119 peak_rss_kib=88540 peak_cpu_pct=150.0
+inbound_drops=0 outbound_drops=0 first_error=[overloaded] TCP connect deadline
+clients=7500 peak_sessions=5908 responses=873469 errors=1592 admission_rejections=0          elapsed_s=30.36 payload_bytes_per_sec=1380917 tick_p99_us=17356          sqlite_p99_us=1283 peak_rss_kib=106180 peak_cpu_pct=179.0
+[overloaded] qualification threshold exceeded at 7500 clients
+end_utc=2026-12-26T09:09:07+00:00
+exit=1

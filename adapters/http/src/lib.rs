@@ -236,6 +236,8 @@ impl WsSession {
 
     /// Receives the next application (`Text` or `Binary`) frame within `timeout`,
     /// automatically responding to `Ping` with `Pong` and returning `Ok(None)` on `Close` or EOF.
+    /// If cancellation interrupts a control reply, subsequent writes fail closed.
+    /// Drop the session on a transport error.
     pub async fn recv_frame(
         &mut self,
         timeout: Duration,
@@ -289,11 +291,16 @@ impl WsSession {
     }
 
     async fn send_raw(&mut self, opcode: WsOpcode, payload: &[u8]) -> ComfortResult<()> {
-        self.write_buf.clear();
+        // A select! branch can cancel recv_frame during an automatic Pong or
+        // Close. Never append a new frame after a potentially partial write.
+        if !self.write_buf.is_empty() {
+            return Err(ComfortError::transport("incomplete WebSocket write"));
+        }
         self.codec
             .encode_server_frame(opcode, payload, &mut self.write_buf)?;
         self.io.write_all(&self.write_buf).await?;
         self.io.flush().await?;
+        self.write_buf.clear();
         Ok(())
     }
 }

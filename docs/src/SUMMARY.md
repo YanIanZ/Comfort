@@ -11,6 +11,7 @@
 # Engine & Gameplay SDK
 
 - [Architecture & ADRs](architecture.md)
+- [Software Design Document](SDD.md)
 - [Modules, Lifecycle & Typed Registry](engine.md)
 - [Worlds, Spatial Interest, Inventory & Collision](worlds.md)
 - [Commands, Dialogs, Events, Quests & Scripting](scripting.md)

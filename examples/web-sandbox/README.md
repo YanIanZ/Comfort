@@ -12,10 +12,11 @@ Open http://127.0.0.1:8080/ in two browser tabs on the same machine. The default
 bind is loopback; remote devices need a separately configured TLS reverse proxy and
 an explicit browser Origin allowlist.
 
-Smoke test:
+Verify startup and then exercise the live WebSocket protocol on isolated loopback ports.
 
 ```bash
 cargo run -p comfort-example-web-sandbox -- --smoke-test
+cargo test --locked -p comfort-example-web-sandbox --test loopback_regression
 ```
 
 ## Architecture
@@ -30,8 +31,9 @@ cargo run -p comfort-example-web-sandbox -- --smoke-test
 The browser client is never authoritative:
 - Positions are computed server-side; client input is a movement direction only.
 - Input deltas are validated as finite floats and clamped server-side.
-- Chat is length-bounded (200 bytes) and UTF-8 validated.
-- Handshake must complete within 10 seconds.
+- Chat is limited to 200 bytes after lossy UTF-8 conversion.
+- A valid handshake must arrive within 10 seconds. A duplicate handshake ID closes the connection.
+- Each socket receives world events independently. The server disconnects clients that fall behind the 256-event buffer or exceed the five-second application write deadline.
 - Path traversal is rejected before filesystem access.
 
 ### Protocol

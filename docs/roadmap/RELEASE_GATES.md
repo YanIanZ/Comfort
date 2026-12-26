@@ -39,10 +39,10 @@ Every milestone and release candidate must satisfy all applicable gates before m
 ## RC gates
 
 - [ ] Full workspace audit and independent code review. (PR #29 CI evidence is historical; independent approval and review of the follow-up are required.)
-- [ ] Security review and dependency audit. (RC.1 historical checks passed; re-run for the Origin/CSP and license metadata follow-up.)
+- [ ] Security review and dependency audit. ([PR #30 dependency audit](https://github.com/YanIanZ/Comfort/actions/runs/51967051845) passed. Independent release review remains open.)
 - [ ] Fuzz testing (existing targets + new surfaces). (RC.1 historical 200k runs per target, 0 crashes; repeat on the follow-up.)
-- [ ] Cross-platform: macOS ARM64, Linux x64/ARM64, Windows. (Historical RC.1 run 51856667449 green; re-qualify the follow-up.)
-- [ ] Browser matrix: Chrome, Firefox, Safari, Edge (automated); Android/iOS Safari documented as device-tested or not.
+- [ ] Cross-platform: macOS ARM64, Linux x64/ARM64, Windows. ([PR #30](https://github.com/YanIanZ/Comfort/actions/runs/51967051844) passed all four platforms. Recheck each release candidate.)
+- [ ] Browser matrix: Chrome, Firefox, Safari, Edge (automated); Android/iOS Safari documented as device-tested or not. [Two-tab smoke test](../src/SDD.md#web-preview-regression-coverage) passed in headless Chrome 159 on macOS. Other browsers and mobile devices remain unverified on this revision.
 - [ ] Public API compatibility tested (restore legacy struct-literal shape and verify the new deployment-origin constructor; root-module symbol scan alone is insufficient).
 - [ ] Release artifacts reproducible and checksum verified. (Historical RC.1: 16/16 SHA-256 OK; SBOMs parse; container amd64+arm64 verified. Regenerate and verify the follow-up.)
 - [ ] >= 24h soak on representative workload.

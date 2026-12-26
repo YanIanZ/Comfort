@@ -1,5 +1,7 @@
 # Architecture & ADRs
 
+See the [Software Design Document](SDD.md) for runtime ownership, wire formats, failure handling and acceptance tests.
+
 Comfort strictly separates foundational types, transport framing, persistence, security, and simulation orchestration into an acyclic Cargo workspace:
 
 ```mermaid
