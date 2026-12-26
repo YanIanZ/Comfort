@@ -130,11 +130,11 @@ export function decodeMessage(bytes: Uint8Array): GameplayMessage {
   };
 }
 
-function encodeHandshakePayload(caps: TransportCapabilities): Uint8Array {
-  const out = new Uint8Array(8);
+/** Encodes the six-byte v1 handshake body. encodeMessage adds the message ID. */
+export function encodeHandshakePayload(caps: TransportCapabilities): Uint8Array {
+  const out = new Uint8Array(6);
   const dv = new DataView(out.buffer);
-  dv.setUint16(0, MessageId.Handshake);
-  dv.setUint8(2, PROTOCOL_VERSION);
+  dv.setUint8(0, PROTOCOL_VERSION);
   const capByte =
     (caps.reliable ? 1 : 0) |
     (caps.ordered ? 2 : 0) |
@@ -142,8 +142,8 @@ function encodeHandshakePayload(caps: TransportCapabilities): Uint8Array {
     (caps.encrypted ? 8 : 0) |
     (caps.backpressure ? 16 : 0) |
     (caps.connectionLifecycle ? 32 : 0);
-  dv.setUint8(3, capByte);
-  dv.setUint32(4, caps.maxPayloadBytes);
+  dv.setUint8(1, capByte);
+  dv.setUint32(2, caps.maxPayloadBytes);
   return out;
 }
 

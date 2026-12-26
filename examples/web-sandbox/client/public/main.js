@@ -75,14 +75,13 @@ function decodeMessage(bytes) {
 }
 
 function handshakePayload() {
-  // message_id(2) version(1) caps(1) max_payload(4)
-  const buf = new ArrayBuffer(8);
+  // version(1) caps(1) max_payload(4); the outer encoder adds the message ID
+  const buf = new ArrayBuffer(6);
   const dv = new DataView(buf);
-  dv.setUint16(0, MSG.Handshake);
-  dv.setUint8(2, PROTOCOL_VERSION);
+  dv.setUint8(0, PROTOCOL_VERSION);
   // reliable, ordered, backpressure, lifecycle (WebSocket over TCP); no datagram, no encryption at frame layer (WSS handles it)
-  dv.setUint8(3, 0b00110011);
-  dv.setUint32(4, 60000);
+  dv.setUint8(1, 0b00110011);
+  dv.setUint32(2, 60000);
   return new Uint8Array(buf);
 }
 
