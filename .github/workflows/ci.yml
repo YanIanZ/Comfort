@@ -51,6 +51,28 @@ jobs:
           RUSTDOCFLAGS: "-D warnings"
         run: cargo doc --workspace --no-deps --locked
 
+  typescript-sdk:
+    name: TypeScript SDK Build, Test & Package Check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22'
+      - name: Build and test SDK
+        working-directory: clients/typescript
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
+          npm test
+      - name: Verify npm package contents without publishing
+        working-directory: clients/typescript
+        run: |
+          npm pack --dry-run --json > pack.json
+          node --input-type=module -e 'import fs from "node:fs"; const [pkg] = JSON.parse(fs.readFileSync("pack.json", "utf8")); const files = new Set(pkg.files.map(f => f.path)); for (const required of ["LICENSE", "dist/src/index.js", "dist/src/index.d.ts"]) { if (!files.has(required)) throw Error("Missing package file: " + required); } if ([...files].some(f => f.startsWith("dist/tests/"))) throw Error("Tests leaked into package");'
+
   feature-matrix:
     name: Feature Profile (${{ matrix.profile }})
     runs-on: ubuntu-latest
@@ -105,6 +127,7 @@ jobs:
           cargo run --locked -p comfort-example-minimal-server -- --smoke-test
           cargo run --locked -p comfort-example-sandbox-game
           cargo run --locked -p comfort-example-https-gateway -- --smoke-test
+          cargo run --locked -p comfort-example-web-sandbox -- --smoke-test
 
   fuzz-and-budget:
     name: Fuzz Targets, Benchmarks & Binary Size Budget
@@ -196,6 +219,7 @@ jobs:
     if: always()
     needs:
       - lint-and-docs
+      - typescript-sdk
       - feature-matrix
       - cross-platform-test
       - fuzz-and-budget
@@ -206,6 +230,7 @@ jobs:
         run: |
           for res in \
             "${{ needs.lint-and-docs.result }}" \
+            "${{ needs.typescript-sdk.result }}" \
             "${{ needs.feature-matrix.result }}" \
             "${{ needs.cross-platform-test.result }}" \
             "${{ needs.fuzz-and-budget.result }}" \

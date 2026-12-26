@@ -12,7 +12,7 @@ permissions:
 
 jobs:
   supply-chain-audit:
-    name: Supply Chain & License Audit
+    name: Security & Supply Chain Audit / Supply Chain & License Audit
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

@@ -8,8 +8,9 @@ Playable browser multiplayer sandbox demonstrating Comfort Framework 1.2 web sup
 cargo run -p comfort-example-web-sandbox
 ```
 
-Open http://127.0.0.1:8080/ in a browser. Open a second tab or another device on the
-same network (bind is loopback by default; use a reverse proxy with TLS for remote play).
+Open http://127.0.0.1:8080/ in two browser tabs on the same machine. The default
+bind is loopback; remote devices need a separately configured TLS reverse proxy and
+an explicit browser Origin allowlist.
 
 Smoke test:
 
@@ -22,7 +23,7 @@ cargo run -p comfort-example-web-sandbox -- --smoke-test
 - `server/` - Rust binary: Comfort HTTP/WS gateway serving the static client from
   `client/public` and driving an authoritative 32x32 tile world over WebSocket using
   the `comfort-protocol` binary framing.
-- `client/` - dependency-free HTML + JS Canvas 2D client.
+- `client/` - dependency-free HTML, external CSS and JavaScript Canvas 2D client.
 
 ### Server authority
 
@@ -65,7 +66,9 @@ disconnect -> all: PlayerLeft
 - Development mode binds loopback and runs plain HTTP/WS. For production, terminate
   TLS at the gateway (`GatewayConfig` + `TlsCertManager`) and serve `wss://`.
 - Origin validation, rate limiting, and Shield protections are enforced by the
-  Comfort HTTP adapter before handlers run.
+  Comfort HTTP adapter before handlers run. The example explicitly allows
+  `http://127.0.0.1:8080` and `http://localhost:8080`; remote origins must be configured
+  explicitly. Origin validation does not authenticate users.
 - Administrative endpoints are isolated on a separate loopback admin plane.
 
 ## Not production capacity claims

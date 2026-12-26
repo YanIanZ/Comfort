@@ -2,6 +2,10 @@
 
 Thank you for your interest in contributing to **Comfort Framework** and **Comfort Engine**.
 
+## License and contributions
+
+Read [A2NC 1.0](LICENSE) before contributing. It is the repository's custom source-available license for covered portions; previous license grants and third-party licenses are unaffected. Do not submit or process A2NC-covered material through systems prohibited by that license.
+
 ## Architectural Guardrails
 
 1. **Zero Unnecessary Dependencies**: Every dependency must justify its binary size, compile-time cost, and security footprint.

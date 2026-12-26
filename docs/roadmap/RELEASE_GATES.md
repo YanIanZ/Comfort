@@ -38,13 +38,13 @@ Every milestone and release candidate must satisfy all applicable gates before m
 
 ## RC gates
 
-- [x] Full workspace audit and independent code review. (PR #29 reviewed; hosted CI 16/16; audit docs updated)
-- [x] Security review and dependency audit. (cargo-deny + cargo-audit clean 2026-12-26; WS origin + CSP added in RC1)
-- [x] Fuzz testing (existing targets + new surfaces). (CI 20k ASAN runs per push; local 200k runs per target, 0 crashes)
-- [x] Cross-platform: macOS ARM64, Linux x64/ARM64, Windows. (release run 51856667449 green on all four; local ARM64 smoke PASS)
+- [ ] Full workspace audit and independent code review. (PR #29 CI evidence is historical; independent approval and review of the follow-up are required.)
+- [ ] Security review and dependency audit. (RC.1 historical checks passed; re-run for the Origin/CSP and license metadata follow-up.)
+- [ ] Fuzz testing (existing targets + new surfaces). (RC.1 historical 200k runs per target, 0 crashes; repeat on the follow-up.)
+- [ ] Cross-platform: macOS ARM64, Linux x64/ARM64, Windows. (Historical RC.1 run 51856667449 green; re-qualify the follow-up.)
 - [ ] Browser matrix: Chrome, Firefox, Safari, Edge (automated); Android/iOS Safari documented as device-tested or not.
-- [ ] Public API compatibility tested (1.x surface preserved).
-- [x] Release artifacts reproducible and checksum verified. (16/16 SHA-256 OK; SBOMs parse; container amd64+arm64 verified)
+- [ ] Public API compatibility tested (restore legacy struct-literal shape and verify the new deployment-origin constructor; root-module symbol scan alone is insufficient).
+- [ ] Release artifacts reproducible and checksum verified. (Historical RC.1: 16/16 SHA-256 OK; SBOMs parse; container amd64+arm64 verified. Regenerate and verify the follow-up.)
 - [ ] >= 24h soak on representative workload.
 - [ ] Critical/high issues resolved. (no open critical/high; S-07 branch policy remains owner-side)
 

@@ -225,10 +225,9 @@ impl CorsPolicy {
 /// Safe-by-default WebSocket `Origin` validation policy.
 ///
 /// Browsers always send `Origin` on WebSocket upgrades; non-browser clients (native
-/// Comfort connections) typically do not. An empty allowlist rejects every cross-origin
-/// upgrade and accepts only Origin-less (native) clients, which is the secure default
-/// for loopback development and same-origin deployments. Production web deployments
-/// must list their exact browser origins (scheme + host + port), never a wildcard.
+/// Comfort connections) typically do not. An empty allowlist rejects every upgrade with
+/// an Origin header, including same-origin browser requests. Browser deployments must
+/// list exact origins (scheme + host + optional port). Origin is not authentication.
 #[derive(Clone, Debug, Default)]
 pub struct WebSocketOriginPolicy {
     allowed_origins: Vec<String>,
@@ -238,9 +237,10 @@ impl WebSocketOriginPolicy {
     /// Builds a WebSocket Origin allowlist, rejecting insecure wildcard `"*"` entries.
     pub fn new(origins: Vec<String>) -> ComfortResult<Self> {
         for o in &origins {
-            if o.trim() == "*" {
+            let origin = o.trim();
+            if origin.is_empty() || origin.eq_ignore_ascii_case("null") || origin.contains('*') {
                 return Err(ComfortError::config(
-                    "wildcard '*' WebSocket origin is disallowed by secure gateway policy; list explicit origins",
+                    "empty, opaque or wildcard WebSocket origins are disallowed; list explicit origins",
                 ));
             }
         }
@@ -259,7 +259,7 @@ impl WebSocketOriginPolicy {
             Some(origin) => self
                 .allowed_origins
                 .iter()
-                .any(|o| o.eq_ignore_ascii_case(origin.trim())),
+                .any(|o| o.trim().eq_ignore_ascii_case(origin.trim())),
         }
     }
 }
@@ -286,6 +286,8 @@ mod ws_origin_tests {
 
     #[test]
     fn wildcard_allowlist_is_rejected() {
-        assert!(WebSocketOriginPolicy::new(vec!["*".to_string()]).is_err());
+        for invalid in ["*", "https://*.example", "null", ""] {
+            assert!(WebSocketOriginPolicy::new(vec![invalid.to_owned()]).is_err());
+        }
     }
 }

@@ -4,7 +4,7 @@ description = "Reproducible P0-P6 benchmark harness measuring startup, RSS, tick
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-license.workspace = true
+license-file.workspace = true
 publish = false
 
 [lints]

@@ -13,12 +13,12 @@ use std::sync::{Arc, Mutex};
 
 use bytes::Bytes;
 use comfort::adapters::http::{
-    spawn_gateway_with_ws, GatewayHandler, GatewayRequest, GatewayResponse, GatewaySecurityContext,
-    WsSession,
+    spawn_gateway_with_limits_and_origins, GatewayHandler, GatewayRequest, GatewayResponse,
+    GatewaySecurityContext, WsSession,
 };
 use comfort::prelude::*;
 use comfort::security::firewall::AppFirewallFallback;
-use comfort_core::{GatewayConfig, ShieldConfig};
+use comfort_core::{GatewayConfig, GatewayLimits, ShieldConfig};
 use comfort_protocol::{GameplayMessage, GameplayProtocol, MessageId};
 use http::StatusCode;
 
@@ -75,12 +75,6 @@ async fn async_main(smoke: bool) -> ComfortResult<()> {
             "127.0.0.1:8080".parse().expect("valid bind")
         },
         admin_bind: "127.0.0.1:0".parse().expect("valid bind"),
-        // Browser Origin allowlist. Loopback dev pages served from this server send
-        // Origin `http://127.0.0.1:8080` (or the smoke port); native clients send none.
-        ws_allowed_origins: vec![
-            "http://127.0.0.1:8080".to_string(),
-            "http://localhost:8080".to_string(),
-        ],
         ..GatewayConfig::default()
     };
 
@@ -94,8 +88,18 @@ async fn async_main(smoke: bool) -> ComfortResult<()> {
     };
     let shutdown = ShutdownController::new();
 
-    let running =
-        spawn_gateway_with_ws(ctx, static_handler, Some(ws_handler), shutdown.clone()).await?;
+    let running = spawn_gateway_with_limits_and_origins(
+        ctx,
+        static_handler,
+        Some(ws_handler),
+        GatewayLimits::default(),
+        vec![
+            "http://127.0.0.1:8080".to_owned(),
+            "http://localhost:8080".to_owned(),
+        ],
+        shutdown.clone(),
+    )
+    .await?;
 
     println!(
         "web-sandbox listening on http://{} (ws at /ws), admin on {}",

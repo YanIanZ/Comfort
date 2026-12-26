@@ -12,4 +12,4 @@ It is designed from first principles around five engineering commitments:
 
 ## HyperCore 1.2
 
-The 1.2.0-beta.1 workspace adds deterministic world scheduling, pooled UDP receive buffers, lazy inventory storage and a shared gameplay protocol. [Comfort Web](web.md) introduces a browser multiplayer example and TypeScript SDK preview. Stable qualification remains pending. The long-term goal is one authoritative engine for native and web games.
+The 1.2.0-rc.1 workspace includes deterministic world scheduling, pooled UDP receive buffers, lazy inventory storage and a shared gameplay protocol. [Comfort Web](web.md) introduces a browser multiplayer example and TypeScript SDK preview. The release candidate adds gateway hardening and experimental LoadLab 2 results. Stable qualification remains pending. Current Comfort-owned distributions use [A2NC 1.0](https://github.com/YanIanZ/Comfort/blob/main/LICENSE) for covered portions; previously granted rights and third-party licenses remain unaffected. The long-term goal is one authoritative engine for native and web games.

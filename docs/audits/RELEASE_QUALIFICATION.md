@@ -89,5 +89,5 @@ Compared every `pub` item across all crate `src/lib.rs` roots between `v1.1.0-rc
   comfort-adapter-{http,enet,sqlite,postgres}: 0 removed items.
 - No crate `src/lib.rs` file was removed between the tags.
 
-Result: the 1.2 release preserves the 1.x public API surface (strictly additive).
+Limitation: this root-module symbol scan did not cover public struct field layouts. RC.1 added `ws_allowed_origins` directly to `GatewayConfig`, which breaks downstream exhaustive struct literals despite leaving the type name in place. The follow-up restores the old layout and exposes origins through `DeploymentConfig` and an additive gateway constructor. Full downstream compatibility, browser/device and new-artifact tests remain pending; do not treat this historical scan as proof of compatibility.
 

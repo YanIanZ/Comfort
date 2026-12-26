@@ -6,15 +6,14 @@
 
 A lightweight, modular multiplayer game server framework powered by Rust.
 
-[![Version](https://img.shields.io/badge/version-1.2.0--beta.1-2563eb)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-1.2.0--rc.1-2563eb)](CHANGELOG.md)
 [![Rust](https://img.shields.io/badge/Rust-1.89%2B-orange)](Cargo.toml)
-[![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
-[![Restriction: A2NC 1.0](https://img.shields.io/badge/Restriction-A2NC_1.0-red.svg)](LICENSE)
+[![License: A2NC 1.0](https://img.shields.io/badge/license-A2NC--1.0-red)](LICENSE)
 [![Web](https://img.shields.io/badge/Web-SDK%20Preview-0d9488)](clients/typescript)
 
 - **Repository**: `https://github.com/YanIanZ/Comfort`
-- **Version**: `1.2.0-beta.1` (HyperCore B1). See the [1.2 roadmap](docs/roadmap/COMFORT_1.2_ROADMAP.md).
-- **License**: `Apache-2.0` + A2NC restriction ([`LICENSE`](LICENSE))
+- **Version**: `1.2.0-rc.1` (HyperCore release candidate). See the [1.2 roadmap](docs/roadmap/COMFORT_1.2_ROADMAP.md).
+- **License**: [A2NC 1.0](LICENSE) (custom source-available license)
 
 [Quickstart](#quickstart) · [Architecture](#architecture) · [Performance](#performance) · [Roadmap](#roadmap) · [Documentation](#documentation)
 
@@ -26,7 +25,7 @@ Comfort is an independent server framework and SDK for authoritative multiplayer
 
 **HyperCore (1.2)** introduces a shared gameplay protocol, scheduler and memory improvements, and the first browser multiplayer preview. Comfort 2.0 aims to unify native and browser game development around the same authoritative engine.
 
-> **Release status:** The current workspace is 1.2.0-beta.1. Browser APIs are previews. Stable 1.2 qualification, expanded load testing and release publication are separate milestones.
+> **Release status:** The current workspace targets 1.2.0-rc.1. Browser APIs remain previews. The RC.1 release artifacts and GitHub packages were verified in the [release qualification report](docs/audits/RELEASE_QUALIFICATION.md); changes on main after that tag require separate verification. Stable 1.2 is not yet qualified.
 
 ## Capabilities
 
@@ -105,9 +104,17 @@ Conceptual target architecture; individual adapters and examples may expose diff
 ## Cargo Feature Profiles (`comfort` Facade)
 
 | Feature / Profile | Default | Description |
-|## Performance
+| --- | --- | --- |
+| `minimal` | No | Core engine, TCP/UDP, WAL storage and Shield |
+| `standard` | Yes | ENet, HTTP/TLS, SQLite and Lua adapters |
+| `extended` | No | `standard` plus PostgreSQL, Luau and WASM |
+| `experimental` | No | Alias for `extended` |
 
-Performance is measured, not assumed. The following are repository-reported results from specific historical candidates and workloads, not a fresh Beta.1 benchmark.
+Individual opt-in features: `enet`, `http`, `sqlite`, `postgres`, `lua`, `luau`, `wasm`, `testkit`. Use `default-features = false` to select a smaller profile.
+
+## Performance
+
+Performance is measured, not assumed. The following are repository-reported results from specific historical candidates and workloads, not a fresh benchmark of the current revision.
 
 | Measurement | Recorded result |
 | --- | ---: |
@@ -118,6 +125,9 @@ Performance is measured, not assumed. The following are repository-reported resu
 | Prior isolated Linux ARM64 LoadLab (1.1) | 5,000 concurrent TCP sessions |
 | Prior LoadLab tick p99 | 5.82 ms |
 | Prior LoadLab peak RSS | 92,672 KiB |
+| LoadLab 2 (B2, TCP loopback) | 5,000 sessions fully held; 7,332/7,500 experimental tier |
+| B2 experimental tier tick p99 / peak RSS | 11.2 ms / 131 MiB |
+| RC.1 minimal stripped binary | 487,840 bytes |
 
 A1 p99 improvement was inconclusive; multicore scaling and per-session memory targets require further qualification. Simulated ticks and socket workloads are not directly comparable. These figures do not establish production capacity.
 
@@ -129,8 +139,9 @@ A1 p99 improvement was inconclusive; multicore scaling and per-session memory ta
 | --- | --- | --- |
 | 1.2 Alpha.1–5 | Reactor, multicore, Nexus, Bridge, memory | Implemented |
 | 1.2 Beta.1 | Comfort Web preview | Implemented |
-| 1.2 Beta.2 | LoadLab 2, mixed transports, scaling | Planned |
-| 1.2 RC.1 / Stable | Security, compatibility, soak and release | Planned |
+| 1.2 Beta.2 | LoadLab 2 and experimental scaling | Implemented; mixed-transport qualification pending |
+| 1.2 RC.1 | Security hardening and release rehearsal | Released candidate; follow-up verification pending |
+| 1.2 Stable | Browser/device, compatibility and soak gates | Pending |
 | 1.3–1.5 | Gameplay SDK, extensibility, persistence | Planned |
 | 1.6–1.8 | Adaptive runtime, web networking, distributed engine | Planned |
 | 1.9–2.0 | Universal platform consolidation | Planned |
@@ -173,9 +184,7 @@ Supported CI targets include macOS ARM64, Linux x64/ARM64 and Windows x64. Consu
 
 ## License
 
-Comfort is currently licensed under the [Apache License 2.0](LICENSE), as declared in the workspace manifest.
-
-The proposed **A2NC (Apache 2.0 No Claude)** license is not currently in effect. Any future adoption requires a separate licensing change, rights review and updated package metadata. Existing Apache-2.0 grants remain unaffected.
+Comfort is distributed under [A2NC 1.0 (Apache 2.0 No Claude)](LICENSE) for the portions covered by that license. A2NC retains Apache 2.0 terms with an additional restriction on Claude usage; it is custom source-available, not an unmodified Apache or OSI-approved open-source license. Existing rights granted under prior licenses and third-party dependency licenses are unaffected.
 
 ---
 
@@ -186,20 +195,3 @@ The proposed **A2NC (Apache 2.0 No Claude)** license is not currently in effect.
 Built for efficient, secure and extensible multiplayer development.
 
 </div>
----
-
-## Security Boundaries & Operational Limitations
-
-1. **Not "DDoS-Proof" Against Link Saturation**: Comfort bounds configured queues and applies stateless UDP cookies, rate limits, deadlines, and hysteresis pre-auth shedding, but **no application or host firewall can stop volumetric L3/L4 floods that saturate upstream ISP/NIC bandwidth**. Pair production deployments with upstream network scrubbing.
-2. **Direct UDP gameplay is unencrypted**: `comfort-adapter-http` encrypts its own HTTP traffic. The Comfort UDP handshake uses cookies for address validation. Send credentials over HTTPS.
-3. **HTTP CDNs Do Not Proxy Raw UDP**: Standard HTTP reverse proxies/CDNs protect TCP `443`/`8443` only and do not protect direct UDP game ports unless paired with dedicated L4 UDP scrubbing and origin firewall rules (`deploy/`).
-
-See [`SECURITY.md`](SECURITY.md) for vulnerability reporting and [`docs/src/threat-model.md`](docs/src/threat-model.md) for the complete S0–S8 security model.
-
----
-
-## Documentation, Contributing & License
-
-- **Developer Guide (`mdBook`)**: [`docs/src/SUMMARY.md`](docs/src/SUMMARY.md)
-- **Contributing**: [`CONTRIBUTING.md`](CONTRIBUTING.md) | **Code of Conduct**: [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md)
-- **License**: `Apache-2.0` + A2NC restriction ([`LICENSE`](LICENSE)).

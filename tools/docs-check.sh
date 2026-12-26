@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """Documentation, relative-link, SUMMARY.md coverage, and Mermaid syntax gate."""
 
+import json
 import pathlib
 import re
 import sys
+import tomllib
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 DOCS_SRC = ROOT / "docs" / "src"
@@ -52,6 +54,42 @@ def check_markdown_file(md_path: pathlib.Path, errors: list[str]) -> int:
     return mermaid_count
 
 
+def check_package_metadata(errors: list[str]) -> None:
+    """Guard the current package metadata and shipped license against drift."""
+    workspace = tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf-8"))
+    package = workspace["workspace"]["package"]
+    license_path = ROOT / package["license-file"]
+    license_bytes = license_path.read_bytes()
+    if "license" in package:
+        errors.append("Cargo.toml: custom license must use license-file, not an SPDX grant")
+    for member in workspace["workspace"]["members"]:
+        manifest = tomllib.loads((ROOT / member / "Cargo.toml").read_text(encoding="utf-8"))
+        metadata = manifest["package"]
+        member_license = metadata.get("license-file")
+        if member_license == {"workspace": True}:
+            member_license = license_path
+        elif isinstance(member_license, str):
+            member_license = ROOT / member / member_license
+        else:
+            errors.append(f"{member}: missing license-file")
+            continue
+        if "license" in metadata or not member_license.is_file() or member_license.read_bytes() != license_bytes:
+            errors.append(f"{member}: package license does not match root LICENSE")
+
+    sdk = ROOT / "clients/typescript"
+    npm = json.loads((sdk / "package.json").read_text(encoding="utf-8"))
+    lock = json.loads((sdk / "package-lock.json").read_text(encoding="utf-8"))
+    for key in ("name", "version"):
+        if npm[key] != lock[key] or npm[key] != lock["packages"][""][key]:
+            errors.append(f"TypeScript: package-lock {key} does not match package.json")
+    if npm["license"] != "SEE LICENSE IN LICENSE" or npm["license"] != lock["packages"][""]["license"]:
+        errors.append("TypeScript: package/license metadata mismatch")
+    if (sdk / "LICENSE").read_bytes() != license_bytes:
+        errors.append("TypeScript: package LICENSE does not match root LICENSE")
+    if npm["version"] != package["version"]:
+        errors.append("TypeScript: package version does not match workspace")
+
+
 def main() -> int:
     errors: list[str] = []
     md_files = [
@@ -87,6 +125,8 @@ def main() -> int:
     unindexed = sorted(actual - referenced)
     if unindexed:
         errors.append(f"docs/src/SUMMARY.md missing chapters: {unindexed}")
+
+    check_package_metadata(errors)
 
     if errors:
         for err in errors:

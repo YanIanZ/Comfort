@@ -1,18 +1,19 @@
 {
   "name": "@yanianz/comfort-client",
   "version": "1.2.0-rc.1",
-  "description": "Comfort Framework TypeScript client SDK (B1 preview). Apache-2.0 with A2NC restriction; see repository LICENSE.",
-  "license": "Apache-2.0",
+  "description": "Comfort Framework TypeScript client SDK (experimental browser preview).",
+  "license": "SEE LICENSE IN LICENSE",
   "type": "module",
   "main": "dist/src/index.js",
   "types": "dist/src/index.d.ts",
   "scripts": {
     "build": "tsc",
     "test": "node --test dist/tests/protocol.test.js",
-    "pretest": "tsc -p tsconfig.test.json"
+    "pretest": "tsc -p tsconfig.test.json",
+    "prepack": "npm run build"
   },
   "files": [
-    "dist",
+    "dist/src",
     "README.md",
     "LICENSE"
   ],

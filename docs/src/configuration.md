@@ -44,6 +44,7 @@ tls_cert_path = "/etc/comfort/tls/fullchain.pem"
 tls_key_path = "/etc/comfort/tls/privkey.pem"
 trusted_proxies = []
 cors_allowed_origins = ["https://play.example.invalid"]
+ws_allowed_origins = ["https://play.example.invalid"]
 
 [shield]
 limiter_table_capacity = 16384
@@ -93,10 +94,15 @@ delivered to the application, and other process memory have separate lifetimes.
 ### Loading custom deployment limits
 
 Applications that use custom values in `[resource_budget]` or override
-`gateway.max_response_body_bytes` or `gateway.max_websocket_connections` should
+`gateway.max_response_body_bytes`, `gateway.max_websocket_connections` or
+`gateway.ws_allowed_origins` should
 load the file with `DeploymentConfig::load_from_path`. Pass that configuration
 to `ComfortEngine::from_deployment`. When starting a gateway, pass its
-`gateway_limits` to `spawn_gateway_with_limits`.
+`gateway_limits` and `ws_allowed_origins` to `spawn_gateway_with_limits_and_origins`.
+The existing `spawn_gateway_with_limits` constructor defaults to Origin-less native
+clients only; browser clients require an explicitly configured allowlist. This preserves
+the pre-RC.1 `GatewayConfig` field layout while retaining TOML support. Origin is not a
+substitute for authentication.
 
 Existing Rust applications can keep constructing `ComfortConfig` and
 `GatewayConfig` with their original fields. The standard constructors use the

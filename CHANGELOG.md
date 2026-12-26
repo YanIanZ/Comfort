@@ -4,6 +4,22 @@ All notable changes to **Comfort Framework** and **Comfort Engine** are document
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- Restore the pre-RC.1 `GatewayConfig` struct layout. TOML `gateway.ws_allowed_origins`
+  is available via `DeploymentConfig`; pass it to `spawn_gateway_with_limits_and_origins`.
+- Reject malformed and duplicate WebSocket Origin headers without treating them as
+  native clients; disallow empty, opaque and wildcard allowlist entries.
+- Allow same-origin external scripts and styles under the gateway CSP, and extract
+  sandbox styles into a separate file rather than allow inline execution.
+- Synchronize README, mdBook, npm scope/lockfile, SDK build entrypoints and A2NC license files/metadata for
+  future distributions. Prior Apache grants and third-party licenses are unchanged.
+- Add SDK build/test/package content verification and web-sandbox smoke to CI.
+- Reopen affected release gates pending verification on the new revision. Previously
+  published RC.1 artifacts are not changed by this follow-up.
+
 ## [1.2.0-rc.1] - 2026-12-26
 
 ### RC1 Qualification Hardening

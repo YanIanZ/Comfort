@@ -4,7 +4,7 @@
 FROM rust:1.89-bookworm AS builder
 WORKDIR /src
 
-COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
+COPY Cargo.toml Cargo.lock rust-toolchain.toml LICENSE ./
 COPY crates ./crates
 COPY adapters ./adapters
 COPY examples ./examples
@@ -21,7 +21,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
     && groupadd --system --gid 10001 comfort \
     && useradd --system --uid 10001 --gid 10001 --create-home --shell /usr/sbin/nologin comfort
 
+LABEL org.opencontainers.image.licenses="LicenseRef-A2NC-1.0"
 WORKDIR /var/lib/comfort
+COPY --from=builder /src/LICENSE /usr/share/licenses/comfort/LICENSE
 COPY --from=builder /src/target/release/comfort-example-https-gateway /usr/local/bin/comfort-gateway
 COPY --from=builder /src/target/release/comfort-example-minimal-server /usr/local/bin/comfort-minimal
 
