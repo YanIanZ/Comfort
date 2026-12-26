@@ -513,9 +513,11 @@ dependencies = [
  "bytes",
  "comfort-core",
  "comfort-testkit",
+ "proptest",
  "serde",
  "serde_json",
  "sha2",
+ "tempfile",
  "tokio",
 ]
 

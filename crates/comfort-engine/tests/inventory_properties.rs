@@ -1,8 +1,8 @@
 //! D2 property-based tests for inventory quantities, conservation, and
 //! atomic all-or-nothing mutation semantics.
 
-use comfort_engine::{Inventory, ItemDef, ItemRegistry};
 use comfort_core::{ItemId, SlugId};
+use comfort_engine::{Inventory, ItemDef, ItemRegistry};
 
 use proptest::prelude::*;
 
@@ -161,7 +161,8 @@ fn stacks_never_exceed_max_stack() {
         })
         .expect("register");
     let mut inv = Inventory::new(4).expect("slots");
-    inv.try_add(&registry, id, 32).expect("fill exactly 4 stacks of 8");
+    inv.try_add(&registry, id, 32)
+        .expect("fill exactly 4 stacks of 8");
     for slot in inv.slots().iter().flatten() {
         assert!(slot.count <= 8);
         assert_eq!(slot.item_id, id);

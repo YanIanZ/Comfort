@@ -112,7 +112,10 @@ fn concurrent_session_envelopes_do_not_corrupt_state() {
         let report = e.step_tick(0).expect("tick");
         total_accepted += report.frames_processed;
     }
-    assert_eq!(total_accepted, 0, "no sessions connected; no frames expected");
+    assert_eq!(
+        total_accepted, 0,
+        "no sessions connected; no frames expected"
+    );
     assert_eq!(e.diagnostics().active_sessions, 0);
 }
 
