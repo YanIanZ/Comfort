@@ -37,6 +37,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Security
 
+- Add opt-in absolute TCP authentication deadlines and bounded departure notifications for player cleanup.
+
 - Apply Shield to engine TCP and UDP admission, isolate noisy sources, cap
   per-session frame rates and limit unauthenticated UDP reply bytes.
 - Validate ENet sequence windows, forwarding chains, WebSocket handshakes

@@ -59,3 +59,7 @@ Tests cover block reclamation, zero-history allocation, a 65,535-tick cooldown a
 - Qualification is local and synthetic. The CPU and tick target is at most 5% incremental cost. The memory target is at most 16 MiB at 20,000 simulated clients. Confirm on an uncontended release host before treating these targets as release evidence. Do not infer public service capacity.
 
 Owner approval is required before public push or merge.
+
+### M4 listener and player lifecycle
+
+Opt-in TCP authentication deadline covers reads, blocked writes and attempts to authenticate after the deadline. The existing listener interface remains available for non-game transports. Opt-in departure tracking reserves one admission slot per pending authenticated player until the game drains it. This bounds cleanup even if simulation stops. Applications verify session ownership before despawn. Tests include late marks after valid frames, idle reap, queue saturation and quota recovery.

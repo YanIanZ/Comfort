@@ -73,6 +73,7 @@ pub struct TransportHub {
     pool: Arc<BufferPool>,
     codec: FrameCodec,
     idle_timeout: Duration,
+    auth_timeout: Option<Duration>,
     max_frame_bytes: usize,
 }
 
@@ -109,9 +110,31 @@ impl TransportHub {
                 cfg.max_frame_bytes.saturating_add(64),
             )),
             codec: FrameCodec::new(cfg.max_frame_bytes),
+            auth_timeout: None,
             idle_timeout: Duration::from_millis(cfg.idle_timeout_ms.max(1)),
             max_frame_bytes: cfg.max_frame_bytes,
         }
+    }
+
+    /// Require authentication within a fixed deadline on TCP listeners using
+    /// this handle. Frames cannot extend the deadline. Existing listeners and
+    /// other clones keep their own policy.
+    ///
+    /// ```
+    /// # use comfort_net::TransportHub;
+    /// # use comfort_core::TransportConfig;
+    /// let hub = TransportHub::from_config(&TransportConfig::default(), 16)
+    ///     .with_auth_timeout(std::time::Duration::from_secs(5))?;
+    /// # Ok::<(), comfort_core::ComfortError>(())
+    /// ```
+    pub fn with_auth_timeout(mut self, timeout: Duration) -> ComfortResult<Self> {
+        if timeout.is_zero() || timeout > Duration::from_secs(60) {
+            return Err(ComfortError::config(
+                "TCP auth timeout must be within 60 seconds",
+            ));
+        }
+        self.auth_timeout = Some(timeout);
+        Ok(self)
     }
 
     /// Bytes currently charged to the shared inbound and outbound frame queues.
@@ -269,9 +292,10 @@ pub async fn spawn_tcp_listener_on(
                     let _ = stream.set_nodelay(true);
                     let writer = Arc::new(Notify::new());
                     let now_ms = unix_ms_now();
+                    let deadline = hub.auth_timeout.map(|d| tokio::time::Instant::now() + d);
                     let session_id = match hub.with_table(|t| {
                         let id = t.admit_on(route, peer_addr, now_ms)?;
-                        t.attach_writer(id, Arc::clone(&writer));
+                        t.attach_writer(id, Arc::clone(&writer), deadline);
                         Ok::<_, ComfortError>(id)
                     }) {
                         Ok(id) => id,
@@ -283,7 +307,7 @@ pub async fn spawn_tcp_listener_on(
                     let conn_hub = hub.clone();
                     let conn_shutdown = shutdown.clone();
                     worker.spawn(async move {
-                        handle_tcp_connection(stream, session_id, conn_hub, conn_shutdown, writer).await;
+                        handle_tcp_connection(stream, session_id, conn_hub, conn_shutdown, writer, deadline).await;
                     });
                 }
             }
@@ -299,6 +323,7 @@ async fn handle_tcp_connection(
     hub: TransportHub,
     mut shutdown: ShutdownController,
     writer: Arc<Notify>,
+    deadline: Option<tokio::time::Instant>,
 ) {
     let codec = hub.codec();
     let mut read_buf = hub.buffer_pool().acquire();
@@ -311,11 +336,21 @@ async fn handle_tcp_connection(
     tokio::pin!(cancelled);
     let idle = tokio::time::sleep(hub.idle_timeout.min(Duration::from_secs(10)));
     tokio::pin!(idle);
+    let mut pending = deadline.is_some();
+    let auth = tokio::time::sleep_until(deadline.unwrap_or_else(tokio::time::Instant::now));
+    tokio::pin!(auth);
     'connection: loop {
         tokio::select! {
             biased;
             () = &mut cancelled => break,
             () = &mut idle => break,
+            () = &mut auth, if pending => {
+                if !hub.with_table(|t| t.get(session_id).is_some_and(|s|
+                    s.state == crate::session::ConnectionState::Authenticated)) {
+                    break;
+                }
+                pending = false;
+            }
             () = writer.notified() => {
                 if !hub.with_table(|table| table.take_tcp_batch(session_id, &mut outbound)) {
                     break;
@@ -327,13 +362,23 @@ async fn handle_tcp_connection(
                     let Ok(packed) = codec.encode_batch(remaining, packet_limit, &mut write_buf) else {
                         break 'connection;
                     };
-                    tokio::select! {
-                        biased;
-                        () = &mut cancelled => break 'connection,
-                        () = &mut idle => break 'connection,
-                        result = stream.write_all(&write_buf) => {
-                            if result.is_err() {
-                                break 'connection;
+                    let write = stream.write_all(&write_buf);
+                    tokio::pin!(write);
+                    loop {
+                        tokio::select! {
+                            biased;
+                            () = &mut cancelled => break 'connection,
+                            () = &mut idle => break 'connection,
+                            () = &mut auth, if pending => {
+                                if !hub.with_table(|t| t.get(session_id).is_some_and(|s|
+                                    s.state == crate::session::ConnectionState::Authenticated)) {
+                                    break 'connection;
+                                }
+                                pending = false;
+                            }
+                            result = &mut write => {
+                                if result.is_err() { break 'connection; }
+                                break;
                             }
                         }
                     }

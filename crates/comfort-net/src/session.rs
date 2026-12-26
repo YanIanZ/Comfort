@@ -62,6 +62,7 @@ pub struct SessionEntry {
     inbound: VecDeque<WireFrame>,
     outbound: VecDeque<WireFrame>,
     writer: Option<Arc<Notify>>,
+    auth_deadline: Option<tokio::time::Instant>,
     dropped_inbound: u64,
     dropped_outbound: u64,
     debt_milli: u64,
@@ -81,6 +82,7 @@ impl SessionEntry {
             inbound: VecDeque::new(),
             outbound: VecDeque::new(),
             writer: None,
+            auth_deadline: None,
             dropped_inbound: 0,
             dropped_outbound: 0,
             debt_milli: 0,
@@ -145,6 +147,7 @@ pub struct ConnectionTable {
     frame_rate: u64,
     burst_milli: u64,
     ready_ring: VecDeque<SessionId>,
+    departures: Option<VecDeque<(SessionId, PlayerId)>>,
     metrics: TransportMetrics,
     queue_byte_limit: Option<usize>,
     queued_bytes: usize,
@@ -242,6 +245,7 @@ impl ConnectionTable {
             frame_rate: 120,
             burst_milli: 240_000,
             ready_ring: VecDeque::new(),
+            departures: None,
             metrics: TransportMetrics::default(),
             queue_byte_limit: None,
             queued_bytes: 0,
@@ -278,7 +282,11 @@ impl ConnectionTable {
             }
             return Ok(existing);
         }
-        if self.sessions.len() >= self.max_connections {
+        // Pending lifecycle notifications reserve their former admission slot.
+        // This bounds the queue even when the simulation stalls.
+        if self.sessions.len() + self.departures.as_ref().map_or(0, VecDeque::len)
+            >= self.max_connections
+        {
             self.metrics.rejected_quota_total += 1;
             return Err(ComfortError::overloaded(
                 "global transport connection limit reached",
@@ -343,6 +351,15 @@ impl ConnectionTable {
             .sessions
             .get_mut(&session_id)
             .ok_or_else(|| ComfortError::not_found("session not found"))?;
+        if entry
+            .auth_deadline
+            .is_some_and(|end| tokio::time::Instant::now() >= end)
+        {
+            return Err(ComfortError::unauthorized(
+                "authentication deadline elapsed",
+            ));
+        }
+        entry.auth_deadline = None;
         if entry.state != ConnectionState::Authenticated {
             entry.state = ConnectionState::Authenticated;
             self.metrics.authenticated_sessions += 1;
@@ -522,9 +539,15 @@ impl ConnectionTable {
 
     // Install before releasing the admission lock. Notify retains a permit even
     // when the socket task is not yet waiting, and coalesces bursts per writer.
-    pub(crate) fn attach_writer(&mut self, id: SessionId, writer: Arc<Notify>) {
+    pub(crate) fn attach_writer(
+        &mut self,
+        id: SessionId,
+        writer: Arc<Notify>,
+        deadline: Option<tokio::time::Instant>,
+    ) {
         if let Some(entry) = self.sessions.get_mut(&id) {
             entry.writer = Some(writer);
+            entry.auth_deadline = deadline;
         }
     }
 
@@ -587,6 +610,30 @@ impl ConnectionTable {
         out
     }
 
+    /// Track departures of authenticated players for simulation cleanup.
+    /// Call before admission and drain every tick. Each pending entry reserves
+    /// one connection slot, so a stalled consumer cannot grow the queue.
+    ///
+    /// ```
+    /// use comfort_net::ConnectionTable;
+    /// let mut table = ConnectionTable::new(16, 4, 8, 1, 30000);
+    /// table.track_departures();
+    /// let mut departed = Vec::new();
+    /// table.drain_departures(&mut departed);
+    /// ```
+    pub fn track_departures(&mut self) {
+        self.departures.get_or_insert_with(VecDeque::new);
+    }
+
+    /// Replace the scratch list with departed session and player pairs.
+    /// Verify ownership in the simulation before despawning.
+    pub fn drain_departures(&mut self, out: &mut Vec<(SessionId, PlayerId)>) {
+        out.clear();
+        if let Some(queue) = &mut self.departures {
+            out.extend(queue.drain(..));
+        }
+    }
+
     /// Removes and returns a session entry, decrementing per-IP quotas cleanly.
     pub fn disconnect(&mut self, session_id: SessionId) -> Option<SessionEntry> {
         let entry = self.remove_session(session_id)?;
@@ -599,6 +646,9 @@ impl ConnectionTable {
     fn remove_session(&mut self, session_id: SessionId) -> Option<SessionEntry> {
         let mut entry = self.sessions.remove(&session_id)?;
         if entry.state == ConnectionState::Authenticated {
+            if let (Some(queue), Some(player)) = (&mut self.departures, entry.player_id) {
+                queue.push_back((session_id, player));
+            }
             self.metrics.authenticated_sessions =
                 self.metrics.authenticated_sessions.saturating_sub(1);
         }
@@ -701,6 +751,39 @@ mod writer_tests {
     use super::*;
 
     #[test]
+    fn departures_reserve_capacity_and_expired_handshakes_fail_closed() {
+        let mut table = ConnectionTable::new(1, 1, 8, 4, 1000);
+        table.track_departures();
+        let peer = ([127, 0, 0, 1], 5000).into();
+        let player = PlayerId::new(7).unwrap();
+        let first = table.admit(peer, 0).unwrap();
+        table.attach_writer(
+            first,
+            Arc::new(Notify::new()),
+            Some(tokio::time::Instant::now()),
+        );
+        table
+            .push_inbound(
+                first,
+                WireFrame::new(1, Bytes::from_static(b"hello")).unwrap(),
+                500,
+            )
+            .unwrap();
+        assert!(table.mark_authenticated(first, Some(player)).is_err());
+        table.disconnect(first);
+        let next = table.admit(peer, 600).unwrap();
+        table.mark_authenticated(next, Some(player)).unwrap();
+        assert_eq!(table.reap_idle(1601), vec![next]);
+        assert!(table.admit(peer, 1700).is_err());
+        let mut departed = Vec::new();
+        table.drain_departures(&mut departed);
+        assert_eq!(departed, [(next, player)]);
+        assert!(table.admit(peer, 1700).is_ok());
+        table.drain_departures(&mut departed);
+        assert!(departed.is_empty());
+    }
+
+    #[test]
     fn overlapping_tcp_endpoints_never_share_identity() {
         let mut table = ConnectionTable::new(4, 4, 8, 4, 1000);
         let peer = ([127, 0, 0, 1], 5000).into();
@@ -727,7 +810,7 @@ mod writer_tests {
         let route = SessionRoute::Tcp(([127, 0, 0, 1], 5001).into());
         let id = table.admit_on(route, peer, 0).unwrap();
         let writer = Arc::new(Notify::new());
-        table.attach_writer(id, writer.clone());
+        table.attach_writer(id, writer.clone(), None);
         let mut batch = Vec::new();
         for i in 0..33 {
             table
