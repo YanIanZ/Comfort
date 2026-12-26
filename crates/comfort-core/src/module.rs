@@ -328,3 +328,106 @@ impl ModuleManager {
             .map(|e| e.state)
     }
 }
+
+#[cfg(test)]
+mod lifecycle_tests {
+    use super::*;
+
+    struct FailsInit {
+        log: &'static str,
+    }
+    impl Module for FailsInit {
+        fn name(&self) -> &'static str {
+            "fails_init"
+        }
+        fn on_init(&mut self, registry: &mut TypedRegistry) -> ComfortResult<()> {
+            let trace = registry.get_mut::<Vec<String>>().expect("trace");
+            trace.push(self.log.to_owned());
+            Err(ComfortError::config("init failure"))
+        }
+    }
+
+    struct Healthy {
+        name: &'static str,
+        deps: &'static [&'static str],
+    }
+    impl Module for Healthy {
+        fn name(&self) -> &'static str {
+            self.name
+        }
+        fn dependencies(&self) -> &'static [&'static str] {
+            self.deps
+        }
+        fn on_init(&mut self, registry: &mut TypedRegistry) -> ComfortResult<()> {
+            registry
+                .get_mut::<Vec<String>>()
+                .expect("trace")
+                .push(format!("init:{}", self.name));
+            Ok(())
+        }
+        fn on_start(&mut self, registry: &mut TypedRegistry) -> ComfortResult<()> {
+            registry
+                .get_mut::<Vec<String>>()
+                .expect("trace")
+                .push(format!("start:{}", self.name));
+            Ok(())
+        }
+        fn on_stop(&mut self, registry: &mut TypedRegistry) -> ComfortResult<()> {
+            registry
+                .get_mut::<Vec<String>>()
+                .expect("trace")
+                .push(format!("stop:{}", self.name));
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn failed_init_stops_previously_started_modules_in_reverse_order() {
+        let mut registry = TypedRegistry::new();
+        registry.insert(Vec::<String>::new());
+        let mut manager = ModuleManager::new();
+        manager
+            .register(Healthy {
+                name: "base",
+                deps: &[],
+            })
+            .expect("register base");
+        manager
+            .register(FailsInit {
+                log: "init:fails_init",
+            })
+            .expect("register failing");
+        assert!(manager.init_and_start(&mut registry).is_err());
+        let trace = registry.get::<Vec<String>>().expect("trace").clone();
+        // base initialized, then failing module failed init, then base was rolled back.
+        assert_eq!(
+            trace,
+            vec!["init:base", "init:fails_init", "stop:base"],
+            "rollback must stop started modules in reverse order"
+        );
+        assert_eq!(manager.state_of("fails_init"), Some(ModuleState::Stopped));
+        assert_eq!(manager.state_of("base"), Some(ModuleState::Stopped));
+        assert!(!manager.all_running());
+    }
+
+    #[test]
+    fn all_running_reports_state_after_successful_start() {
+        let mut registry = TypedRegistry::new();
+        registry.insert(Vec::<String>::new());
+        let mut manager = ModuleManager::new();
+        assert!(manager.all_running()); // vacuously true with no registered modules
+        assert!(manager.is_empty());
+        manager
+            .register(Healthy {
+                name: "only",
+                deps: &[],
+            })
+            .expect("register");
+        assert_eq!(manager.len(), 1);
+        assert!(!manager.all_running());
+        manager.init_and_start(&mut registry).expect("start");
+        assert!(manager.all_running());
+        manager.stop_all(&mut registry).expect("stop");
+        assert!(!manager.all_running());
+    }
+}

@@ -14,7 +14,7 @@ fn registries() -> impl Strategy<Value = (ItemRegistry, ItemId, u16)> {
             registry
                 .register(ItemDef {
                     id,
-                    slug: SlugId::parse(&format!("item-{i}")).expect("valid slug"),
+                    slug: SlugId::parse(format!("item-{i}")).expect("valid slug"),
                     display_name: format!("Item {i}"),
                     max_stack,
                     tradeable: true,
@@ -59,7 +59,7 @@ proptest! {
                 prop_assert_eq!(inv.count_of(item), full, "failed add must not mutate");
             }
         }
-        prop_assert!(inv.count_of(item) <= capacity as u32);
+        prop_assert!(inv.count_of(item) <= capacity);
         prop_assert!(before <= full);
     }
 
