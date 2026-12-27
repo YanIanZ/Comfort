@@ -96,3 +96,5 @@ Reviewed source patches from 49f99a4, 3778500 and 758e086 plus QA evidence
 8b35f36. Rehearsal 69b35b6 passed default workspace checks and MSRV.
 No public declaration changes detected. Socket failures remain under
 investigation. No remote PR, tag, merge or release authorization.
+
+- 2ea0e65 follow-up passed 93 targeted checks including reactor fairness, datagram boundaries and activity timing. Four short socket reruns passed without concurrent builds. Earlier failures remain open. Draft PRs authorized for CI only.

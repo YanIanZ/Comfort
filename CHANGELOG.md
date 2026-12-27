@@ -8,6 +8,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### 1.3 development
 
+- Report client scheduling and exchange durations on LoadLab activity gaps. Keep the 750 ms deadline.
+- Check scheduling fairness, world ordering and rejection of malformed datagram batches.
+
 - Consume the owned datagram buffer during frame decode and release empty payloads.
 - Count successful pre-auth checks in Shield admission metrics. Authenticated messages no longer increase this counter.
 - Pause 50 ms after failed HTTP, admin and gameplay TCP accepts. Shutdown can interrupt this wait.

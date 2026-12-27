@@ -194,3 +194,5 @@ Local patch rehearsal from 1792ba9 covers datagram ownership, listener
 retry pacing, Shield accounting and repeated WAL recovery. See
 [development gates](../roadmap/COMFORT_1.3_GATES.md).
 Hosted qualification and release approval remain open. No version bump.
+
+- 2ea0e65 follow-up passed 93 targeted checks including reactor fairness, datagram boundaries and activity timing. Four short socket reruns passed without concurrent builds. Earlier failures remain open. Draft PRs authorized for CI only.

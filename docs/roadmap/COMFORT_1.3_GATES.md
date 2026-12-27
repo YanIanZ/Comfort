@@ -55,3 +55,17 @@ public declarations or manifests. This is partial compatibility evidence.
 CPU time on that workload only. [Integrated LoadLab](../benchmarks/cf13-integrated/README.md)
 records three failed ramps and a separate baseline latency failure.
 Qualification remains open, including isolated reruns and all-feature gates.
+
+## Follow-up at 2ea0e65
+
+93 targeted tests including doctests passed across comfort-net, comfort-engine
+and comfort-loadlab. Coverage now includes malformed owned batches and
+64/65 boundaries, 48 single-frame ticks with three ready peers, 33-world
+ordering above the parallel scheduling threshold and activity-gap diagnostics.
+No scheduler algorithm change. Strict all-target all-feature workspace
+Clippy, formatting, local secret scan, cargo deny and cargo audit for both
+lockfiles passed. See [quiet checks](../benchmarks/cf13-quiet/README.md),
+[QA review](../audits/COMFORT_1.3_QA_COMPATIBILITY.md) and
+[security review](../audits/COMFORT_1.3_INTEGRATION_SECURITY_REVIEW.md).
+Owner authorized draft PRs for CI only. Earlier publication status refers
+to the first local rehearsal. No release or merge authorization.
