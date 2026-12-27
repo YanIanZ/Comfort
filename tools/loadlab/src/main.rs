@@ -175,6 +175,26 @@ fn source_ip(index: usize) -> Ipv4Addr {
     Ipv4Addr::new(127, 99, (group % 254) as u8, (group / 254 + 1) as u8)
 }
 
+// Both scheduling and exchange time count toward the same deadline.
+fn check_activity(
+    last: Instant,
+    scheduled: Instant,
+    sent: Instant,
+    received: Instant,
+) -> ComfortResult<()> {
+    let gap = received.duration_since(last);
+    if gap > IO_DEADLINE {
+        return Err(ComfortError::overloaded(format!(
+            "client activity gap gap_us={} before_send_us={} wake_late_us={} exchange_us={}",
+            gap.as_micros(),
+            sent.duration_since(last).as_micros(),
+            sent.saturating_duration_since(scheduled).as_micros(),
+            received.duration_since(sent).as_micros()
+        )));
+    }
+    Ok(())
+}
+
 async fn simulate(
     addr: SocketAddr,
     source: Option<Ipv4Addr>,
@@ -201,7 +221,7 @@ async fn simulate(
     let mut measured = 0_u64;
     let mut last = Instant::now();
     loop {
-        cadence.tick().await;
+        let scheduled = cadence.tick().await;
         let sent = Instant::now();
         let window = cohort.window.get().copied();
         if window.is_some_and(|(_, end)| sent >= end) {
@@ -223,10 +243,9 @@ async fn simulate(
         if response.channel != channel || response.payload != frame.payload {
             return Err(ComfortError::validation("unexpected frame response"));
         }
-        if last.elapsed() > IO_DEADLINE {
-            return Err(ComfortError::overloaded("client activity gap"));
-        }
-        last = Instant::now();
+        let received = Instant::now();
+        check_activity(last, scheduled, sent, received)?;
+        last = received;
         if ordinal == 0 {
             cohort.ready.fetch_add(1, Ordering::Release);
         }
@@ -417,6 +436,19 @@ async fn qualify(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn activity_deadline_covers_late_wakes_and_slow_exchanges() {
+        let last = Instant::now();
+        let due = last + CLIENT_INTERVAL;
+        let limit = last + IO_DEADLINE;
+        check_activity(last, due, due, limit).unwrap();
+        let late = limit + Duration::from_micros(1);
+        let wake = check_activity(last, due, limit, late).unwrap_err();
+        assert_eq!(wake.message(), "client activity gap gap_us=750001 before_send_us=750000 wake_late_us=550000 exchange_us=1");
+        let exchange = check_activity(last, due, due, late).unwrap_err();
+        assert_eq!(exchange.message(), "client activity gap gap_us=750001 before_send_us=200000 wake_late_us=0 exchange_us=550001");
+    }
 
     #[test]
     fn supported_tiers_and_windows_are_bounded() {
