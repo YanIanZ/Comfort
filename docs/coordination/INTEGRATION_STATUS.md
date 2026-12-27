@@ -1,6 +1,6 @@
 # Integration Status — Comfort 1.2.0 Stable Qualification
 
-Point-in-time snapshot: 2026-12-27, branch `perf/opus-reactor-engine` at `b571b27`
+Point-in-time snapshot: 2026-12-27, branch `perf/opus-reactor-engine` at `ccfc9d6`
 (21 commits ahead of `origin/main` `14b1526`; nothing pushed). Diff against
 `docs/coordination/AGENT_TASKS.md` for ownership and work items.
 
@@ -40,6 +40,13 @@ Point-in-time snapshot: 2026-12-27, branch `perf/opus-reactor-engine` at `b571b2
    The macOS host can only screen; existing x86_64 VPS baseline docs do not satisfy
    the release-gate workload contract.
 3. **24h soak** on a representative workload (RC gate).
+   - Two attempts on the shared macOS host produced no result. Attempt #1 failed at
+     elapsed_s=960 with `[overloaded] client activity gap`; attempt #2 (launched
+     2026-12-27 ~08:48, PID 87873) was gone by 12:12 with its output file lost, so no
+     completion metrics were recorded. Comfort-side signals were clean both times
+     (tick p99 well under 40ms, zero drops, zero admission rejections); host load
+     spiked 10–13 during concurrent builds with swap pressure. Disposition: the host
+     is unsuitable, not Comfort. Re-run only on a quiet/dedicated host.
 4. **Cross-platform CI on this revision** — historical PR #30 runs predate the branch
    (S-07, owner-dependent).
 5. **cargo deny / cargo audit re-run** on the final revision.

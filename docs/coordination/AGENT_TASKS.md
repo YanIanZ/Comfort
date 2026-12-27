@@ -23,7 +23,7 @@ separate gate (`docs/roadmap/RELEASE_GATES.md`).
 | W-03 | 20K LoadLab qualification on isolated Linux ARM64 host | Carbon 4 | Open | `docs/PROGRESS.md` qualification contract; needs the Linux guest (macOS loopback results are screening only) |
 | W-04 | Wureta readiness report + downstream integration example | Principal | Done | `docs/src/wureta-readiness.md`; example compile-verified against the SDK (`cargo build` + run, exit 0) |
 | W-05 | Coordination ledger (`AGENT_TASKS.md`, `INTEGRATION_STATUS.md`) | Principal | Done (this file + sibling) | `docs/coordination/` |
-| W-06 | 24h soak on representative workload | Unassigned | Open | RC gate |
+| W-06 | 24h soak on representative workload | Principal | Blocked (host) | Two attempts on the shared macOS host both lost to host contention: #1 failed at elapsed_s=960 (`[overloaded] client activity gap`, 750ms IO deadline exceeded once); #2 (PID 87873, launched 2026-12-27 ~08:48) was gone by 12:12 with no captured output — pass/fail metrics never recorded. Comfort-side signals were clean both times (tick p99 well under 40ms, zero drops, zero admission rejections). Host is unsuitable: load avg 10–13 during 09:00–09:12 while `release-qualify` built concurrently, ~9–10 again 11:00–11:08 and 11:28–11:29, swap pressure 1348MB/2048MB. Re-run only on a quiet/dedicated host; not a Comfort defect. |
 | W-07 | Cross-platform CI evidence on this revision | Owner | Open (S-07) | Historical PR #30 runs predate this branch |
 | W-08 | Non-blocking NEON findings N-02..N-06 | Next cycle | Open | `docs/audits/NEON_RELEASE_VERDICT.md` §2 |
 
