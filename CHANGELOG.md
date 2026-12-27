@@ -13,7 +13,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - Consume the owned datagram buffer during frame decode and release empty payloads.
 - Count successful pre-auth checks in Shield admission metrics. Authenticated messages no longer increase this counter.
-- Pause 50 ms after failed HTTP, admin and gameplay TCP accepts. Shutdown can interrupt this wait.
+- Retry an initial interrupted, aborted or reset TCP accept immediately. Pace repeated failures with a cancellable delay up to 50 ms across gameplay and HTTP listeners.
+- Add optional ENet challenge rate and burst limits that persist across queue drains.
+- Keep 32 coordinator timings in LoadLab for diagnosing failed runs.
 - Exercise repeated WAL compaction at the spent-key limit, session roaming and both ENet challenge drain paths.
 
 ### Fixed

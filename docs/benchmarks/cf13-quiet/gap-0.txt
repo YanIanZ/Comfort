@@ -1,0 +1,37 @@
+shared_io_workers=1
+coordinator_failure_at_us=3162687
+tick_at_us=907052 tick_wake_late_us=6977 work_us=959 sqlite_us=0 probe_us=0
+tick_at_us=950836 tick_wake_late_us=761 work_us=31 sqlite_us=0 probe_us=0
+tick_at_us=1002619 tick_wake_late_us=2544 work_us=39 sqlite_us=1023 probe_us=24234
+tick_at_us=1051870 tick_wake_late_us=1795 work_us=35 sqlite_us=0 probe_us=0
+tick_at_us=1101505 tick_wake_late_us=1430 work_us=49 sqlite_us=0 probe_us=0
+tick_at_us=1151252 tick_wake_late_us=1177 work_us=31 sqlite_us=0 probe_us=0
+tick_at_us=1207692 tick_wake_late_us=7617 work_us=48 sqlite_us=0 probe_us=0
+tick_at_us=1251614 tick_wake_late_us=1539 work_us=63 sqlite_us=0 probe_us=0
+tick_at_us=1306653 tick_wake_late_us=6578 work_us=691 sqlite_us=0 probe_us=0
+tick_at_us=1350585 tick_wake_late_us=509 work_us=255 sqlite_us=0 probe_us=0
+tick_at_us=1401756 tick_wake_late_us=1681 work_us=187 sqlite_us=0 probe_us=0
+tick_at_us=1451318 tick_wake_late_us=1243 work_us=53 sqlite_us=0 probe_us=0
+tick_at_us=1520654 tick_wake_late_us=20579 work_us=366 sqlite_us=0 probe_us=0
+tick_at_us=1562716 tick_wake_late_us=12641 work_us=29 sqlite_us=0 probe_us=0
+tick_at_us=1601096 tick_wake_late_us=1021 work_us=1029 sqlite_us=0 probe_us=0
+tick_at_us=1651332 tick_wake_late_us=1257 work_us=37 sqlite_us=0 probe_us=0
+tick_at_us=1701866 tick_wake_late_us=1791 work_us=27 sqlite_us=0 probe_us=0
+tick_at_us=1750604 tick_wake_late_us=529 work_us=26 sqlite_us=0 probe_us=0
+tick_at_us=1801129 tick_wake_late_us=1054 work_us=41 sqlite_us=0 probe_us=0
+tick_at_us=1850897 tick_wake_late_us=822 work_us=59 sqlite_us=0 probe_us=0
+tick_at_us=1902406 tick_wake_late_us=2331 work_us=24 sqlite_us=0 probe_us=0
+tick_at_us=1951422 tick_wake_late_us=1347 work_us=94 sqlite_us=0 probe_us=0
+tick_at_us=2001528 tick_wake_late_us=1453 work_us=46 sqlite_us=1448 probe_us=16053
+tick_at_us=2051562 tick_wake_late_us=1487 work_us=62 sqlite_us=0 probe_us=0
+tick_at_us=2100800 tick_wake_late_us=725 work_us=97 sqlite_us=0 probe_us=0
+tick_at_us=2151148 tick_wake_late_us=1073 work_us=17 sqlite_us=0 probe_us=0
+tick_at_us=2201682 tick_wake_late_us=1606 work_us=56 sqlite_us=0 probe_us=0
+tick_at_us=2251531 tick_wake_late_us=1456 work_us=30 sqlite_us=0 probe_us=0
+tick_at_us=2300517 tick_wake_late_us=442 work_us=57 sqlite_us=0 probe_us=0
+tick_at_us=2351581 tick_wake_late_us=1506 work_us=38 sqlite_us=0 probe_us=0
+tick_at_us=2401827 tick_wake_late_us=1752 work_us=38 sqlite_us=0 probe_us=0
+tick_at_us=3123172 tick_wake_late_us=673097 work_us=49 sqlite_us=1338 probe_us=38114
+ramp_tick_p99_us=1030
+clients=100 completed=0 peak_sessions=49 min_active=0 held_ms=0 responses=0 min_responses=0 ticks=0 tick_p50_us=0 tick_p95_us=0 tick_p99_us=0 tick_p999_us=0 sqlite_p99_us=0 peak_rss_kib=5408 peak_cpu_pct=3.0 inbound_drops=0 outbound_drops=0 event_drops=0 admission_rejections=0 errors=1 first_error=[overloaded] client activity gap gap_us=873387 before_send_us=148992 wake_late_us=1690 exchange_us=724394 received_at_us=3126085
+[overloaded] qualification failed at 100 clients

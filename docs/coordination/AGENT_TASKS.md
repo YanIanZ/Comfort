@@ -61,3 +61,8 @@ separate gate (`docs/roadmap/RELEASE_GATES.md`).
 - QA · 3b88fd3 · independent source and CI review of 69b35b6 against 1792ba9. Signatures unchanged, admission counter and retry timing observable. Baseline checks historical only. Candidate unavailable remotely. See docs/audits/COMFORT_1.3_QA_COMPATIBILITY.md for MSRV, all-feature, size and benchmark gaps.
 
 - 2ea0e65 follow-up passed 93 targeted checks including reactor fairness, datagram boundaries and activity timing. Four short socket reruns passed without concurrent builds. Earlier failures remain open. Draft PRs authorized for CI only.
+- R05 added EnetEndpoint::with_challenge_rate_limit(per_second, burst) on security/v1.3-shield. Existing defaults preserved. Threat model and clock/drain tests added. Integration validation pending.
+- R01 · 6e33764 · test/v1.3-gaps based on fee6454. Bounded 32-tick failure trace aligns wake, work, SQLite and resource timing with client activity. No deadline changes. rustfmt and diff check passed. Lead validation pending. Earlier causes remain unverified.
+- R04 b45fc9d — pooled UDP probe, 6 warm pairs per size, median CPU -6.8% single / -3.8% batch, median RSS +8 KiB both. docs/benchmarks/cf13-pooled.md. Release example strict Clippy and comfort-net fmt passed. No runtime change.
+
+- PR #46 follow-up through cde4c41. Shared TCP retry pacing, optional ENet challenge budget, serial equivalence through 128 worlds, pooled codec evidence and bounded gap traces. 117 targeted passes. R01 historical cause and R07 budgets still open. See COMFORT_1.3_GATES.md.
