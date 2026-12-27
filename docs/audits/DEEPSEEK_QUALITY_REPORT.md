@@ -9,21 +9,38 @@ Platform: macOS (aarch64-darwin), Rust 1.99.0
 
 ## Test execution results
 
-Command: `cargo test --workspace`
+Command: `cargo test --workspace` (final revision `773fca7`)
 
 | Metric | Value |
 |---|---|
-| Tests executed | 190 |
-| Passed | 190 |
+| Tests executed | 196 |
+| Passed | 196 |
 | Failed | 0 |
 | Ignored | 0 |
-| Doc tests | 4 passed (2 crates) |
+| Doc tests | 27 passed (multiple crates) |
 | Clippy (`--all-targets`) | 0 warnings, 0 errors |
 | `cargo fmt --all --check` | clean |
 | `cargo doc --no-deps` | clean |
 | `cargo build --examples` | clean |
 
 Baseline before this change: 160 workspace tests + 2 doc tests.
+
+Note: `durable_index_survives_restart_and_compaction` takes ~225s on macOS
+debug builds (32,768 individually synced WAL appends); it is deterministic,
+not flaky. The CLI template test similarly takes ~450s. Both are expected
+gate time, not failures.
+
+## N-01 storage-integrity defect (found and fixed during qualification)
+
+NEON's review surfaced a P2 double-credit: the WAL ledger's idempotency check
+consulted only the bounded 32,768-receipt cache, so an evicted key re-executed
+and moved balances twice. Confirmed by a focused reproducer
+(`crates/comfort-storage/tests/idempotency_eviction.rs`). Fixed by a durable
+append-only idempotency index that survives eviction, restart, and compaction;
+stale keys beyond the replay window are rejected deterministically. This fix
+landed as `95fe6f0`; a follow-up rewrite (`ac7bd7d`) that scanned the WAL file
+per cache-miss deadlocked in-memory stores and was reverted in favor of the
+index (`773fca7`).
 
 ## New tests added
 
@@ -48,6 +65,12 @@ module registration, clean `run_until_shutdown` shutdown.
 `crates/comfort-storage/tests/failure_injection.rs`: WAL byte-budget fail-closed,
 insufficient-funds no-op, idempotent replay, torn-tail truncation, corrupt
 checksum recovery, compaction state preservation.
+
+### D5: Idempotency eviction (1 new suite, 4 tests)
+
+`crates/comfort-storage/tests/idempotency_eviction.rs`: evicted keys cannot
+double-credit or double-transfer, the expired-key conflict is deterministic and
+documented, and the durable index survives restart and compaction.
 
 ## D3: Fuzz execution results
 
