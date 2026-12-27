@@ -2,11 +2,8 @@
 //! never re-execute. Retries after eviction either replay the committed receipt or
 //! fail with a deterministic "key expired" conflict; balances never move twice.
 
-use bytes::Bytes;
 use comfort_core::{AccountId, IdempotencyKey};
-use comfort_storage::{
-    EconomyLedger, KeyValueStore, StorageActor, WalStorage, IDEMPOTENCY_KEY_EXPIRED,
-};
+use comfort_storage::{EconomyLedger, StorageActor, WalStorage, IDEMPOTENCY_KEY_EXPIRED};
 
 fn key(raw: &str) -> IdempotencyKey {
     IdempotencyKey::parse(raw).expect("valid idempotency key")
@@ -68,8 +65,8 @@ async fn evicted_key_cannot_double_credit() {
     // Exactly one 100-unit credit and 32,768 filler credits may have applied.
     let balance = store.balance(alice).await.expect("balance");
     assert!(
-        balance == 100 + 32_768 || balance == 32_768,
-        "balance must show the filler credits plus at most one target credit, got {balance}"
+        balance == 100 + 32_768,
+        "balance must show the filler credits plus exactly one target credit, got {balance}"
     );
 }
 
@@ -135,11 +132,10 @@ async fn evicted_key_cannot_double_transfer() {
             assert!(err.message().contains("expired") || err.message().contains("evicted"));
         }
     }
-    let bob_expected = if stale.is_ok() { 100 } else { 50 };
     let alice_balance = store.balance(alice).await.expect("alice");
     let bob_balance = store.balance(bob).await.expect("bob");
     assert_eq!(
-        bob_balance, bob_expected,
+        bob_balance, 50,
         "bob must hold exactly the committed transfer proceeds"
     );
     assert!(
@@ -194,79 +190,57 @@ async fn durable_index_survives_restart_and_compaction() {
     let path = dir.path().join("n01.wal");
     let alice = AccountId::new(11).expect("account");
 
-    {
-        let store = WalStorage::open_wal(&path).expect("open wal");
+    let bob = AccountId::new(12).unwrap();
+    let store = WalStorage::open_wal(&path).unwrap();
+    store
+        .credit(StorageActor::System, alice, 25, key("persisted"), "first")
+        .await
+        .unwrap();
+    // Only ledger transactions rotate the receipt cache. Leave Alice with no
+    // cached receipt so compaction must checkpoint her balance independently.
+    for i in 0..32_768u64 {
         store
-            .credit(StorageActor::System, alice, 25, key("persisted"), "first")
+            .credit(StorageActor::System, bob, 1, key(&format!("f-{i}")), "fill")
             .await
-            .expect("credit");
-        // Rotate the cache so the receipt is evicted before the process "restarts".
-        for i in 0..32_768u64 {
-            store
-                .put_cas(
-                    StorageActor::System,
-                    "kv",
-                    &format!("k-{i}"),
-                    Bytes::from_static(b"v"),
-                    None,
-                )
-                .await
-                .expect("filler kv");
-        }
-        let replay = store
-            .credit(
-                StorageActor::System,
-                alice,
-                25,
-                key("persisted"),
-                "stale retry",
-            )
-            .await;
-        assert!(
-            replay.is_err() || replay.expect("replay").replayed,
-            "evicted key must not re-execute before restart"
-        );
+            .unwrap();
     }
 
-    // Reopen: WAL replay rebuilds the durable index from history.
-    let store = WalStorage::open_wal(&path).expect("reopen");
-    let stale = store
+    async fn check(store: &WalStorage, alice: AccountId, bob: AccountId) {
+        let err = store
+            .credit(StorageActor::System, alice, 25, key("persisted"), "retry")
+            .await
+            .unwrap_err();
+        assert_eq!(err.code(), "conflict");
+        assert_eq!(err.message(), IDEMPOTENCY_KEY_EXPIRED);
+        assert_eq!(store.balance(alice).await.unwrap(), 25);
+        assert_eq!(store.balance(bob).await.unwrap(), 32_768);
+        let oldest = store
+            .credit(StorageActor::System, bob, 1, key("f-0"), "retry")
+            .await
+            .unwrap();
+        assert!(oldest.replayed);
+        assert_eq!(oldest.to_balance_after, Some(1));
+    }
+
+    check(&store, alice, bob).await;
+    drop(store);
+    let store = WalStorage::open_wal(&path).unwrap();
+    check(&store, alice, bob).await;
+    store.compact().unwrap();
+    drop(store);
+    let store = WalStorage::open_wal(&path).unwrap();
+    check(&store, alice, bob).await;
+    // A checkpoint must not consume a user key or evict a real receipt.
+    let fresh = store
         .credit(
             StorageActor::System,
             alice,
-            25,
-            key("persisted"),
-            "retry after restart",
+            1,
+            key("wal-checkpoint-11"),
+            "fresh",
         )
-        .await;
-    match stale {
-        Ok(receipt) => assert!(receipt.replayed, "committed key must replay after restart"),
-        Err(err) => assert_eq!(err.code(), "conflict", "{}", err.message()),
-    }
-    assert_eq!(
-        store.balance(alice).await.expect("balance"),
-        25,
-        "restart must not double-credit"
-    );
-
-    // Compaction must preserve the index, not just cached receipts.
-    store.compact().expect("compact");
-    let after_compact = store
-        .credit(
-            StorageActor::System,
-            alice,
-            25,
-            key("persisted"),
-            "retry after compaction",
-        )
-        .await;
-    match after_compact {
-        Ok(receipt) => assert!(receipt.replayed, "compacted key must replay"),
-        Err(err) => assert_eq!(err.code(), "conflict", "{}", err.message()),
-    }
-    assert_eq!(
-        store.balance(alice).await.expect("balance"),
-        25,
-        "compaction must not resurrect spent keys"
-    );
+        .await
+        .unwrap();
+    assert!(!fresh.replayed);
+    assert_eq!(fresh.to_balance_after, Some(26));
 }

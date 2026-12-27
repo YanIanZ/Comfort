@@ -1,10 +1,24 @@
 # Integration Status — Comfort 1.2.0 Stable Qualification
 
-Point-in-time snapshot: 2026-12-27, branch `perf/opus-reactor-engine` at `ccfc9d6`
-(21 commits ahead of `origin/main` `14b1526`; nothing pushed). Diff against
-`docs/coordination/AGENT_TASKS.md` for ownership and work items.
+## Review update, 2026-12-27
 
-## Verified on this branch (local evidence)
+[PR #32](https://github.com/YanIanZ/Comfort/pull/32) at `588fa26` passed the
+security, documentation and reproducibility workflows. [CI](https://github.com/YanIanZ/Comfort/actions/runs/52068310412)
+passed all four platform suites but failed to select a release benchmark.
+See [the engineering ledger](../PROGRESS.md) for local fixes and the 20K result.
+
+The SOL storage implementation matches the PR at `f3d73cb`. ASTRA's lifecycle
+implementation at `4635156` is present with minor comment and test differences.
+FABLE at `7a5e50b` remains separate. Its `transition_player` removes the source
+spatial entry before collision validation and skips the per-world player limit.
+Require regression tests for both cases before integration.
+
+## Historical snapshot at `ccfc9d6`
+
+The following local checks predate the PR follow-up. See
+[`AGENT_TASKS.md`](AGENT_TASKS.md) for ownership.
+
+### Verified on this branch (local evidence)
 
 | Area | Evidence | Result |
 |---|---|---|
@@ -47,8 +61,7 @@ Point-in-time snapshot: 2026-12-27, branch `perf/opus-reactor-engine` at `ccfc9d
      (tick p99 well under 40ms, zero drops, zero admission rejections); host load
      spiked 10–13 during concurrent builds with swap pressure. Disposition: the host
      is unsuitable, not Comfort. Re-run only on a quiet/dedicated host.
-4. **Cross-platform CI on this revision** — historical PR #30 runs predate the branch
-   (S-07, owner-dependent).
+4. **Cross-platform CI** — rerun the complete gate on the updated candidate (S-07).
 5. **cargo deny / cargo audit re-run** on the final revision.
    - RESOLVED locally: `cargo deny check` (advisories, bans, licenses, sources all ok)
      and `cargo audit` (exit 0, 1691 advisories scanned, 263 deps) both clean on

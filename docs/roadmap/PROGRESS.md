@@ -1,5 +1,13 @@
 # Comfort Framework progress
 
+## 1.2 candidate follow-up, 2026-12-27
+
+[PR #32](https://github.com/YanIanZ/Comfort/pull/32) restores benchmark
+selection, checks spatial observer ordering and fixes receipt replay after
+compaction. See the [engineering ledger](../PROGRESS.md) for the key budget,
+local test results and the remaining qualification work. The release stays
+at RC.1 pending independent review and representative soak evidence.
+
 ## Current connection benchmark
 
 The [RC.1 Linux report](../benchmarks/2026-12-26-rc1-loadlab-linux-x64.md) supports a public benchmark of 5,000 simultaneous TCP loopback connections in 10–30 second trials. The [27 December x86_64 VPS baseline](../benchmarks/2026-12-27-x86_64-vps-baseline.md) holds 20,000 authenticated, traffic-active sessions for 10 seconds with zero errors and holds 25,000 as an overload experiment on a shared 16-vCPU host. The [current roadmap](../../README.md#roadmap) sets goals of 20,000 for v1.2 and 50,000 for v1.3 and supersedes earlier milestone projections below.

@@ -12,6 +12,38 @@ fn alice() -> AccountId {
 }
 
 #[tokio::test]
+async fn compaction_preserves_original_receipt_and_current_balance() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("receipts.wal");
+    let store = WalStorage::open_wal(&path).unwrap();
+    let first = IdempotencyKey::parse("first").unwrap();
+    let original = store
+        .credit(StorageActor::System, alice(), 10, first.clone(), "first")
+        .await
+        .unwrap();
+    store
+        .credit(
+            StorageActor::System,
+            alice(),
+            20,
+            IdempotencyKey::parse("second").unwrap(),
+            "second",
+        )
+        .await
+        .unwrap();
+    store.compact().unwrap();
+    drop(store);
+    let store = WalStorage::open_wal(&path).unwrap();
+    let replay = store
+        .credit(StorageActor::System, alice(), 10, first, "retry")
+        .await
+        .unwrap();
+    assert!(replay.replayed);
+    assert_eq!(replay.to_balance_after, original.to_balance_after);
+    assert_eq!(store.balance(alice()).await.unwrap(), 30);
+}
+
+#[tokio::test]
 async fn max_wal_bytes_fails_closed_without_state_mutation() {
     let dir = tempfile::tempdir().expect("tmp");
     let path = dir.path().join("budget.wal");
@@ -201,4 +233,49 @@ async fn compact_reduces_wal_size_and_preserves_state() {
         .expect("state survives compaction");
     assert_eq!(value.as_ref(), &[63u8; 32]);
     assert_eq!(version, VersionToken(1));
+}
+
+#[tokio::test]
+async fn key_budget_rejects_new_transactions_and_undersized_recovery_without_writes() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("keys.wal");
+    let key = |s: &str| IdempotencyKey::parse(s).unwrap();
+    let store = WalStorage::open_wal_with_limits(&path, None, 2).unwrap();
+    for name in ["one", "two"] {
+        store
+            .credit(StorageActor::System, alice(), 1, key(name), "fill")
+            .await
+            .unwrap();
+    }
+    store.compact().unwrap();
+    drop(store);
+    let snapshot = std::fs::read(&path).unwrap();
+    assert_eq!(
+        WalStorage::open_wal_with_limits(&path, None, 1)
+            .unwrap_err()
+            .code(),
+        "limit_exceeded"
+    );
+    let store = WalStorage::open_wal_with_limits(&path, None, 2).unwrap();
+    assert!(
+        store
+            .credit(StorageActor::System, alice(), 1, key("one"), "retry")
+            .await
+            .unwrap()
+            .replayed
+    );
+    let err = store
+        .debit(StorageActor::System, alice(), 1, key("three"), "full")
+        .await
+        .unwrap_err();
+    assert_eq!(err.code(), "limit_exceeded");
+    assert_eq!(store.balance(alice()).await.unwrap(), 2);
+    assert_eq!(std::fs::read(&path).unwrap(), snapshot);
+    drop(store);
+    let store = WalStorage::open_wal_with_limits(&path, None, 3).unwrap();
+    store
+        .debit(StorageActor::System, alice(), 1, key("three"), "expanded")
+        .await
+        .unwrap();
+    assert_eq!(store.balance(alice()).await.unwrap(), 1);
 }

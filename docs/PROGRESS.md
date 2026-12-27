@@ -1,6 +1,46 @@
 # Comfort 1.2 engineering ledger
 
-**Release held at 1.2.0-rc.1**. Local engineering branch `engineering/v1.2-active-qualification`. No public change authorized.
+**Release held at 1.2.0-rc.1**. No public change authorized.
+
+## PR #32 review, 2026-12-27
+
+The [CI run for 588fa26](https://github.com/YanIanZ/Comfort/actions/runs/52068310412)
+passed the four platform suites. Cargo could not select a binary for the release
+benchmark. The local fix sets `default-run` in the benchmark package. A fresh
+remote run is required after publication.
+
+The CLI test previously redirected only `CARGO_TARGET_DIR`. A global Cargo
+`build-dir` keyed by workspace path left separate caches behind for each
+temporary project. The test now sets `CARGO_BUILD_BUILD_DIR` too and checks
+cleanup of the shared temporary directory.
+
+The local spatial prototype overwrote unread IDs when merging runs. Regression
+tests cover interleaved buckets, moves, removals, output reuse and the fallback
+sort for fragmented neighborhoods.
+
+The N-01 restart test previously used KV writes, which never evicted a ledger
+receipt. It now rotates the full cache with ledger credits and reopens the
+compacted file. Compaction preserves receipts in transaction order and writes
+standalone balance checkpoints for accounts without cached receipts.
+
+**Threat model.** Distinct caller keys can exhaust memory. Evicting a spent key
+would allow a second mutation. Enforce a lifetime key budget on recovery and
+before append, preserve replay at capacity, and reject excess keys without
+changing balances. See the [storage upgrade notes](src/storage.md).
+
+Local split-process reports cover 10-second holds at 5 Hz. The 5K, 10K and 15K
+runs passed. At 20K the server processed 795,000 of 1,000,000 target frames with
+146.3 ms tick p99. At 25K it dropped 326,616 frames. These runs do not qualify
+20K or change the published 5K loopback claim. Independent review, isolated
+qualification and a representative 24-hour soak remain open.
+
+Local macOS verification passed 202 Rust tests including doctests with all
+features, plus five subprocess isolation checks. The revised CLI fixture also
+passed separately with an empty temporary directory after the run. Workspace
+build, formatting, strict all-target Clippy, Rustdoc, mdBook, documentation
+checks, secret scan, minimal server and the CI release benchmark passed. The
+B9 comparison found zero mismatches across 2,000 queries. A separate FABLE
+patch against `7a5e50b` passed all 17 gameplay correctness tests in isolation.
 
 ## M0 reconciliation, 2026-12-27
 

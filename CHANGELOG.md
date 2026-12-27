@@ -6,6 +6,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Fixed
+
+- Restore the `comfort-bench` default for `cargo run -p comfort-benches` so the
+  release smoke test still works with multiple profiling binaries.
+- Keep compiler intermediates for all three CLI template tests inside their
+  shared temporary directory, including with a global Cargo build directory.
+- Keep nearby player IDs unique and ordered when merging interleaved spatial
+  buckets. The B9 prototype now checks the engine against a sorted reference.
+- Preserve original receipt balances across WAL compaction and recovery.
+  Balance-only checkpoints no longer consume caller keys or replay-cache slots.
+- Bound the WAL and in-memory idempotency index to 1,048,576 distinct keys by
+  default. Use `WalStorage::open_wal_with_limits` to size the durable index.
+  Older readers cannot open WALs containing the new `BalanceCheckpoint` record.
+
 ### Testing and quality (DEEPSEEK 1214)
 
 - Add 31 property-based and regression tests: protocol codec round trips and

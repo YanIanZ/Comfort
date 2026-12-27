@@ -1,5 +1,6 @@
 [package]
 name = "comfort-benches"
+default-run = "comfort-bench"
 description = "Reproducible P0-P6 benchmark harness measuring startup, RSS, tick p50/p95/p99, transport codecs, spatial AOI kernels, Shield, and storage latency"
 version.workspace = true
 edition.workspace = true
