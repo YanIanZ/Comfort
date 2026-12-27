@@ -59,4 +59,24 @@ Owner: storage maintainers. Full detail and repro: `NEON_STORAGE_INTEGRITY.md`.
 3. Re-run: `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `cargo deny check && cargo audit`.
 4. Confirm N-01 closed against this document; verdict then upgrades to APPROVED WITH DOCUMENTED LIMITATIONS with the two limitations in §3 recorded.
 
+## 5. Remediation disposition (maintainer note, 2026-12-27 — not an approval)
+
+Steps 1 and 2 are complete as of `773fca7` (with `ac7bd7d` recording the intermediate
+WAL-scan approach that was reverted):
+
+- `crates/comfort-storage/src/lib.rs` now keeps a durable append-only idempotency index
+  (`CoreState.idempotency_seq`, re-emitted on compaction as `IdempotencyMarker` records so
+  the index rebuilds after restart). A cache-missed key resolves through
+  `resolve_stale_key`: inside the replay window it is rejected deterministically, beyond
+  the window it fails with the documented `IDEMPOTENCY_KEY_EXPIRED` conflict. It never
+  re-executes.
+- `crates/comfort-storage/tests/idempotency_eviction.rs` implements the regression NEON
+  specified: evicted credit and transfer keys cannot double-apply, the expired-key
+  conflict is deterministic and documented, and the index survives restart and
+  compaction. All four tests pass (`cargo test -p comfort-storage`, 2026-12-27).
+
+This note records the fix for NEON's confirmation only. The verdict remains
+**CHANGES REQUIRED** until NEON confirms closure per step 4; the S-07 branch-protection
+limitation is unchanged. No merge, publish, or tag is authorized.
+
 No merge, publish, or tag is authorized by this review. The S-07 branch-protection gate remains an owner action independent of this audit.

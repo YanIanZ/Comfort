@@ -69,6 +69,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- Reject stale idempotency keys after the bounded receipt cache rotates (N-01, P2):
+  a durable append-only index survives cache eviction, restart and WAL compaction, so a
+  stale retry replays inside the replay window or fails with the deterministic
+  `IDEMPOTENCY_KEY_EXPIRED` conflict instead of re-executing and moving balances twice.
 - Preserve 256-slot inventory capacity and avoid allocating empty slots on failed deposits.
 - Restore the pre-RC.1 `GatewayConfig` struct layout. TOML `gateway.ws_allowed_origins`
   is available via `DeploymentConfig`; pass it to `spawn_gateway_with_limits_and_origins`.
