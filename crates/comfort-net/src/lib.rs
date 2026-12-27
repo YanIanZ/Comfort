@@ -32,6 +32,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn datagram_preserves_shared_input_and_releases_empty_buffers() {
+        let codec = FrameCodec::new(32);
+        for body in [b"".as_slice(), b"move"] {
+            let frame = WireFrame::new(1, Bytes::copy_from_slice(body)).unwrap();
+            let mut wire = BytesMut::with_capacity(256);
+            codec.encode(&frame, &mut wire).unwrap();
+            let packet = wire.freeze();
+            let decoded = codec.decode_datagram(packet.clone()).unwrap();
+            assert_eq!(decoded.as_slice(), &[frame]);
+            assert_eq!(&packet[FRAME_HEADER_LEN..], body);
+            if body.is_empty() {
+                assert!(packet.is_unique());
+            } else {
+                assert_eq!(
+                    decoded[0].payload.as_ptr(),
+                    packet[FRAME_HEADER_LEN..].as_ptr()
+                );
+            }
+        }
+    }
+
+    #[test]
     fn codec_rejects_oversized_header_before_body_and_batches_cleanly() {
         let codec = FrameCodec::new(256);
         let mut bad = BytesMut::new();
