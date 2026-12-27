@@ -181,6 +181,16 @@ pub trait KeyValueStore: Send + Sync {
     ) -> BoxFuture<'a, ComfortResult<Vec<String>>>;
 }
 
+/// Number of idempotency receipts the embedded WAL retains in memory.
+///
+/// The receipt cache is a replay window, not the durable authority: every ledger
+/// transaction is also appended to the WAL. When the window rotates past a key,
+/// retries with that key return a deterministic `Conflict` ("idempotency key
+/// expired") instead of re-executing, so a stale retry can never move balances
+/// twice. Mint a fresh key per logical operation and size retention for the
+/// longest retry delay the deployment must absorb.
+pub const MAX_CACHED_RECEIPTS: usize = 32_768;
+
 /// Object-safe async double-entry/atomic economy ledger with idempotency and authorization guards.
 pub trait EconomyLedger: Send + Sync {
     /// Queries the current integer balance of `account`.
@@ -286,7 +296,6 @@ struct CoreState {
     inject_partial_write_bytes: Option<usize>,
 }
 
-const MAX_CACHED_RECEIPTS: usize = 32_768;
 const MAX_CACHED_AUDITS: usize = 8_192;
 
 impl CoreState {
@@ -457,6 +466,62 @@ pub struct WalStorage {
     recovered_records: usize,
     discarded_corrupt_tail: usize,
     state: Mutex<CoreState>,
+}
+
+/// Scans the durable WAL file for the committed receipt of `key`.
+///
+/// Called only on a cache miss, with no state lock held (the scan performs
+/// blocking file I/O). A hit returns the receipt for replay validation; a miss
+/// means the key was never committed under this WAL.
+async fn wal_scan_receipt_file(
+    path: &Option<PathBuf>,
+    key: &IdempotencyKey,
+) -> ComfortResult<Option<LedgerReceipt>> {
+    let Some(path) = path else {
+        return Ok(None);
+    };
+    let file = std::fs::File::open(path)
+        .map_err(|e| ComfortError::storage(format!("failed opening WAL for replay: {e}")))?;
+    let mut reader = BufReader::new(file);
+    let mut line = Vec::new();
+    let mut found = None;
+    loop {
+        line.clear();
+        let read = reader
+            .read_until(b'\n', &mut line)
+            .map_err(|e| ComfortError::storage(format!("failed reading WAL: {e}")))?;
+        if read == 0 {
+            break;
+        }
+        if line.iter().all(u8::is_ascii_whitespace) {
+            continue;
+        }
+        let env: WalEnvelope = match serde_json::from_slice(&line) {
+            Ok(env) => env,
+            // A torn tail cannot contain a committed transaction.
+            Err(_) => break,
+        };
+        let digest = Sha256::digest(env.payload_json.as_bytes());
+        let mut actual_hex = String::with_capacity(64);
+        for b in digest {
+            use std::fmt::Write as _;
+            let _ = write!(actual_hex, "{b:02x}");
+        }
+        if actual_hex != env.sha256 {
+            return Err(ComfortError::storage(format!(
+                "WAL SHA-256 mismatch at seq {}",
+                env.seq
+            )));
+        }
+        let payload: WalRecordPayload = serde_json::from_str(&env.payload_json)
+            .map_err(|e| ComfortError::storage(format!("invalid WAL payload: {e}")))?;
+        if let WalRecordPayload::EconomyTx { receipt, .. } = payload {
+            if &receipt.idempotency_key == key {
+                found = Some(receipt);
+            }
+        }
+    }
+    Ok(found)
 }
 
 impl WalStorage {
@@ -904,15 +969,25 @@ impl EconomyLedger for WalStorage {
             if amount == 0 {
                 return Err(ComfortError::validation("credit amount must be > 0"));
             }
+            let cached = {
+                let guard = match self.state.lock() {
+                    Ok(g) => g,
+                    Err(p) => p.into_inner(),
+                };
+                guard.receipts.get(&idempotency_key).cloned()
+            };
+            if let Some(existing) = cached {
+                return existing.into_replay("credit", None, Some(to_account), amount);
+            }
+            // Durable replay check: the lock is released before scanning the WAL
+            // so a large log cannot stall concurrent ledger operations.
+            if let Some(existing) = wal_scan_receipt_file(&self.path, &idempotency_key).await? {
+                return existing.into_replay("credit", None, Some(to_account), amount);
+            }
             let mut guard = match self.state.lock() {
                 Ok(g) => g,
                 Err(p) => p.into_inner(),
             };
-            if let Some(existing) = guard.receipts.get(&idempotency_key) {
-                return existing
-                    .clone()
-                    .into_replay("credit", None, Some(to_account), amount);
-            }
             let prev = guard.balances.get(&to_account).copied().unwrap_or(0);
             let next = prev
                 .checked_add(amount)
@@ -964,15 +1039,25 @@ impl EconomyLedger for WalStorage {
             if amount == 0 {
                 return Err(ComfortError::validation("debit amount must be > 0"));
             }
+            let cached = {
+                let guard = match self.state.lock() {
+                    Ok(g) => g,
+                    Err(p) => p.into_inner(),
+                };
+                guard.receipts.get(&idempotency_key).cloned()
+            };
+            if let Some(existing) = cached {
+                return existing.into_replay("debit", Some(from_account), None, amount);
+            }
+            // Durable replay check: the lock is released before scanning the WAL
+            // so a large log cannot stall concurrent ledger operations.
+            if let Some(existing) = wal_scan_receipt_file(&self.path, &idempotency_key).await? {
+                return existing.into_replay("debit", Some(from_account), None, amount);
+            }
             let mut guard = match self.state.lock() {
                 Ok(g) => g,
                 Err(p) => p.into_inner(),
             };
-            if let Some(existing) = guard.receipts.get(&idempotency_key) {
-                return existing
-                    .clone()
-                    .into_replay("debit", Some(from_account), None, amount);
-            }
             let prev = guard.balances.get(&from_account).copied().unwrap_or(0);
             let next = prev
                 .checked_sub(amount)
@@ -1030,18 +1115,35 @@ impl EconomyLedger for WalStorage {
                     "self-transfer between identical accounts is invalid",
                 ));
             }
-            let mut guard = match self.state.lock() {
-                Ok(g) => g,
-                Err(p) => p.into_inner(),
+            let cached = {
+                let guard = match self.state.lock() {
+                    Ok(g) => g,
+                    Err(p) => p.into_inner(),
+                };
+                guard.receipts.get(&idempotency_key).cloned()
             };
-            if let Some(existing) = guard.receipts.get(&idempotency_key) {
-                return existing.clone().into_replay(
+            if let Some(existing) = cached {
+                return existing.into_replay(
                     "transfer",
                     Some(from_account),
                     Some(to_account),
                     amount,
                 );
             }
+            // Durable replay check: the lock is released before scanning the WAL
+            // so a large log cannot stall concurrent ledger operations.
+            if let Some(existing) = wal_scan_receipt_file(&self.path, &idempotency_key).await? {
+                return existing.into_replay(
+                    "transfer",
+                    Some(from_account),
+                    Some(to_account),
+                    amount,
+                );
+            }
+            let mut guard = match self.state.lock() {
+                Ok(g) => g,
+                Err(p) => p.into_inner(),
+            };
             let from_prev = guard.balances.get(&from_account).copied().unwrap_or(0);
             let to_prev = guard.balances.get(&to_account).copied().unwrap_or(0);
             let from_next = from_prev

@@ -6,6 +6,25 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Testing and quality (DEEPSEEK 1214)
+
+- Add 31 property-based and regression tests: protocol codec round trips and
+  corruption rejection (`comfort-protocol`), config validation bounds and TOML
+  round trips (`comfort-core`), storage CAS/idempotency/WAL recovery
+  (`comfort-storage`), inventory atomicity and conservation (`comfort-engine`).
+- Add 12 engine lifecycle tests covering phase transitions, idempotent
+  start/shutdown, restart rejection, tick monotonicity and clean `run_until_shutdown`.
+- Add 6 failure-injection tests for WAL byte budgets, torn-tail recovery,
+  idempotent replay, insufficient funds and compaction state preservation.
+- Add two fuzz targets (`fuzz_gameplay_decode`, `fuzz_config_parse`) with seed
+  corpora and fix a re-encode assertion in `fuzz_gameplay_decode`.
+- Add cross-platform developer tooling: `scripts/dev-check.sh`,
+  `scripts/dev-check.ps1`, `scripts/fuzz-smoke.sh`.
+- Add testing documentation: `docs/testing/TEST_STRATEGY.md`,
+  `docs/testing/REGRESSION_CATALOG.md`, `docs/testing/FUZZING_GUIDE.md`,
+  `docs/testing/FAILURE_INJECTION.md`, `docs/development/DEVELOPER_TOOLING.md`,
+  `docs/audits/DEEPSEEK_QUALITY_REPORT.md`.
+
 ### Documentation
 
 - Limit the public benchmark claim to 5,000 concurrent TCP connections in short RC.1 loopback trials. Mark higher tiers as experimental and update the [roadmap](README.md#roadmap) through v2.5.

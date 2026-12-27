@@ -415,8 +415,8 @@ mod lifecycle_tests {
         let mut registry = TypedRegistry::new();
         registry.insert(Vec::<String>::new());
         let mut manager = ModuleManager::new();
-        assert!(manager.all_running()); // vacuously true with no registered modules
         assert!(manager.is_empty());
+        assert!(!manager.all_running());
         manager
             .register(Healthy {
                 name: "only",
@@ -426,6 +426,11 @@ mod lifecycle_tests {
         assert_eq!(manager.len(), 1);
         assert!(!manager.all_running());
         manager.init_and_start(&mut registry).expect("start");
+        assert_eq!(
+            manager.state_of("only"),
+            Some(ModuleState::Running),
+            "single registered module must be Running after init_and_start"
+        );
         assert!(manager.all_running());
         manager.stop_all(&mut registry).expect("stop");
         assert!(!manager.all_running());

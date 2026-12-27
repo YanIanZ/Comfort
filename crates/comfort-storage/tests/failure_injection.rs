@@ -10,9 +10,6 @@ use comfort_storage::{EconomyLedger, KeyValueStore, StorageActor, WalStorage};
 fn alice() -> AccountId {
     AccountId::new(1).expect("valid account id")
 }
-fn bob() -> AccountId {
-    AccountId::new(2).expect("valid account id")
-}
 
 #[tokio::test]
 async fn max_wal_bytes_fails_closed_without_state_mutation() {
