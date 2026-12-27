@@ -230,6 +230,26 @@ async fn durable_index_survives_restart_and_compaction() {
     drop(store);
     let store = WalStorage::open_wal(&path).unwrap();
     check(&store, alice, bob).await;
+    // Compact the recovered spent-key index again. A key with no cached
+    // receipt must still occupy its slot in the lifetime admission budget.
+    store.compact().unwrap();
+    drop(store);
+    assert_eq!(
+        WalStorage::open_wal_with_limits(&path, None, 32_768)
+            .unwrap_err()
+            .code(),
+        "limit_exceeded"
+    );
+    let store = WalStorage::open_wal_with_limits(&path, None, 32_769).unwrap();
+    check(&store, alice, bob).await;
+    let err = store
+        .credit(StorageActor::System, alice, 1, key("fresh"), "at capacity")
+        .await
+        .unwrap_err();
+    assert_eq!(err.code(), "limit_exceeded");
+    drop(store);
+    let store = WalStorage::open_wal(&path).unwrap();
+    check(&store, alice, bob).await;
     // A checkpoint must not consume a user key or evict a real receipt.
     let fresh = store
         .credit(
