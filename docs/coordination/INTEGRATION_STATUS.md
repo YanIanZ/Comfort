@@ -1,7 +1,7 @@
 # Integration Status — Comfort 1.2.0 Stable Qualification
 
-Point-in-time snapshot: 2026-12-27, branch `perf/opus-reactor-engine` at `823028d`
-(18 commits ahead of `origin/main` `14b1526`; nothing pushed). Diff against
+Point-in-time snapshot: 2026-12-27, branch `perf/opus-reactor-engine` at `b571b27`
+(21 commits ahead of `origin/main` `14b1526`; nothing pushed). Diff against
 `docs/coordination/AGENT_TASKS.md` for ownership and work items.
 
 ## Verified on this branch (local evidence)
@@ -13,7 +13,8 @@ Point-in-time snapshot: 2026-12-27, branch `perf/opus-reactor-engine` at `823028
 | Formatting | `cargo fmt --all -- --check` | Clean |
 | Strict clippy | `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings` | Clean |
 | Rustdoc | `cargo doc --workspace --all-features --no-deps --locked` | Clean |
-| Docs gate | `tools/docs-check.sh` (python3.12) | 57 md files, 26 chapters, 3 Mermaid diagrams |
+| Docs gate | `tools/docs-check.sh` (python3.12) | 58 md files, 27 chapters, 3 Mermaid diagrams |
+| Dependency audit | `cargo deny check` + `cargo audit` on `b571b27` | Both clean (advisories/bans/licenses/sources ok; 0 vulns across 263 deps) |
 | Minimal server smoke | `cargo run -p minimal-server -- --smoke-test` | Pass |
 | Web sandbox | `cargo test -p comfort-example-web-sandbox` | 5/5 pass |
 | Integrity suite | 17 integration tests | Pass |
@@ -42,9 +43,15 @@ Point-in-time snapshot: 2026-12-27, branch `perf/opus-reactor-engine` at `823028
 4. **Cross-platform CI on this revision** — historical PR #30 runs predate the branch
    (S-07, owner-dependent).
 5. **cargo deny / cargo audit re-run** on the final revision.
+   - RESOLVED locally: `cargo deny check` (advisories, bans, licenses, sources all ok)
+     and `cargo audit` (exit 0, 1691 advisories scanned, 263 deps) both clean on
+     `b571b27`. Historical PR #30 runs predate the branch; the owner re-runs on CI
+     for the cross-platform gate (S-07).
 6. **Reproducible artifacts + SBOM + checksums** regeneration.
-7. **Wureta readiness report + downstream integration example** (C7 follow-up;
-   `docs/src/compatibility.md` already maps the contracts).
+7. **Wureta readiness report + downstream integration example** (C7 follow-up).
+   - RESOLVED locally: `docs/src/wureta-readiness.md` landed at `b571b27`; the
+     integration example was compile-verified and executed against the public SDK
+     before the report was committed.
 8. **Owner approval** for push/merge/tag (unconditional).
 
 ## Known non-blocking debt

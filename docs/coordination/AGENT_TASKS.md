@@ -21,7 +21,7 @@ separate gate (`docs/roadmap/RELEASE_GATES.md`).
 | W-01 | Fix NEON N-01 (idempotency-cache eviction double-credit) + regression test | Principal | Done | `773fca7`, `ac7bd7d`; `crates/comfort-storage/tests/idempotency_eviction.rs` 4/4 pass; disposition note in `docs/audits/NEON_RELEASE_VERDICT.md` §5 |
 | W-02 | NEON verdict confirmation (N-01 closed → APPROVED WITH DOCUMENTED LIMITATIONS) | NEON | Blocked on NEON | `docs/audits/NEON_RELEASE_VERDICT.md` §4 step 4 |
 | W-03 | 20K LoadLab qualification on isolated Linux ARM64 host | Carbon 4 | Open | `docs/PROGRESS.md` qualification contract; needs the Linux guest (macOS loopback results are screening only) |
-| W-04 | Wureta readiness report + downstream integration example | Principal | Open | `docs/src/compatibility.md` covers contract mapping; report pending |
+| W-04 | Wureta readiness report + downstream integration example | Principal | Done | `docs/src/wureta-readiness.md`; example compile-verified against the SDK (`cargo build` + run, exit 0) |
 | W-05 | Coordination ledger (`AGENT_TASKS.md`, `INTEGRATION_STATUS.md`) | Principal | Done (this file + sibling) | `docs/coordination/` |
 | W-06 | 24h soak on representative workload | Unassigned | Open | RC gate |
 | W-07 | Cross-platform CI evidence on this revision | Owner | Open (S-07) | Historical PR #30 runs predate this branch |
