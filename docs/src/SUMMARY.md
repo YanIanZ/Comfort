@@ -42,4 +42,5 @@
 # Ecosystem & Project Governance
 
 - [Downstream Compatibility Guide](compatibility.md)
+- [Moving from 1.1 or RC.1 to 1.2](migrating-1.2.md)
 - [Roadmap & Qualification Progress Ledger](progress.md)

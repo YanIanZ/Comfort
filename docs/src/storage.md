@@ -16,6 +16,7 @@ All persistence traits in `comfort-storage` return boxed `Send` futures (`BoxFut
 1. **`WalStorage` (`comfort-storage`)**:
    - `WalStorage::in_memory()` for ephemeral/test nodes.
    - `WalStorage::open_wal(path)` and `WalStorage::open_wal_with_max_bytes(path, max_wal_bytes)` write SHA-256 checksummed JSONL frames under an exclusive advisory file lock (`try_lock`) with `sync_data()`. Appends exceeding `max_wal_bytes` fail closed before mutating memory or writing partial bytes, `WalStorage::compact()` atomically checkpoints live KV/balances/receipts via a locked temporary file rename, and `open_wal` repairs incomplete crash/ENOSPC tails while refusing complete corrupt records.
+   - Idempotency is durable, not just cached: every committed key is recorded in an append-only index that survives receipt-cache eviction, restart, and compaction. A retry with an evicted key replays the committed receipt inside the replay window or fails with the deterministic `IDEMPOTENCY_KEY_EXPIRED` conflict (`crates/comfort-storage/tests/idempotency_eviction.rs`); it never re-executes.
 2. **`SqliteStorage` (`comfort-adapter-sqlite`)**:
    - Bundled `rusqlite` running in `PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL;` on a dedicated bounded worker thread (`mpsc::channel`) using `BEGIN IMMEDIATE` atomic SQL transactions.
 3. **`PostgresStorage` (`comfort-adapter-postgres`)**:
