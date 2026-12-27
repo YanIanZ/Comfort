@@ -89,6 +89,11 @@ impl SubprocessPluginSandbox {
                 "subprocess plugin timeout must be within 1ms..=60s",
             ));
         }
+        if cfg.max_stderr_bytes > 4 * 1024 * 1024 {
+            return Err(ComfortError::config(
+                "subprocess stderr budget exceeds 4 MiB",
+            ));
+        }
         if cfg.max_stdout_bytes < 256 || cfg.max_stdout_bytes > 4 * 1024 * 1024 {
             return Err(ComfortError::config(
                 "subprocess max_stdout_bytes must be 256..=4194304",
@@ -115,6 +120,7 @@ impl SubprocessPluginSandbox {
         source: &str,
         inputs: &HashMap<String, i64>,
     ) -> ComfortResult<ScriptExecutionOutcome> {
+        super::validate_script_input(&self.cfg.sandbox, source, inputs)?;
         let req = WorkerRequest {
             source: source.to_owned(),
             inputs: inputs.clone(),
@@ -127,6 +133,11 @@ impl SubprocessPluginSandbox {
             ComfortError::script(format!("failed serializing subprocess request: {e}"))
         })?;
 
+        if payload.len() > 1024 * 1024 {
+            return Err(ComfortError::limit_exceeded(
+                "subprocess request exceeds 1 MiB",
+            ));
+        }
         let mut cmd = Command::new(&self.worker_program);
         cmd.args(&self.worker_args)
             .env_clear()
@@ -141,10 +152,13 @@ impl SubprocessPluginSandbox {
             .spawn()
             .map_err(|e| ComfortError::script(format!("failed spawning plugin worker: {e}")))?;
 
-        if let Some(mut stdin) = child.stdin.take() {
-            // Ignore BrokenPipe if child exited early; wait/stdout handling below reports the fault.
-            let _ = stdin.write_all(&payload);
-        }
+        // A worker may never read stdin. Keep pipe backpressure inside the deadline.
+        let started = Instant::now();
+        let mut stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| ComfortError::script("missing child stdin pipe"))?;
+        let writer = thread::spawn(move || stdin.write_all(&payload));
 
         let stdout_limit = self.cfg.max_stdout_bytes;
         let stderr_limit = self.cfg.max_stderr_bytes;
@@ -177,7 +191,6 @@ impl SubprocessPluginSandbox {
             buf
         });
 
-        let started = Instant::now();
         let status = loop {
             match child.try_wait() {
                 Ok(Some(status)) => break status,
@@ -185,6 +198,7 @@ impl SubprocessPluginSandbox {
                     if started.elapsed() >= self.cfg.timeout {
                         let _ = child.kill();
                         let _ = child.wait();
+                        let _ = writer.join();
                         let _ = out_handle.join();
                         let _ = err_handle.join();
                         return Err(ComfortError::limit_exceeded(format!(
@@ -204,11 +218,14 @@ impl SubprocessPluginSandbox {
             }
         };
 
+        let write_result = writer
+            .join()
+            .map_err(|_| ComfortError::script("plugin stdin writer thread panicked"))?;
         let (stdout_bytes, stdout_overflow) = out_handle
             .join()
             .map_err(|_| ComfortError::script("plugin stdout reader thread panicked"))?
             .map_err(|e| ComfortError::script(format!("plugin stdout read failed: {e}")))?;
-        let stderr_bytes = err_handle.join().unwrap_or_default();
+        let _ = err_handle.join();
 
         if stdout_overflow {
             return Err(ComfortError::limit_exceeded(format!(
@@ -217,11 +234,12 @@ impl SubprocessPluginSandbox {
             )));
         }
         if !status.success() {
-            let diag = String::from_utf8_lossy(&stderr_bytes);
             return Err(ComfortError::script(format!(
-                "subprocess plugin terminated abnormally ({status}): {}",
-                diag.trim()
+                "subprocess plugin terminated abnormally ({status})"
             )));
+        }
+        if write_result.is_err() {
+            return Err(ComfortError::script("incomplete plugin request"));
         }
 
         let resp: WorkerResponse = serde_json::from_slice(&stdout_bytes).map_err(|e| {

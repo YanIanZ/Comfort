@@ -94,6 +94,10 @@ pub struct LedgerReceipt {
     pub replayed: bool,
 }
 
+/// Error returned when an idempotency key is known to have been used but its receipt
+/// has aged out of the bounded replay window (`ErrorKind::Conflict`, non-retryable as-is).
+pub const IDEMPOTENCY_KEY_EXPIRED: &str = "idempotency key expired; submit a new key";
+
 impl LedgerReceipt {
     /// Marks a receipt as replayed if the retry matches the committed operation.
     ///
@@ -260,6 +264,14 @@ enum WalRecordPayload {
         receipt: LedgerReceipt,
         reason: String,
     },
+    /// A live balance with no retained receipt. Never occupies a caller's key.
+    BalanceCheckpoint { account: AccountId, balance: u64 },
+    /// Durable idempotency index entry for keys whose receipt aged out of the replay cache.
+    /// Replayed verbatim so the key remains rejected after restart or compaction (N-01).
+    IdempotencyMarker {
+        idempotency_key: IdempotencyKey,
+        tx_seq: u64,
+    },
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -273,6 +285,10 @@ struct WalEnvelope {
 struct CoreState {
     kv: BTreeMap<(String, String), (Bytes, VersionToken)>,
     balances: HashMap<AccountId, u64>,
+    /// Durable, append-only idempotency index: every committed key with its WAL sequence.
+    /// Survives receipt-cache eviction so stale retries can never re-execute (N-01).
+    idempotency_seq: HashMap<IdempotencyKey, u64>,
+    max_idempotency_keys: usize,
     receipts: HashMap<IdempotencyKey, LedgerReceipt>,
     receipt_order: VecDeque<IdempotencyKey>,
     audits: VecDeque<StorageAuditEntry>,
@@ -288,6 +304,7 @@ struct CoreState {
 
 const MAX_CACHED_RECEIPTS: usize = 32_768;
 const MAX_CACHED_AUDITS: usize = 8_192;
+const DEFAULT_MAX_IDEMPOTENCY_KEYS: usize = 1_048_576;
 
 impl CoreState {
     fn record_audit(&mut self, entry: StorageAuditEntry) {
@@ -298,6 +315,8 @@ impl CoreState {
     }
 
     fn record_receipt(&mut self, receipt: LedgerReceipt) {
+        self.idempotency_seq
+            .insert(receipt.idempotency_key.clone(), receipt.tx_seq);
         if self.receipts.len() >= MAX_CACHED_RECEIPTS {
             if let Some(oldest) = self.receipt_order.pop_front() {
                 self.receipts.remove(&oldest);
@@ -307,6 +326,25 @@ impl CoreState {
             .push_back(receipt.idempotency_key.clone());
         self.receipts
             .insert(receipt.idempotency_key.clone(), receipt);
+    }
+
+    // Never discard a spent key to make room for a fresh transaction.
+    fn check_key_capacity(&self, key: &IdempotencyKey) -> ComfortResult<()> {
+        if self.idempotency_seq.len() >= self.max_idempotency_keys
+            && !self.idempotency_seq.contains_key(key)
+        {
+            return Err(ComfortError::limit_exceeded(
+                "idempotency index full; increase max_idempotency_keys before retrying",
+            ));
+        }
+        Ok(())
+    }
+
+    fn require_fresh_key(&self, key: &IdempotencyKey) -> ComfortResult<()> {
+        if self.idempotency_seq.contains_key(key) {
+            return Err(ComfortError::conflict(IDEMPOTENCY_KEY_EXPIRED));
+        }
+        self.check_key_capacity(key)
     }
 
     fn encode_wal_line(seq: u64, payload: &WalRecordPayload) -> ComfortResult<Vec<u8>> {
@@ -423,6 +461,7 @@ impl CoreState {
                 receipt,
                 reason,
             } => {
+                self.check_key_capacity(&receipt.idempotency_key)?;
                 if let (Some(from), Some(bal)) = (receipt.from_account, receipt.from_balance_after)
                 {
                     self.balances.insert(from, bal);
@@ -445,6 +484,19 @@ impl CoreState {
                 });
                 self.record_receipt(receipt);
             }
+            WalRecordPayload::BalanceCheckpoint { account, balance } => {
+                self.balances.insert(account, balance);
+            }
+            WalRecordPayload::IdempotencyMarker {
+                idempotency_key,
+                tx_seq,
+            } => {
+                self.check_key_capacity(&idempotency_key)?;
+                self.idempotency_seq
+                    .entry(idempotency_key)
+                    .and_modify(|existing| *existing = (*existing).min(tx_seq))
+                    .or_insert(tx_seq);
+            }
         }
         Ok(())
     }
@@ -460,13 +512,16 @@ pub struct WalStorage {
 }
 
 impl WalStorage {
-    /// Creates an ephemeral in-memory storage instance.
+    /// Creates an ephemeral in-memory store limited to 1,048,576 distinct ledger keys.
     pub fn in_memory() -> Self {
         Self {
             path: None,
             recovered_records: 0,
             discarded_corrupt_tail: 0,
-            state: Mutex::new(CoreState::default()),
+            state: Mutex::new(CoreState {
+                max_idempotency_keys: DEFAULT_MAX_IDEMPOTENCY_KEYS,
+                ..CoreState::default()
+            }),
         }
     }
 
@@ -475,7 +530,7 @@ impl WalStorage {
     /// Holds an exclusive file lock while the store is open. An incomplete final JSON
     /// record is removed before writes resume. A complete corrupt record fails recovery.
     pub fn open_wal(path: impl AsRef<Path>) -> ComfortResult<Self> {
-        Self::open_wal_internal(path.as_ref(), None)
+        Self::open_wal_with_limits(path, None, DEFAULT_MAX_IDEMPOTENCY_KEYS)
     }
 
     /// Opens or creates a crash-recoverable WAL file enforcing a hard on-disk byte ceiling (`max_wal_bytes`).
@@ -486,14 +541,33 @@ impl WalStorage {
         path: impl AsRef<Path>,
         max_wal_bytes: u64,
     ) -> ComfortResult<Self> {
-        if max_wal_bytes < 512 {
-            return Err(ComfortError::config("max_wal_bytes must be >= 512"));
-        }
-        Self::open_wal_internal(path.as_ref(), Some(max_wal_bytes))
+        Self::open_wal_with_limits(path, Some(max_wal_bytes), DEFAULT_MAX_IDEMPOTENCY_KEYS)
     }
 
-    fn open_wal_internal(path: &Path, max_wal_bytes: Option<u64>) -> ComfortResult<Self> {
-        let wal_path = path.to_path_buf();
+    /// Opens a WAL with an optional byte ceiling and an explicit lifetime ledger key budget.
+    /// The other constructors allow 1,048,576 distinct keys. Compaction preserves spent
+    /// keys. At capacity existing receipts can replay, but new mutations fail before append.
+    /// Reopening with a smaller budget than the recorded key count fails without truncation.
+    ///
+    /// ```no_run
+    /// use comfort_storage::WalStorage;
+    /// let store = WalStorage::open_wal_with_limits("state.wal", Some(64 << 20), 100_000)?;
+    /// # Ok::<(), comfort_core::ComfortError>(())
+    /// ```
+    pub fn open_wal_with_limits(
+        path: impl AsRef<Path>,
+        max_wal_bytes: Option<u64>,
+        max_idempotency_keys: usize,
+    ) -> ComfortResult<Self> {
+        if max_wal_bytes.is_some_and(|limit| limit < 512) {
+            return Err(ComfortError::config("max_wal_bytes must be >= 512"));
+        }
+        if max_idempotency_keys == 0 {
+            return Err(ComfortError::config(
+                "max_idempotency_keys must be positive",
+            ));
+        }
+        let wal_path = path.as_ref().to_path_buf();
         if let Some(parent) = wal_path.parent() {
             if !parent.as_os_str().is_empty() {
                 std::fs::create_dir_all(parent).map_err(|e| {
@@ -504,6 +578,7 @@ impl WalStorage {
 
         let mut core = CoreState {
             max_wal_bytes,
+            max_idempotency_keys,
             ..CoreState::default()
         };
         let mut recovered = 0usize;
@@ -632,23 +707,28 @@ impl WalStorage {
             lines.extend_from_slice(&CoreState::encode_wal_line(seq, &rec)?);
         }
 
+        // Replay receipts in transaction order. Each account's last retained
+        // receipt already carries its current balance. Older receipts are immutable.
         let mut receipt_accounts = std::collections::HashSet::new();
-        for key in &guard.receipt_order {
+        let mut index_keys: Vec<(&IdempotencyKey, u64)> =
+            guard.idempotency_seq.iter().map(|(k, s)| (k, *s)).collect();
+        index_keys.sort_by_key(|(_, s)| *s);
+        for (key, tx_seq) in index_keys {
             if let Some(receipt) = guard.receipts.get(key) {
-                let mut snap = receipt.clone();
-                if let Some(from) = snap.from_account {
-                    snap.from_balance_after = Some(guard.balances.get(&from).copied().unwrap_or(0));
-                    receipt_accounts.insert(from);
-                }
-                if let Some(to) = snap.to_account {
-                    snap.to_balance_after = Some(guard.balances.get(&to).copied().unwrap_or(0));
-                    receipt_accounts.insert(to);
-                }
+                receipt_accounts.extend(receipt.from_account);
+                receipt_accounts.extend(receipt.to_account);
                 seq += 1;
                 let rec = WalRecordPayload::EconomyTx {
                     actor: StorageActor::System,
-                    receipt: snap,
+                    receipt: receipt.clone(),
                     reason: "compacted_receipt".to_owned(),
+                };
+                lines.extend_from_slice(&CoreState::encode_wal_line(seq, &rec)?);
+            } else {
+                seq += 1;
+                let rec = WalRecordPayload::IdempotencyMarker {
+                    idempotency_key: key.clone(),
+                    tx_seq,
                 };
                 lines.extend_from_slice(&CoreState::encode_wal_line(seq, &rec)?);
             }
@@ -656,29 +736,14 @@ impl WalStorage {
 
         let mut accounts: Vec<_> = guard.balances.iter().collect();
         accounts.sort_by_key(|(acct, _)| acct.get());
-        for (idx, (account, balance)) in accounts.into_iter().enumerate() {
+        for (account, balance) in accounts {
             if *balance == 0 || receipt_accounts.contains(account) {
                 continue;
             }
             seq += 1;
-            let tx_seq = guard.next_tx_seq.max(u64::try_from(idx + 1).unwrap_or(1));
-            let key = IdempotencyKey::parse(format!("wal-checkpoint-{}", account.get()))?;
-            let receipt = LedgerReceipt {
-                tx_seq,
-                idempotency_key: key,
-                kind: "credit".to_owned(),
-                from_account: None,
-                to_account: Some(*account),
-                amount: *balance,
-                from_balance_after: None,
-                to_balance_after: Some(*balance),
-                timestamp_ms: now_unix_ms(),
-                replayed: false,
-            };
-            let rec = WalRecordPayload::EconomyTx {
-                actor: StorageActor::System,
-                receipt,
-                reason: "compacted_balance".to_owned(),
+            let rec = WalRecordPayload::BalanceCheckpoint {
+                account: *account,
+                balance: *balance,
             };
             lines.extend_from_slice(&CoreState::encode_wal_line(seq, &rec)?);
         }
@@ -913,6 +978,7 @@ impl EconomyLedger for WalStorage {
                     .clone()
                     .into_replay("credit", None, Some(to_account), amount);
             }
+            guard.require_fresh_key(&idempotency_key)?;
             let prev = guard.balances.get(&to_account).copied().unwrap_or(0);
             let next = prev
                 .checked_add(amount)
@@ -973,6 +1039,7 @@ impl EconomyLedger for WalStorage {
                     .clone()
                     .into_replay("debit", Some(from_account), None, amount);
             }
+            guard.require_fresh_key(&idempotency_key)?;
             let prev = guard.balances.get(&from_account).copied().unwrap_or(0);
             let next = prev
                 .checked_sub(amount)
@@ -1042,6 +1109,7 @@ impl EconomyLedger for WalStorage {
                     amount,
                 );
             }
+            guard.require_fresh_key(&idempotency_key)?;
             let from_prev = guard.balances.get(&from_account).copied().unwrap_or(0);
             let to_prev = guard.balances.get(&to_account).copied().unwrap_or(0);
             let from_next = from_prev
@@ -1163,6 +1231,42 @@ mod tests {
 
         assert_eq!(store.balance(alice).await.expect("alice"), 650);
         assert_eq!(store.balance(bob).await.expect("bob"), 350);
+    }
+
+    #[tokio::test]
+    async fn transfers_check_ownership_before_replay_and_rollback_overflow() {
+        let store = WalStorage::in_memory();
+        let a = AccountId::new(1).unwrap();
+        let b = AccountId::new(2).unwrap();
+        for (id, amount, key) in [(a, 10, "seed-a"), (b, u64::MAX - 1, "seed-b")] {
+            store
+                .credit(
+                    StorageActor::System,
+                    id,
+                    amount,
+                    IdempotencyKey::parse(key).unwrap(),
+                    "seed",
+                )
+                .await
+                .unwrap();
+        }
+        let transfer = |account_id, amount, key: &str| {
+            store.transfer(
+                StorageActor::Player { account_id },
+                a,
+                b,
+                amount,
+                IdempotencyKey::parse(key).unwrap(),
+                "trade",
+            )
+        };
+        let (first, retry) = tokio::join!(transfer(a, 1, "same"), transfer(a, 1, "same"));
+        assert_ne!(first.unwrap().replayed, retry.unwrap().replayed);
+        assert!(transfer(b, 1, "same").await.is_err());
+        assert!(transfer(a, 2, "same").await.is_err());
+        assert!(transfer(a, 1, "overflow").await.is_err());
+        assert_eq!(store.balance(a).await.unwrap(), 9);
+        assert_eq!(store.balance(b).await.unwrap(), u64::MAX);
     }
 
     #[tokio::test]

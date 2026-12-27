@@ -1,7 +1,7 @@
 //! S2 Trusted Reverse-Proxy CIDR allowlist, spoof-resistant `X-Forwarded-For` / `Forwarded`
 //! client IP extraction, and safe CORS policy evaluation.
 
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::net::{IpAddr, Ipv6Addr};
 
 use comfort_core::{ComfortError, ComfortResult};
 
@@ -143,53 +143,55 @@ impl TrustedProxyPolicy {
             return peer_ip;
         }
 
-        let mut chain: Vec<IpAddr> = Vec::new();
-        if let Some(xff) = x_forwarded_for {
-            for part in xff.split(',').take(16) {
-                if let Some(ip) = parse_forwarded_ip_token(part) {
-                    chain.push(canonicalize_ip(ip));
-                }
+        let chain = match (x_forwarded_for, rfc7239_forwarded) {
+            (Some(value), None) | (None, Some(value)) => value,
+            _ => return peer_ip,
+        };
+        // Refuse ambiguous or overlong chains. Never truncate the nearest hops.
+        let mut client = None;
+        for (index, hop) in chain.rsplit(',').enumerate() {
+            if index >= 16 {
+                return peer_ip;
             }
-        } else if let Some(fwd) = rfc7239_forwarded {
-            for elem in fwd.split(',').take(16) {
-                for param in elem.split(';') {
-                    let trimmed = param.trim();
-                    if let Some(rest) = trimmed
-                        .strip_prefix("for=")
-                        .or_else(|| trimmed.strip_prefix("FOR="))
-                    {
-                        if let Some(ip) = parse_forwarded_ip_token(rest) {
-                            chain.push(canonicalize_ip(ip));
-                        }
-                    }
+            let token = if x_forwarded_for.is_some() {
+                hop
+            } else {
+                let mut fields = hop.split(';').filter_map(|field| {
+                    let (name, value) = field.split_once('=')?;
+                    name.trim().eq_ignore_ascii_case("for").then_some(value)
+                });
+                let Some(value) = fields.next() else {
+                    return peer_ip;
+                };
+                if fields.next().is_some() {
+                    return peer_ip;
                 }
+                value
+            };
+            let Some(candidate) = parse_forwarded_ip_token(token).map(canonicalize_ip) else {
+                return peer_ip;
+            };
+            if client.is_none() && !self.is_trusted(candidate) {
+                client = Some(candidate);
             }
         }
-
-        for candidate in chain.into_iter().rev() {
-            if !self.is_trusted(candidate) {
-                return candidate;
-            }
-        }
-        peer_ip
+        client.unwrap_or(peer_ip)
     }
 }
 
 fn parse_forwarded_ip_token(raw: &str) -> Option<IpAddr> {
-    let s = raw.trim().trim_matches('"');
-    if let Some(bracketed) = s.strip_prefix('[') {
-        let end = bracketed.find(']')?;
-        return bracketed[..end].parse::<Ipv6Addr>().ok().map(IpAddr::V6);
+    let s = raw.trim();
+    let s = if let Some(quoted) = s.strip_prefix('"') {
+        quoted.strip_suffix('"')?
+    } else {
+        s
+    };
+    if let Some(host) = s.strip_prefix('[').and_then(|v| v.strip_suffix(']')) {
+        return host.parse::<Ipv6Addr>().ok().map(IpAddr::V6);
     }
-    if let Ok(ip) = s.parse::<IpAddr>() {
-        return Some(ip);
-    }
-    if let Some((host, _port)) = s.rsplit_once(':') {
-        if let Ok(v4) = host.parse::<Ipv4Addr>() {
-            return Some(IpAddr::V4(v4));
-        }
-    }
-    None
+    s.parse()
+        .ok()
+        .or_else(|| s.parse::<std::net::SocketAddr>().ok().map(|addr| addr.ip()))
 }
 
 /// Safe-by-default Cross-Origin Resource Sharing (CORS) policy.

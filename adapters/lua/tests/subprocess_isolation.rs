@@ -81,11 +81,12 @@ fn main() {
     // 3. Infinite-hang child killed at 120ms deadline
     let mut hang_cfg = cfg.clone();
     hang_cfg.timeout = Duration::from_millis(120);
+    hang_cfg.sandbox.max_memory_bytes = 512 * 1024;
     let hanging = SubprocessPluginSandbox::new(&exe, Vec::new(), hang_cfg)
         .expect("hang")
         .with_env(WORKER_MODE_ENV, "hang");
     let hang_err = hanging
-        .execute("set x 1", &inputs)
+        .execute(&" ".repeat(256 * 1024), &inputs)
         .expect_err("hang must time out");
     assert_eq!(hang_err.kind(), ErrorKind::LimitExceeded);
 

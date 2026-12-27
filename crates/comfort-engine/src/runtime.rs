@@ -17,6 +17,7 @@ use comfort_security::shield::ShieldEngine;
 use crate::gameplay::{
     ActivityPhase, CommandRouter, EventBus, GameEvent, QuestTracker, ScheduledActivity,
 };
+use crate::integrity::{Action, ActionTable, Context, Integrity, Intent};
 use crate::inventory::{Inventory, ItemRegistry};
 use crate::world::{Aabb2D, WorldInstance};
 
@@ -52,6 +53,56 @@ pub struct TickReport {
 pub type FrameHandlerFn =
     Box<dyn FnMut(&mut EngineState, SessionEnvelope) -> ComfortResult<()> + Send + Sync + 'static>;
 
+/// Explicit runtime lifecycle phase of a [`ComfortEngine`].
+///
+/// Transitions are deterministic:
+/// `Created -> Starting -> Running -> Stopping -> Stopped`.
+/// A failed start rolls back to `Created`; a failed stop still reaches `Stopped`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EnginePhase {
+    /// Constructed and configured, modules not yet initialized.
+    Created,
+    /// Modules are being initialized and started.
+    Starting,
+    /// Tick loop may run; modules are `Running`.
+    Running,
+    /// Reverse-order module shutdown in progress.
+    Stopping,
+    /// Shutdown completed; no further ticks are accepted until a new engine is built.
+    Stopped,
+}
+
+/// Snapshot of framework diagnostics for health reporting and operational visibility.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EngineDiagnostics {
+    /// Current lifecycle phase.
+    pub phase: EnginePhase,
+    /// Configured server name.
+    pub server_name: String,
+    /// Current simulation tick.
+    pub tick: TickNumber,
+    /// Number of registered modules.
+    pub modules_registered: usize,
+    /// Number of resources in the instance-owned typed registry.
+    pub registry_resources: usize,
+    /// Active transport sessions.
+    pub active_sessions: usize,
+    /// Authenticated transport sessions.
+    pub authenticated_sessions: usize,
+    /// Total sessions accepted over the engine lifetime.
+    pub accepted_sessions_total: u64,
+    /// Total connection attempts rejected by quotas or admission.
+    pub rejected_sessions_total: u64,
+    /// Bytes currently charged to the shared transport frame queues.
+    pub queued_frame_bytes: usize,
+    /// Loaded worlds.
+    pub worlds_loaded: usize,
+    /// Live players.
+    pub players_online: usize,
+    /// Readiness flag matching [`SentinelMetrics::is_ready`] and [`EnginePhase::Running`].
+    pub ready: bool,
+}
+
 /// Upper bound on worker threads used by parallel world stepping (A2).
 const MAX_PARALLEL_WORKERS: usize = 8;
 /// Minimum batch size before paying parallel dispatch overhead (A2).
@@ -82,6 +133,9 @@ pub struct EngineState {
     pub quests: QuestTracker,
     /// Active scheduled world/server activities.
     pub activities: Vec<ScheduledActivity>,
+    /// Gameplay policy and bounded violation history.
+    pub integrity: Integrity,
+    pub(crate) actions: ActionTable,
     next_player_raw: u64,
     resource_budget: ResourceBudgetConfig,
 }
@@ -117,12 +171,17 @@ impl EngineState {
         y: f32,
     ) -> ComfortResult<PlayerId> {
         let max_per_world = self.resource_budget.max_players_per_world;
-        let current_in_world = self
-            .players
-            .values()
-            .filter(|p| p.world_id == world_id)
-            .count();
-        if current_in_world >= max_per_world {
+        // Total population is an upper bound, even if public player state
+        // was edited by a module. Avoid quadratic scans during a cold ramp.
+        if self.players.len() >= max_per_world
+            && self
+                .players
+                .values()
+                .filter(|p| p.world_id == world_id)
+                .take(max_per_world)
+                .count()
+                >= max_per_world
+        {
             return Err(ComfortError::limit_exceeded(format!(
                 "world '{}' reached max_players_per_world budget ({max_per_world})",
                 world_id.as_str()
@@ -131,7 +190,10 @@ impl EngineState {
         let body = Aabb2D::new(x, y, 0.8, 1.8)?;
         let inv = Inventory::new(self.config.world.default_inventory_slots)?;
         let id = PlayerId::from_raw_unchecked(self.next_player_raw);
-        self.next_player_raw += 1;
+        self.next_player_raw = self
+            .next_player_raw
+            .checked_add(1)
+            .ok_or_else(|| ComfortError::limit_exceeded("player IDs exhausted"))?;
 
         let world = self.try_ensure_world(world_id.clone())?;
         if world.intersects_solid(body) {
@@ -141,6 +203,7 @@ impl EngineState {
         }
         world.interest_mut().upsert_player(id, body.x, body.y);
 
+        self.actions.spawn(id, &self.players);
         self.players.insert(
             id,
             PlayerEntity {
@@ -158,37 +221,142 @@ impl EngineState {
         Ok(id)
     }
 
-    /// Moves `player_id` by `(dx, dy)` using swept AABB collision and updates the spatial interest grid.
+    /// Removes a player, including their spatial entry, replay and score state.
+    pub fn despawn_player(&mut self, player: PlayerId) -> Option<PlayerEntity> {
+        self.actions.remove(&player);
+        let entity = self.players.remove(&player)?;
+        if let Some(world) = self.worlds.get_mut(&entity.world_id) {
+            world.interest_mut().remove_player(player);
+        }
+        Some(entity)
+    }
+
+    /// Handles an untrusted displacement using the transport session and server tick.
+    /// Returns the authoritative correction and collision flag.
+    ///
+    /// ```
+    /// use comfort_engine::ComfortEngine;
+    /// use comfort_core::{SessionId, WorldId};
+    /// let mut engine = ComfortEngine::new(Default::default())?;
+    /// let s = SessionId::new(1).unwrap();
+    /// let state = engine.state_mut();
+    /// let p = state.spawn_player(s, WorldId::parse("HUB")?, 2., 2.)?;
+    /// state.move_intent(s, p, 1, 0.25, 0.)?;
+    /// assert!(state.move_intent(s, p, 1, 0.25, 0.).is_err());
+    /// # Ok::<(), comfort_core::ComfortError>(())
+    /// ```
+    #[inline]
+    pub fn move_intent(
+        &mut self,
+        session: SessionId,
+        player: PlayerId,
+        sequence: u64,
+        dx: f32,
+        dy: f32,
+    ) -> ComfortResult<(Aabb2D, bool)> {
+        self.apply_move(
+            player,
+            dx,
+            dy,
+            Some(Intent {
+                session,
+                player,
+                sequence,
+            }),
+        )
+    }
+
+    /// Trusted simulation movement (e.g. knockback). For client input use [Self::move_intent].
     pub fn move_player(
         &mut self,
         player_id: PlayerId,
         dx: f32,
         dy: f32,
     ) -> ComfortResult<(Aabb2D, bool)> {
+        self.apply_move(player_id, dx, dy, None)
+    }
+
+    #[inline]
+    fn apply_move(
+        &mut self,
+        player_id: PlayerId,
+        dx: f32,
+        dy: f32,
+        intent: Option<Intent>,
+    ) -> ComfortResult<(Aabb2D, bool)> {
         let p = self
             .players
             .get_mut(&player_id)
             .ok_or_else(|| ComfortError::not_found("player not found"))?;
-        let world_id = p.world_id.clone();
+        if let Some(intent) = intent {
+            self.integrity.check(
+                self.actions
+                    .get_mut(&player_id)
+                    .ok_or_else(|| ComfortError::forbidden("unregistered player"))?,
+                p.session_id,
+                Context {
+                    intent,
+                    tick: self.current_tick,
+                    action: Action::Move(dx, dy),
+                    position: (p.body.x, p.body.y),
+                },
+            )?;
+        }
         let world = self
             .worlds
-            .get_mut(&world_id)
+            .get_mut(&p.world_id)
             .ok_or_else(|| ComfortError::not_found("world not loaded"))?;
-        let (new_body, collided) = world.move_and_collide(p.body, dx, dy)?;
-        p.body = new_body;
-        world
-            .interest_mut()
-            .upsert_player(player_id, new_body.x, new_body.y);
-        let _ = self.events.publish(GameEvent::PlayerMoved {
-            player_id,
-            world_id,
-            x: new_body.x,
-            y: new_body.y,
-        });
-        Ok((new_body, collided))
+        let (body, hit) = world.move_and_collide(p.body, dx, dy)?;
+        Self::commit_position(p, world, &mut self.events, body);
+        Ok((body, hit))
     }
 
-    /// Executes batched movement & spatial-interest updates across multiple independent worlds in
+    fn commit_position(
+        p: &mut PlayerEntity,
+        world: &mut WorldInstance,
+        events: &mut EventBus,
+        body: Aabb2D,
+    ) {
+        p.body = body;
+        world.interest_mut().upsert_player(p.id, body.x, body.y);
+        let _ = events.publish(GameEvent::PlayerMoved {
+            player_id: p.id,
+            world_id: p.world_id.clone(),
+            x: body.x,
+            y: body.y,
+        });
+    }
+
+    /// Server-only teleport or respawn. Preserve all replay and action budgets.
+    /// Never pass through a destination supplied by an untrusted client.
+    ///
+    /// ```
+    /// # use comfort_engine::ComfortEngine;
+    /// # use comfort_core::{SessionId, WorldId};
+    /// # let mut engine = ComfortEngine::new(Default::default())?;
+    /// # let state = engine.state_mut();
+    /// # let p = state.spawn_player(SessionId::new(1).unwrap(), WorldId::parse("HUB")?, 2., 2.)?;
+    /// state.teleport_player(p, 10., 10.)?;
+    /// # Ok::<(), comfort_core::ComfortError>(())
+    /// ```
+    pub fn teleport_player(&mut self, player: PlayerId, x: f32, y: f32) -> ComfortResult<()> {
+        let p = self
+            .players
+            .get_mut(&player)
+            .ok_or_else(|| ComfortError::not_found("player not found"))?;
+        let world = self
+            .worlds
+            .get_mut(&p.world_id)
+            .ok_or_else(|| ComfortError::not_found("world not loaded"))?;
+        let body = Aabb2D::new(x, y, p.body.width, p.body.height)?;
+        if world.intersects_solid(body) {
+            return Err(ComfortError::validation("invalid teleport destination"));
+        }
+        Self::commit_position(p, world, &mut self.events, body);
+        Ok(())
+    }
+
+    /// Executes trusted simulation movement (never raw network input) & spatial-interest updates across multiple independent worlds in
     /// parallel using scoped worker threads, committing entity positions and `PlayerMoved` events
     /// in deterministic caller input order. Invalid batches leave the world state unchanged.
     pub fn step_worlds_parallel(
@@ -301,7 +469,7 @@ pub struct ComfortEngine {
     frame_handler: Option<FrameHandlerFn>,
     inbound_scratch: Vec<SessionEnvelope>,
     activity_transitions_scratch: Vec<(ActivityId, ActivityPhase)>,
-    started: bool,
+    phase: EnginePhase,
 }
 
 impl std::fmt::Debug for ComfortEngine {
@@ -309,8 +477,24 @@ impl std::fmt::Debug for ComfortEngine {
         f.debug_struct("ComfortEngine")
             .field("server_name", &self.state.config.server_name)
             .field("tick", &self.state.current_tick)
-            .field("started", &self.started)
+            .field("phase", &self.phase)
             .finish()
+    }
+}
+
+#[derive(Debug)]
+struct ShieldAdmission(Arc<ShieldEngine>);
+
+impl comfort_net::session::ListenerAdmission for ShieldAdmission {
+    fn admit(
+        &self,
+        ip: std::net::IpAddr,
+        active: usize,
+        capacity: usize,
+        now_ms: u64,
+    ) -> ComfortResult<()> {
+        self.0
+            .check_connection_admission(ip, active, capacity, now_ms)
     }
 }
 
@@ -332,10 +516,18 @@ impl ComfortEngine {
         let transport =
             TransportHub::from_config(&config.transport, config.shield.max_connections_per_ip);
         let shield = Arc::new(ShieldEngine::new(config.shield.clone(), 0));
+        transport.with_table(|table| {
+            table.set_listener_policy(
+                Arc::new(ShieldAdmission(Arc::clone(&shield))),
+                config.shield.per_ip_rps.saturating_mul(2),
+                config.shield.per_ip_burst.saturating_mul(2),
+            )
+        });
         let metrics = Arc::new(SentinelMetrics::new());
 
         Ok(Self {
             state: EngineState {
+                actions: ActionTable::new(config.transport.max_connections),
                 config,
                 current_tick: TickNumber(0),
                 registry: TypedRegistry::new(),
@@ -346,6 +538,7 @@ impl ComfortEngine {
                 events: EventBus::new(8192),
                 quests: QuestTracker::new(),
                 activities: Vec::new(),
+                integrity: Integrity::default(),
                 next_player_raw: 1,
                 resource_budget: deployment.resource_budget,
             },
@@ -358,7 +551,7 @@ impl ComfortEngine {
             frame_handler: None,
             inbound_scratch: Vec::new(),
             activity_transitions_scratch: Vec::new(),
-            started: false,
+            phase: EnginePhase::Created,
         })
     }
 
@@ -410,13 +603,76 @@ impl ComfortEngine {
         self.shutdown.clone()
     }
 
+    /// Current explicit lifecycle phase.
+    pub const fn phase(&self) -> EnginePhase {
+        self.phase
+    }
+
+    /// Returns `true` only while the engine is in [`EnginePhase::Running`].
+    pub const fn is_running(&self) -> bool {
+        matches!(self.phase, EnginePhase::Running)
+    }
+
+    /// Returns `true` once shutdown has reached [`EnginePhase::Stopped`].
+    pub const fn is_stopped(&self) -> bool {
+        matches!(self.phase, EnginePhase::Stopped)
+    }
+
+    /// Consistent snapshot of lifecycle, resource, and transport state for health reporting.
+    pub fn diagnostics(&self) -> EngineDiagnostics {
+        let t_metrics = self.transport.metrics();
+        EngineDiagnostics {
+            phase: self.phase,
+            server_name: self.state.config.server_name.clone(),
+            tick: self.state.current_tick,
+            modules_registered: self.modules.len(),
+            registry_resources: self.state.registry.len(),
+            active_sessions: t_metrics.active_sessions,
+            authenticated_sessions: t_metrics.authenticated_sessions,
+            accepted_sessions_total: t_metrics.accepted_total,
+            rejected_sessions_total: t_metrics.rejected_quota_total,
+            queued_frame_bytes: self.transport.queued_frame_bytes(),
+            worlds_loaded: self.state.worlds.len(),
+            players_online: self.state.players.len(),
+            ready: matches!(self.phase, EnginePhase::Running),
+        }
+    }
+
     /// Initializes and starts all registered modules in topological dependency order.
+    ///
+    /// Calling `start` while already running is a no-op. If any module fails to
+    /// initialize or start, previously started modules are stopped in reverse
+    /// order and the engine returns to [`EnginePhase::Created`].
     pub fn start(&mut self) -> ComfortResult<()> {
-        if self.started {
+        if matches!(self.phase, EnginePhase::Running) {
             return Ok(());
         }
-        self.modules.init_and_start(&mut self.state.registry)?;
-        self.started = true;
+        if matches!(self.phase, EnginePhase::Stopping | EnginePhase::Stopped) {
+            return Err(ComfortError::shutdown(
+                "engine cannot start after shutdown began",
+            ));
+        }
+        if matches!(self.phase, EnginePhase::Starting) {
+            return Err(ComfortError::internal("engine start is not re-entrant"));
+        }
+        self.phase = EnginePhase::Starting;
+        if let Err(err) = self.modules.init_and_start(&mut self.state.registry) {
+            // ModuleManager already rolled back started modules; return to a clean phase.
+            self.phase = EnginePhase::Created;
+            self.metrics.set_ready(false);
+            self.logger.log(
+                0,
+                LogLevel::Error,
+                "engine",
+                "Comfort Engine start failed",
+                &[
+                    ("server", &self.state.config.server_name),
+                    ("error", err.code()),
+                ],
+            );
+            return Err(err);
+        }
+        self.phase = EnginePhase::Running;
         self.metrics.set_ready(true);
         self.logger.log(
             0,
@@ -434,8 +690,13 @@ impl ComfortEngine {
     /// 3. Advances scheduled activities and registered modules
     /// 4. Records tick duration metrics in Sentinel
     pub fn step_tick(&mut self, now_ms: u64) -> ComfortResult<TickReport> {
-        if !self.started {
+        if matches!(self.phase, EnginePhase::Created) {
             self.start()?;
+        }
+        if !matches!(self.phase, EnginePhase::Running) {
+            return Err(ComfortError::shutdown(
+                "engine is not running; step_tick rejected",
+            ));
         }
         let t0 = Instant::now();
         let tick = self.state.current_tick;
@@ -530,12 +791,21 @@ impl ComfortEngine {
 
     /// Stops all modules in reverse dependency order and marks readiness `false`.
     pub fn shutdown(&mut self) -> ComfortResult<()> {
+        if matches!(self.phase, EnginePhase::Stopped) {
+            return Ok(());
+        }
+        self.phase = EnginePhase::Stopping;
         self.metrics.set_ready(false);
         self.shutdown.trigger();
-        if self.started {
-            self.started = false;
-            self.modules.stop_all(&mut self.state.registry)?;
-        }
-        Ok(())
+        let result = self.modules.stop_all(&mut self.state.registry);
+        self.phase = EnginePhase::Stopped;
+        self.logger.log(
+            0,
+            LogLevel::Info,
+            "engine",
+            "Comfort Engine stopped",
+            &[("server", &self.state.config.server_name)],
+        );
+        result
     }
 }

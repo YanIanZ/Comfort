@@ -56,6 +56,7 @@ const MAX_TLS_HANDSHAKES: usize = 64;
 
 fn http_builder(max_streams: u32, max_header_bytes: usize) -> AutoConnBuilder<TokioExecutor> {
     let mut builder = AutoConnBuilder::new(TokioExecutor::new());
+    builder.http1().max_buf_size(max_header_bytes.max(8192));
     builder
         .http2()
         .max_concurrent_streams(max_streams)
@@ -99,7 +100,7 @@ fn now_ms() -> u64 {
 }
 
 /// Sanitized inbound gateway HTTP request delivered to application handlers after all security guards pass.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct GatewayRequest {
     /// HTTP method.
     pub method: Method,
@@ -116,7 +117,7 @@ pub struct GatewayRequest {
 }
 
 /// Gateway HTTP response returned by an application handler.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct GatewayResponse {
     /// HTTP status code.
     pub status: StatusCode,
@@ -124,6 +125,24 @@ pub struct GatewayResponse {
     pub content_type: &'static str,
     /// Response payload bytes.
     pub body: Bytes,
+}
+
+impl std::fmt::Debug for GatewayRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GatewayRequest")
+            .field("header_count", &self.headers.len())
+            .field("body_bytes", &self.body.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl std::fmt::Debug for GatewayResponse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GatewayResponse")
+            .field("status", &self.status)
+            .field("body_bytes", &self.body.len())
+            .finish_non_exhaustive()
+    }
 }
 
 impl GatewayResponse {
@@ -212,14 +231,12 @@ pub struct WsSession {
     write_buf: BytesMut,
     client_ip: IpAddr,
     path: String,
+    io_timeout: Duration,
 }
 
 impl std::fmt::Debug for WsSession {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("WsSession")
-            .field("client_ip", &self.client_ip)
-            .field("path", &self.path)
-            .finish_non_exhaustive()
+        f.debug_struct("WsSession").finish_non_exhaustive()
     }
 }
 
@@ -242,7 +259,7 @@ impl WsSession {
         &mut self,
         timeout: Duration,
     ) -> ComfortResult<Option<(WsOpcode, Bytes)>> {
-        tokio::time::timeout(timeout, async {
+        tokio::time::timeout(timeout.min(self.io_timeout), async {
             loop {
                 if let Some((opcode, payload)) = self.codec.decode_frame(&mut self.read_buf)? {
                     match opcode {
@@ -259,14 +276,20 @@ impl WsSession {
                     }
                 }
                 let mut tmp = [0u8; 4096];
-                let read = self.io.read(&mut tmp).await?;
+                let remaining = self
+                    .codec
+                    .max_frame_bytes
+                    .saturating_add(14)
+                    .saturating_sub(self.read_buf.len());
+                if remaining == 0 {
+                    return Err(ComfortError::limit_exceeded(
+                        "WebSocket receive budget exhausted",
+                    ));
+                }
+                let limit = remaining.min(tmp.len());
+                let read = self.io.read(&mut tmp[..limit]).await?;
                 if read == 0 {
                     return Ok(None);
-                }
-                if self.read_buf.len() + read > self.codec.max_frame_bytes + 32 {
-                    return Err(ComfortError::limit_exceeded(
-                        "WebSocket read buffer exceeded max_ws_frame_bytes",
-                    ));
                 }
                 self.read_buf.extend_from_slice(&tmp[..read]);
             }
@@ -298,8 +321,12 @@ impl WsSession {
         }
         self.codec
             .encode_server_frame(opcode, payload, &mut self.write_buf)?;
-        self.io.write_all(&self.write_buf).await?;
-        self.io.flush().await?;
+        tokio::time::timeout(self.io_timeout, async {
+            self.io.write_all(&self.write_buf).await?;
+            self.io.flush().await
+        })
+        .await
+        .map_err(|_| ComfortError::transport("WebSocket write deadline exceeded"))??;
         self.write_buf.clear();
         Ok(())
     }
@@ -447,6 +474,15 @@ pub async fn spawn_gateway_with_limits_and_origins(
                         continue;
                     };
 
+                    // Charge direct clients before TLS or HTTP parsing. Proxy
+                    // traffic shares the handshake semaphore until hop validation.
+                    if !proxy_policy.is_trusted(peer_addr.ip()) {
+                        if let Err(err) = pub_ctx.shield.check_pre_auth(peer_addr.ip(), 1, now) {
+                            pub_ctx.metrics.inc_http_rejected();
+                            pub_ctx.metrics.record_error(err.kind());
+                            continue;
+                        }
+                    }
                     let handshake_permit = if tls_acceptor.is_some() {
                         match Arc::clone(&handshake_permits).try_acquire_owned() {
                             Ok(permit) => Some(permit),
@@ -629,11 +665,32 @@ async fn process_public_request(
     }
 
     // 2. Sanitize client IP through trusted reverse-proxy CIDR allowlist:
+    for name in [
+        "origin",
+        "authorization",
+        "upgrade",
+        "sec-websocket-version",
+        "sec-websocket-key",
+        "forwarded",
+        "x-forwarded-for",
+    ] {
+        if req.headers().get_all(name).iter().nth(1).is_some() {
+            ctx.metrics.inc_http_rejected();
+            ctx.metrics.record_error(ErrorKind::Validation);
+            return build_error_response(StatusCode::BAD_REQUEST, "duplicate security header");
+        }
+    }
     let xff = req
         .headers()
         .get("x-forwarded-for")
         .and_then(|v| v.to_str().ok());
     let fwd = req.headers().get("forwarded").and_then(|v| v.to_str().ok());
+    if proxy_policy.is_trusted(socket_peer_ip)
+        && req.headers().contains_key("forwarded")
+        && req.headers().contains_key("x-forwarded-for")
+    {
+        return build_error_response(StatusCode::BAD_REQUEST, "ambiguous forwarding headers");
+    }
     let client_ip = proxy_policy.resolve_client_ip(socket_peer_ip, xff, fwd);
 
     if ctx.firewall_fallback.is_blocked(client_ip, now) {
@@ -738,6 +795,7 @@ async fn process_public_request(
                     write_buf: BytesMut::with_capacity(4096),
                     client_ip,
                     path,
+                    io_timeout: ws_idle,
                 };
                 if let Err(err) = ws_h.handle_ws(session).await {
                     ws_metrics.record_error(err.kind());
@@ -851,6 +909,16 @@ async fn process_admin_request(
     }
 
     // All other admin endpoints are DENY-BY-DEFAULT and require explicit RBAC bearer token!
+    if req
+        .headers()
+        .get_all(http::header::AUTHORIZATION)
+        .iter()
+        .nth(1)
+        .is_some()
+    {
+        ctx.metrics.record_error(ErrorKind::Unauthorized);
+        return build_error_response(StatusCode::UNAUTHORIZED, "ambiguous authorization");
+    }
     let Some(bearer) = req
         .headers()
         .get(http::header::AUTHORIZATION)
@@ -1038,7 +1106,9 @@ fn build_error_response(status: StatusCode, msg: &str) -> Response<BoxBody> {
 /// Computes RFC 6455 `Sec-WebSocket-Accept` response header from a client `Sec-WebSocket-Key`.
 pub fn compute_websocket_accept_key(sec_websocket_key: &str) -> ComfortResult<String> {
     let trimmed = sec_websocket_key.trim();
-    if trimmed.len() < 16 || trimmed.len() > 64 {
+    if trimmed.len() != 24
+        || !matches!(base64::engine::general_purpose::STANDARD.decode(trimmed), Ok(bytes) if bytes.len() == 16)
+    {
         return Err(ComfortError::validation("invalid Sec-WebSocket-Key length"));
     }
     let mut sha = Sha1::new();
@@ -1131,6 +1201,9 @@ impl BoundedWsCodec {
                 let raw = u64::from_be_bytes([
                     src[2], src[3], src[4], src[5], src[6], src[7], src[8], src[9],
                 ]);
+                if raw > i64::MAX as u64 {
+                    return Err(ComfortError::validation("invalid WebSocket length"));
+                }
                 let len = usize::try_from(raw)
                     .map_err(|_| ComfortError::limit_exceeded("WebSocket frame too large"))?;
                 (len, 10usize)
@@ -1138,6 +1211,9 @@ impl BoundedWsCodec {
             _ => unreachable!(),
         };
 
+        if (len_code == 126 && payload_len < 126) || (len_code == 127 && payload_len <= 65535) {
+            return Err(ComfortError::validation("noncanonical WebSocket length"));
+        }
         if payload_len > self.max_frame_bytes {
             return Err(ComfortError::limit_exceeded(format!(
                 "WebSocket frame {} exceeds max_ws_frame_bytes {}",
@@ -1148,7 +1224,11 @@ impl BoundedWsCodec {
         if masked {
             hdr_len += 4;
         }
-        if src.len() < hdr_len + payload_len {
+        if src
+            .len()
+            .checked_sub(hdr_len)
+            .is_none_or(|available| available < payload_len)
+        {
             return Ok(None);
         }
 
@@ -1167,12 +1247,35 @@ impl BoundedWsCodec {
                 *byte ^= mask[i & 3];
             }
         }
-        if opcode == WsOpcode::Text && std::str::from_utf8(&payload).is_err() {
+        Self::validate_payload(opcode, &payload)?;
+        Ok(Some((opcode, payload.freeze())))
+    }
+
+    fn validate_payload(opcode: WsOpcode, payload: &[u8]) -> ComfortResult<()> {
+        if matches!(opcode, WsOpcode::Close | WsOpcode::Ping | WsOpcode::Pong)
+            && payload.len() > 125
+        {
             return Err(ComfortError::validation(
-                "invalid UTF-8 in WebSocket text frame",
+                "oversized WebSocket control frame",
             ));
         }
-        Ok(Some((opcode, payload.freeze())))
+        let text = match opcode {
+            WsOpcode::Text => payload,
+            WsOpcode::Close if !payload.is_empty() => {
+                let [hi, lo, reason @ ..] = payload else {
+                    return Err(ComfortError::validation("missing WebSocket close code"));
+                };
+                if !matches!(u16::from_be_bytes([*hi, *lo]), 1000..=1003 | 1007..=1014 | 3000..=4999)
+                {
+                    return Err(ComfortError::validation("invalid WebSocket close code"));
+                }
+                reason
+            }
+            _ => return Ok(()),
+        };
+        std::str::from_utf8(text)
+            .map_err(|_| ComfortError::validation("invalid WebSocket UTF-8"))?;
+        Ok(())
     }
 
     /// Encodes a server-to-client (unmasked) WebSocket frame.
@@ -1187,6 +1290,7 @@ impl BoundedWsCodec {
                 "outbound WS frame exceeds limit",
             ));
         }
+        Self::validate_payload(opcode, payload)?;
         let op_byte = match opcode {
             WsOpcode::Text => 0x81,
             WsOpcode::Binary => 0x82,
@@ -1212,6 +1316,27 @@ impl BoundedWsCodec {
 #[cfg(test)]
 mod tests {
     use comfort_core::{AccountId, ShieldConfig};
+    #[test]
+    fn reject_invalid_upgrade_and_noncanonical_control_frames() {
+        assert!(compute_websocket_accept_key(&"!".repeat(24)).is_err());
+        assert!(compute_websocket_accept_key(&"A".repeat(24)).is_err());
+        let codec = BoundedWsCodec::new_server(usize::MAX);
+        for packet in [
+            &[0x82, 254, 0, 7][..],
+            &[0x82, 255, 255, 255, 255, 255, 255, 255, 255, 255],
+            &[0x88, 129, 0, 0, 0, 0, 0],
+            &[0x88, 130, 0, 0, 0, 0, 3, 237],
+            &[0x88, 131, 0, 0, 0, 0, 3, 232, 255],
+        ] {
+            assert!(codec.decode_frame(&mut BytesMut::from(packet)).is_err());
+        }
+        let mut dst = BytesMut::new();
+        assert!(codec
+            .encode_server_frame(WsOpcode::Ping, &[0; 126], &mut dst)
+            .is_err());
+        assert!(dst.is_empty());
+    }
+
     #[test]
     fn ws_origin_policy_blocks_unlisted_and_accepts_native_or_listed() {
         // Empty allowlist: native (no Origin) passes, browsers rejected.

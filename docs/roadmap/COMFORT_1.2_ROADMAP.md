@@ -1,6 +1,14 @@
 # Comfort 1.2 HyperCore Roadmap
 
-Target: 1.2.0 stable. Codename: HyperCore. One Engine, Any Platform.
+The Stable Foundation milestone targets 1.2.0 (HyperCore). Its priorities are bug fixes, security hardening and server-side anti-cheat.
+
+## Connection targets
+
+- **Measured in RC.1** — All three [Linux TCP loopback trials](../benchmarks/2026-12-26-rc1-loadlab-linux-x64.md) passed 5,000 concurrent connections for 10–30 seconds. Production player capacity remains unverified.
+- **v1.2 research goal** — Test up to 20,000 connections. Every tier above 5,000 remains experimental. Preserve the security checks and report failed trials.
+- **v1.3 performance goal** — Target 50,000 connections through memory and network engine improvements.
+
+The [framework roadmap](../../README.md#roadmap) covers v1.2 through v2.5. The [release gates](RELEASE_GATES.md) track qualification separately.
 
 ## Milestones
 
@@ -14,7 +22,7 @@ Target: 1.2.0 stable. Codename: HyperCore. One Engine, Any Platform.
 | B1 | 1.2.0-beta.1 | Comfort Web | Browser multiplayer preview: TypeScript SDK, web-sandbox example, native+browser interop |
 | B2 | 1.2.0-beta.2 | LoadLab 2 | Concurrency qualification up to 10,000 sessions (experimental), mixed transports, soak prep |
 | RC1 | 1.2.0-rc.1 | Qualification | Full audit, fuzz, cross-platform, browser matrix, 24h soak, release artifacts |
-| Stable | 1.2.0 | HyperCore | Release |
+| Stable | 1.2.0 | HyperCore | Stable Foundation, subject to the release gates |
 
 ## Research objectives (not guarantees)
 
@@ -44,6 +52,6 @@ Failed optimizations are documented and not merged. Cold and warm measurements s
 
 - No WebTransport implementation (extension points only).
 - No WebGPU rendering, game editor, or full browser game engine.
-- No premature Comfort Adaptive (1.6) runtime.
+- Distributed simulation and multi-region scaling are outside the v1.2 scope.
 - No placeholder features marked complete.
 - No DDoS-proof or production capacity claims from local simulations.

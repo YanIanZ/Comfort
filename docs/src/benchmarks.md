@@ -2,6 +2,8 @@
 
 ## RC1 TCP loopback trials
 
+**5,000 concurrent TCP connections** is the highest tier that passed on all three tested configurations. Each tier ran for 10–30 seconds. Larger counts are experimental. In-process Shield and gameplay simulations measure CPU and tick overhead separately from network capacity.
+
 The [Linux x86_64 report and raw data](https://github.com/YanIanZ/Comfort/blob/main/docs/benchmarks/2026-12-26-rc1-loadlab-linux-x64.md) cover three CPU configurations at commit `2328a38`. At 5,000 sessions, tick p99 ranged from 12.561 to 28.044 ms. All trials passed the 40 ms harness limit and missed the 5.5 ms research target. The 16-vCPU trial passed 7,500 sessions and failed at 10,000. The trials used short windows and a local TCP echo workload. Browser traffic and production capacity remain unmeasured.
 
 ## Methodology & Recorded Environment (P0)
@@ -54,24 +56,22 @@ cargo run --release -p comfort-benches
 cargo run --release --locked -p comfort-loadlab -- 100 15
 ```
 
-The two arguments set the highest concurrency tier and the seconds allowed per tier.
-The driver advances through 100, 250, 500, 1,000, 2,500 and 5,000 clients until it
-reaches the requested tier or stops at a failed threshold. It creates an ephemeral
-TCP listener on IPv4 loopback. Each connected client sends paced movement and heartbeat
-frames and checks exact replies. The Comfort engine drives the player state. An
-in-memory SQLite checkpoint runs once per second through the storage adapter.
+The first argument selects the highest tier. Test inputs include 100, 250, 500, 1,000, 2,500, 5,000, 7,500, 10,000, 12,500, 15,000, 17,500 and 20,000. The second argument is the full hold in seconds (5–86,400). By default the driver stops at the first failed tier. Use a fresh process for each qualification trial.
 
-Output includes peak connected sessions, replies, errors, client and server payload
-throughput, tick p99, SQLite checkpoint p99, and CPU/RSS samples from `ps`. Both
-roles share a process, so CPU and memory samples cover the entire experiment. SQLite
-measurements cover a worker-backed in-memory operation. The tick timer covers the
-engine and event drain. The 40 ms p99 thresholds, 384 MiB RSS limit, 400% process CPU
-limit and 750 ms client I/O deadlines are laboratory acceptance settings.
+```sh
+# Dedicated Linux host with at least 65,536 available file descriptors.
+ulimit -n 65536
+cargo build --release --locked -p comfort-loadlab
+./target/release/comfort-loadlab 5000 600 --single-tier --loopback-sources
+```
 
-Use only an isolated host for qualification. Use `--loopback-sources` inside an isolated Linux network namespace to distribute at most eight clients per address in the loopback range while retaining the normal per-IP quota. The default single-address scenario exercises that quota. Peak concurrent sessions must reach the
-tier, and dropped or invalid responses stop escalation. Host limits must accommodate
-two sockets per client. Use independent hosts, database disk I/O, the intended security
-front door, network impairments and longer runs for production-capacity decisions.
+The Linux option spreads sockets in groups of eight over IPv4 loopback, preserving default per-IP quotas. The ramp admits up to 200 new clients per second. Single-source development uses 20 per second and a test-only per-IP allowance. The transport ceiling is 150% of the requested population to keep Shield's adaptive headroom. The engine processes up to the greater of 4,096 or three eighths of the client count per tick. Frame sizes are capped at 512 bytes, with eight queue slots per session.
+
+A client sends one 24-byte frame every 200 ms and verifies the channel and payload of each response. Every fifth frame is a heartbeat. Movement uses ordered server-side intent checks. The hold begins after every client has a verified reply. Missing sessions, timeouts, queue or event drops, admission failures and corrupt replies fail the run. The driver stops at the first error. `errors=1` records the stop reason, not an estimate of all affected clients. Require at least five replies per second per client over the window, allowing one reply at its boundary, and at least 99% of scheduled ticks.
+
+Tick latency covers engine stepping and event drain. The histogram rounds up to microseconds through 40 ms and uses 100 µs bins above 40 ms, saturating at 1.04 seconds. Tick and in-memory SQLite checkpoint p99 must each stay at or below 40 ms. I/O and maximum reply gap deadlines are 750 ms. RSS includes client and server, with a 384 MiB ceiling. Linux uses VmHWM and interval CPU from process user and system counters. Other Unix hosts use sampled ps values. Three consecutive samples at or above 400% CPU through 5,000 clients or 700% above that fail the tier. Qualifying the experimental 20,000-connection target requires three separate holds of at least 600 seconds. Measure a representative 24-hour soak independently.
+
+## Historical Linux ARM64 run
 
 Use the reproduction container for the multiflow scenario:
 

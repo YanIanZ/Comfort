@@ -228,6 +228,12 @@ impl ModuleManager {
     }
 
     /// Initializes and starts all registered modules in topological dependency order.
+    ///
+    /// Failure atomicity: if a module's `on_init` or `on_start` returns an error, every
+    /// module that already reached `Initialized` or `Running` is stopped in reverse
+    /// dependency order before the original error is returned. The failed module is
+    /// marked `Stopped` so a retry starts from a clean slate instead of assuming
+    /// half-initialized state.
     pub fn init_and_start(&mut self, registry: &mut TypedRegistry) -> ComfortResult<()> {
         if self.order.len() != self.entries.len() {
             self.resolve_order()?;
@@ -235,17 +241,44 @@ impl ModuleManager {
         let order = self.order.clone();
         for &idx in &order {
             if self.entries[idx].state == ModuleState::Registered {
-                self.entries[idx].module.on_init(registry)?;
+                if let Err(err) = self.entries[idx].module.on_init(registry) {
+                    self.entries[idx].state = ModuleState::Stopped;
+                    let _ = self.stop_all(registry);
+                    return Err(err);
+                }
                 self.entries[idx].state = ModuleState::Initialized;
             }
         }
         for &idx in &order {
             if self.entries[idx].state == ModuleState::Initialized {
-                self.entries[idx].module.on_start(registry)?;
+                if let Err(err) = self.entries[idx].module.on_start(registry) {
+                    self.entries[idx].state = ModuleState::Stopped;
+                    let _ = self.stop_all(registry);
+                    return Err(err);
+                }
                 self.entries[idx].state = ModuleState::Running;
             }
         }
         Ok(())
+    }
+
+    /// Returns `true` when every registered module is `Running`.
+    pub fn all_running(&self) -> bool {
+        !self.entries.is_empty()
+            && self
+                .entries
+                .iter()
+                .all(|entry| entry.state == ModuleState::Running)
+    }
+
+    /// Number of registered modules in any lifecycle state.
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// True when no modules are registered.
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
     }
 
     /// Advances all running modules by one authoritative simulation tick without heap allocation.
@@ -293,5 +326,113 @@ impl ModuleManager {
             .iter()
             .find(|e| e.module.name() == name)
             .map(|e| e.state)
+    }
+}
+
+#[cfg(test)]
+mod lifecycle_tests {
+    use super::*;
+
+    struct FailsInit {
+        log: &'static str,
+    }
+    impl Module for FailsInit {
+        fn name(&self) -> &'static str {
+            "fails_init"
+        }
+        fn on_init(&mut self, registry: &mut TypedRegistry) -> ComfortResult<()> {
+            let trace = registry.get_mut::<Vec<String>>().expect("trace");
+            trace.push(self.log.to_owned());
+            Err(ComfortError::config("init failure"))
+        }
+    }
+
+    struct Healthy {
+        name: &'static str,
+        deps: &'static [&'static str],
+    }
+    impl Module for Healthy {
+        fn name(&self) -> &'static str {
+            self.name
+        }
+        fn dependencies(&self) -> &'static [&'static str] {
+            self.deps
+        }
+        fn on_init(&mut self, registry: &mut TypedRegistry) -> ComfortResult<()> {
+            registry
+                .get_mut::<Vec<String>>()
+                .expect("trace")
+                .push(format!("init:{}", self.name));
+            Ok(())
+        }
+        fn on_start(&mut self, registry: &mut TypedRegistry) -> ComfortResult<()> {
+            registry
+                .get_mut::<Vec<String>>()
+                .expect("trace")
+                .push(format!("start:{}", self.name));
+            Ok(())
+        }
+        fn on_stop(&mut self, registry: &mut TypedRegistry) -> ComfortResult<()> {
+            registry
+                .get_mut::<Vec<String>>()
+                .expect("trace")
+                .push(format!("stop:{}", self.name));
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn failed_init_stops_previously_started_modules_in_reverse_order() {
+        let mut registry = TypedRegistry::new();
+        registry.insert(Vec::<String>::new());
+        let mut manager = ModuleManager::new();
+        manager
+            .register(Healthy {
+                name: "base",
+                deps: &[],
+            })
+            .expect("register base");
+        manager
+            .register(FailsInit {
+                log: "init:fails_init",
+            })
+            .expect("register failing");
+        assert!(manager.init_and_start(&mut registry).is_err());
+        let trace = registry.get::<Vec<String>>().expect("trace").clone();
+        // base initialized, then failing module failed init, then base was rolled back.
+        assert_eq!(
+            trace,
+            vec!["init:base", "init:fails_init", "stop:base"],
+            "rollback must stop started modules in reverse order"
+        );
+        assert_eq!(manager.state_of("fails_init"), Some(ModuleState::Stopped));
+        assert_eq!(manager.state_of("base"), Some(ModuleState::Stopped));
+        assert!(!manager.all_running());
+    }
+
+    #[test]
+    fn all_running_reports_state_after_successful_start() {
+        let mut registry = TypedRegistry::new();
+        registry.insert(Vec::<String>::new());
+        let mut manager = ModuleManager::new();
+        assert!(manager.is_empty());
+        assert!(!manager.all_running());
+        manager
+            .register(Healthy {
+                name: "only",
+                deps: &[],
+            })
+            .expect("register");
+        assert_eq!(manager.len(), 1);
+        assert!(!manager.all_running());
+        manager.init_and_start(&mut registry).expect("start");
+        assert_eq!(
+            manager.state_of("only"),
+            Some(ModuleState::Running),
+            "single registered module must be Running after init_and_start"
+        );
+        assert!(manager.all_running());
+        manager.stop_all(&mut registry).expect("stop");
+        assert!(!manager.all_running());
     }
 }

@@ -14,6 +14,7 @@ use comfort::adapters::http::{
     spawn_gateway_with_limits_and_origins, GatewayHandler, GatewayRequest, GatewayResponse,
     GatewaySecurityContext, RunningGateway, WsOpcode, WsSession,
 };
+use comfort::engine::integrity::{Action, ActionState, Context};
 use comfort::prelude::*;
 use comfort::security::firewall::AppFirewallFallback;
 use comfort_core::{GatewayConfig, GatewayLimits, ShieldConfig};
@@ -220,7 +221,22 @@ async fn play(
         x: center,
         y: center,
     };
-    let mut deadline = Instant::now() + IDLE;
+    // Unit-vector controls are clamped per axis. Charge a full step even for
+    // short moves so sending extra packets cannot accelerate axial movement.
+    // No event consumer lives in the socket task. Retain only bounded counters.
+    let mut guard = Integrity::with_history(
+        IntegrityConfig {
+            speed: 0.71,
+            fixed_step: true,
+            ..IntegrityConfig::default()
+        },
+        0,
+    )?;
+    let mut actions = ActionState::default();
+    let owner = SessionId::new(u64::from(id)).expect("nonzero handshake ID");
+    let entity = PlayerId::new(u64::from(id)).expect("nonzero handshake ID");
+    let start = Instant::now();
+    let mut deadline = start + IDLE;
     loop {
         // Broadcasting never waits for a socket. Receiving other players' events
         // must not extend this client's idle deadline.
@@ -241,6 +257,27 @@ async fn play(
         };
         let mut msg = protocol.decode(&bytes)?;
         deadline = Instant::now() + IDLE;
+        if msg.session_id != id {
+            return Err(ComfortError::forbidden("session mismatch"));
+        }
+        let mut admit = |action| {
+            guard
+                .inspect(
+                    &mut actions,
+                    owner,
+                    Context {
+                        intent: Intent {
+                            session: owner,
+                            player: entity,
+                            sequence: u64::from(msg.sequence),
+                        },
+                        tick: TickNumber(start.elapsed().as_millis() as u64 / 50),
+                        action,
+                        position: (player.x, player.y),
+                    },
+                )
+                .is_ok()
+        };
         match msg.message_id {
             MessageId::PlayerInput => {
                 if msg.payload.len() != 8 {
@@ -250,9 +287,14 @@ async fn play(
                 if !dx.is_finite() || !dy.is_finite() {
                     return Err(ComfortError::validation("invalid movement"));
                 }
+                let dx = dx.clamp(-MOVE_SPEED, MOVE_SPEED);
+                let dy = dy.clamp(-MOVE_SPEED, MOVE_SPEED);
+                if !admit(Action::Move(dx, dy)) {
+                    continue;
+                }
                 let max = WORLD_TILES as f32 - 1.0;
-                player.x = (player.x + dx.clamp(-MOVE_SPEED, MOVE_SPEED)).clamp(1.0, max);
-                player.y = (player.y + dy.clamp(-MOVE_SPEED, MOVE_SPEED)).clamp(1.0, max);
+                player.x = (player.x + dx).clamp(1.0, max);
+                player.y = (player.y + dy).clamp(1.0, max);
                 let body = [
                     id.to_be_bytes(),
                     player.x.to_be_bytes(),
@@ -262,6 +304,9 @@ async fn play(
                 world.publish(frame(id, msg.sequence, MessageId::EntityState, &body)?);
             }
             MessageId::Chat => {
+                if !admit(Action::Chat) {
+                    continue;
+                }
                 let text = String::from_utf8_lossy(&msg.payload);
                 if text.len() > 200 {
                     return Err(ComfortError::limit_exceeded("chat exceeds 200 bytes"));

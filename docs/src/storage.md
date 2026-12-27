@@ -16,10 +16,26 @@ All persistence traits in `comfort-storage` return boxed `Send` futures (`BoxFut
 1. **`WalStorage` (`comfort-storage`)**:
    - `WalStorage::in_memory()` for ephemeral/test nodes.
    - `WalStorage::open_wal(path)` and `WalStorage::open_wal_with_max_bytes(path, max_wal_bytes)` write SHA-256 checksummed JSONL frames under an exclusive advisory file lock (`try_lock`) with `sync_data()`. Appends exceeding `max_wal_bytes` fail closed before mutating memory or writing partial bytes, `WalStorage::compact()` atomically checkpoints live KV/balances/receipts via a locked temporary file rename, and `open_wal` repairs incomplete crash/ENOSPC tails while refusing complete corrupt records.
+   - The newest 32,768 ledger receipts support exact replay. Older keys remain in the durable index across restart and compaction. Retrying an evicted key returns an `IDEMPOTENCY_KEY_EXPIRED` conflict. Reconcile the original transaction before issuing a new key.
 2. **`SqliteStorage` (`comfort-adapter-sqlite`)**:
    - Bundled `rusqlite` running in `PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL;` on a dedicated bounded worker thread (`mpsc::channel`) using `BEGIN IMMEDIATE` atomic SQL transactions.
 3. **`PostgresStorage` (`comfort-adapter-postgres`)**:
    - Optional `tokio-postgres` async backend with bounded `Semaphore` concurrency, per-query deadlines, parameterized SQL, and `ordered_lock_pair(a, b)` ascending row lock acquisition (`SELECT ... FOR UPDATE`) to eliminate AB/BA deadlocks under concurrent bidirectional transfers.
+
+### WAL upgrade and capacity
+
+The default WAL and in-memory stores allow 1,048,576 distinct ledger keys over
+the store's lifetime. At capacity new keys return `LimitExceeded` before append.
+Cached receipts still replay and spent keys remain spent. Compaction does not
+reclaim this budget. To recover a larger WAL or expand capacity, open it with
+`WalStorage::open_wal_with_limits(path, max_wal_bytes, max_idempotency_keys)`.
+Use `None` for no byte ceiling or `Some(bytes)` for a ceiling of at least 512 bytes.
+Recovery with an insufficient key budget fails without truncating the WAL.
+
+Back up the WAL before upgrading. Compaction keeps historical receipt balances
+and writes a separate `BalanceCheckpoint` for each nonzero account without a
+cached receipt. Older binaries cannot read this new record. Previously compacted
+receipts whose balances were overwritten cannot be reconstructed from that WAL.
 
 ### PostgreSQL TLS and reconnect
 

@@ -196,6 +196,59 @@ mod tests {
     }
 
     #[test]
+    fn idle_bound_tracks_refresh_reuse_and_earlier_admissions() {
+        let mut table = ConnectionTable::new(3, 3, 1, 1, 500);
+        assert!(table.reap_idle(4000).is_empty());
+        let first = table.admit("127.0.0.1:1".parse().unwrap(), 1000).unwrap();
+        let second = table.admit("127.0.0.1:2".parse().unwrap(), 1200).unwrap();
+        table
+            .push_inbound(first, WireFrame::new(1, Bytes::new()).unwrap(), 1400)
+            .unwrap();
+        assert!(table.reap_idle(1501).is_empty());
+        assert!(table.reap_idle(1700).is_empty());
+        assert_eq!(table.reap_idle(1701), [second]);
+        let replacement = table.admit("127.0.0.1:2".parse().unwrap(), 1100).unwrap();
+        assert_eq!(table.reap_idle(1702), [replacement]);
+        assert_eq!(table.reap_idle(1901), [first]);
+        assert_eq!(table.metrics().idle_reaped_total, 3);
+        assert_eq!(table.queued_bytes(), 0);
+    }
+
+    #[test]
+    fn session_burst_is_independent_of_drain_and_refills_with_time() {
+        let mut table = ConnectionTable::new(2, 2, 256, 256, 500);
+        let first = table.admit("127.0.0.1:1".parse().unwrap(), 10).unwrap();
+        let other = table.admit("127.0.0.1:2".parse().unwrap(), 10).unwrap();
+        let frame = WireFrame::new(1, Bytes::new()).unwrap();
+        for _ in 0..240 {
+            table.push_inbound(first, frame.clone(), 10).unwrap();
+        }
+        assert_eq!(table.poll_fair_inbound(256).len(), 240);
+        assert!(table.push_inbound(first, frame.clone(), 10).is_err());
+        table.push_inbound(other, frame.clone(), 10).unwrap();
+        table.push_inbound(first, frame, 19).unwrap();
+    }
+
+    #[test]
+    fn udp_responses_spend_verified_bytes_and_drops_do_not_extend_idle() {
+        use crate::session::SessionRoute;
+        let mut table = ConnectionTable::new(2, 2, 1, 1, 500);
+        let route = SessionRoute::Udp("127.0.0.1:9101".parse().unwrap());
+        let id = table
+            .admit_on(route, "127.0.0.1:9001".parse().unwrap(), 0)
+            .unwrap();
+        let frame = WireFrame::new(1, Bytes::from_static(b"a")).unwrap();
+        table.push_inbound(id, frame.clone(), 10).unwrap();
+        table.credit_datagram(id, FRAME_HEADER_LEN + 1);
+        table.push_outbound(id, frame.clone()).unwrap();
+        table.drain_outbound(id, 1);
+        assert!(table.push_outbound(id, frame.clone()).is_err());
+        assert!(table.push_inbound(id, frame, 490).is_err());
+        table.reap_listener_idle(route, 511);
+        assert!(table.get(id).is_none());
+    }
+
+    #[test]
     fn udp_expiry_reclaims_only_its_sessions_and_releases_shared_quota() {
         use crate::session::SessionRoute;
         use comfort_core::ErrorKind;

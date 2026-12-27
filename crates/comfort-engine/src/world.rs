@@ -1,4 +1,4 @@
-//! Chunked 2D/grid world model, O(1) spatial hash interest manager, axis-swept AABB tile collision,
+//! Chunked 2D/grid world model, spatial hash interest manager, axis-swept AABB tile collision,
 //! deterministic snapshot serialization, and Structure-of-Arrays (SoA) batch AOI kernel.
 
 use std::collections::HashMap;
@@ -173,56 +173,83 @@ impl SpatialInterestGrid {
         ((tile_x / cs).floor() as i32, (tile_y / cs).floor() as i32)
     }
 
-    /// Inserts or updates a player's world position in O(1) amortized time.
+    /// Updates a player's position in O(1) within a cell, or linear time in the affected buckets.
     pub fn upsert_player(&mut self, player_id: PlayerId, tile_x: f32, tile_y: f32) {
         let new_cell = self.tile_to_cell(tile_x, tile_y);
         if let Some(&old_cell) = self.player_cell.get(&player_id) {
             if old_cell == new_cell {
                 return;
             }
-            if let Some(vec) = self.cells.get_mut(&old_cell) {
-                vec.retain(|id| *id != player_id);
-                if vec.is_empty() {
-                    self.cells.remove(&old_cell);
-                }
-            }
+            self.remove_from_cell(old_cell, player_id);
         }
         self.player_cell.insert(player_id, new_cell);
+        // A player belongs to one cell. Maintain sorted runs for observer queries.
         let bucket = self.cells.entry(new_cell).or_default();
-        if !bucket.contains(&player_id) {
-            bucket.push(player_id);
-        }
+        let pos = bucket.partition_point(|&id| id < player_id);
+        bucket.insert(pos, player_id);
     }
 
     /// Removes a player from the spatial grid.
     pub fn remove_player(&mut self, player_id: PlayerId) {
         if let Some(old_cell) = self.player_cell.remove(&player_id) {
-            if let Some(vec) = self.cells.get_mut(&old_cell) {
-                vec.retain(|id| *id != player_id);
-                if vec.is_empty() {
-                    self.cells.remove(&old_cell);
-                }
+            self.remove_from_cell(old_cell, player_id);
+        }
+    }
+
+    fn remove_from_cell(&mut self, cell: (i32, i32), player_id: PlayerId) {
+        if let Some(bucket) = self.cells.get_mut(&cell) {
+            if let Ok(pos) = bucket.binary_search(&player_id) {
+                bucket.remove(pos);
+            }
+            if bucket.is_empty() {
+                self.cells.remove(&cell);
             }
         }
     }
 
     /// Queries all players within `interest_radius_chunks` of `(tile_x, tile_y)` into `out`
     /// without allocating a new vector when `out` has capacity.
+    ///
+    /// Output is in ascending [`PlayerId`] order. Merge small neighborhoods
+    /// directly and fall back to one sort to bound work on fragmented grids.
     pub fn query_observers_into(&self, tile_x: f32, tile_y: f32, out: &mut Vec<PlayerId>) {
+        const MAX_MERGED_BUCKETS: usize = 9;
         out.clear();
         let (cx, cy) = self.tile_to_cell(tile_x, tile_y);
         let r = self.radius_chunks;
+        let mut runs = 0;
         for dy in -r..=r {
             for dx in -r..=r {
                 let Some(cell) = cx.checked_add(dx).zip(cy.checked_add(dy)) else {
                     continue;
                 };
-                if let Some(bucket) = self.cells.get(&cell) {
-                    out.extend(bucket.iter().copied());
+                let Some(bucket) = self.cells.get(&cell) else {
+                    continue;
+                };
+                runs += 1;
+                let mut left = out.len();
+                out.extend_from_slice(bucket);
+                if runs > MAX_MERGED_BUCKETS || left == 0 || out[left - 1] <= bucket[0] {
+                    continue;
+                }
+                // Read the right run from its original bucket. Writing a larger
+                // left ID can overwrite the copy of an unread right ID in out.
+                let mut right = bucket.len();
+                while right > 0 {
+                    let dest = left + right - 1;
+                    if left > 0 && out[left - 1] > bucket[right - 1] {
+                        left -= 1;
+                        out[dest] = out[left];
+                    } else {
+                        right -= 1;
+                        out[dest] = bucket[right];
+                    }
                 }
             }
         }
-        out.sort_unstable();
+        if runs > MAX_MERGED_BUCKETS {
+            out.sort_unstable();
+        }
     }
 
     /// Queries all players within `interest_radius_chunks` of `(tile_x, tile_y)` in deterministic ascending ID order.
@@ -378,9 +405,15 @@ impl WorldInstance {
             ));
         }
         let mut collided = false;
-        let steps = ((dx.abs().max(dy.abs()) / 0.25).ceil() as usize).clamp(1, 64);
-        let step_x = dx / (steps as f32);
-        let step_y = dy / (steps as f32);
+        // Small authoritative moves already fit a single sweep. They still
+        // check both axes against the same terrain in the same order.
+        let extent = dx.abs().max(dy.abs());
+        let (steps, step_x, step_y) = if extent <= 0.25 {
+            (1, dx, dy)
+        } else {
+            let steps = (extent * 4.).ceil() as usize;
+            (steps, dx / steps as f32, dy / steps as f32)
+        };
 
         for _ in 0..steps {
             if step_x != 0.0 {

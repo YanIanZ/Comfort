@@ -8,6 +8,86 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- Restore the `comfort-bench` default for `cargo run -p comfort-benches` so the
+  release smoke test still works with multiple profiling binaries.
+- Keep compiler intermediates for all three CLI template tests inside their
+  shared temporary directory, including with a global Cargo build directory.
+- Keep nearby player IDs unique and ordered when merging interleaved spatial
+  buckets. The B9 prototype now checks the engine against a sorted reference.
+- Preserve original receipt balances across WAL compaction and recovery.
+  Balance-only checkpoints no longer consume caller keys or replay-cache slots.
+- Bound the WAL and in-memory idempotency index to 1,048,576 distinct keys by
+  default. Use `WalStorage::open_wal_with_limits` to size the durable index.
+  Older readers cannot open WALs containing the new `BalanceCheckpoint` record.
+
+### Testing and quality (DEEPSEEK 1214)
+
+- Add 31 property-based and regression tests: protocol codec round trips and
+  corruption rejection (`comfort-protocol`), config validation bounds and TOML
+  round trips (`comfort-core`), storage CAS/idempotency/WAL recovery
+  (`comfort-storage`), inventory atomicity and conservation (`comfort-engine`).
+- Add 12 engine lifecycle tests covering phase transitions, idempotent
+  start/shutdown, restart rejection, tick monotonicity and clean `run_until_shutdown`.
+- Add 6 failure-injection tests for WAL byte budgets, torn-tail recovery,
+  idempotent replay, insufficient funds and compaction state preservation.
+- Add two fuzz targets (`fuzz_gameplay_decode`, `fuzz_config_parse`) with seed
+  corpora and fix a re-encode assertion in `fuzz_gameplay_decode`.
+- Add cross-platform developer tooling: `scripts/dev-check.sh`,
+  `scripts/dev-check.ps1`, `scripts/fuzz-smoke.sh`.
+- Add testing documentation: `docs/testing/TEST_STRATEGY.md`,
+  `docs/testing/REGRESSION_CATALOG.md`, `docs/testing/FUZZING_GUIDE.md`,
+  `docs/testing/FAILURE_INJECTION.md`, `docs/development/DEVELOPER_TOOLING.md`,
+  `docs/audits/DEEPSEEK_QUALITY_REPORT.md`.
+
+### Documentation
+
+- Limit the public benchmark claim to 5,000 concurrent TCP connections in short RC.1 loopback trials. Mark higher tiers as experimental and update the [roadmap](README.md#roadmap) through v2.5.
+
+### Performance and qualification
+
+- Add separate LoadLab server and generator executables with one-use authentication, measured cohort holds, configurable mixed payloads, reconnection and machine-readable reports.
+
+- Wake TCP writers when outbound data arrives, reuse bounded socket buffers and retain the 128-connection listen backlog. Reject overlapping TCP endpoints until the old connection releases its identity.
+- Avoid full player-map scans below the per-world budget and redundant spatial bucket scans on entry.
+- Add experimental LoadLab tiers above 5,000 through 20,000, per-client reply checks, a full-cohort hold clock, bounded latency histograms and Linux process CPU deltas. Report incomplete runs as failures.
+- Allow the minimal facade test suite to run independently of optional ENet, HTTP and SQLite adapters. See the [migration guide](docs/src/migrating-1.2.md).
+
+### Added
+
+- Comfort Integrity adds server-side ordered gameplay intents, configurable detection,
+  bounded responses, guarded item transfers and ledger payment authorization.
+  LoadLab and the web preview validate gameplay. Browser movement and chat now
+  require increasing sequence numbers. See [SDK integration](docs/src/integrity.md).
+
+### Changed
+
+- Reduce Comfort Integrity records from 48 to 40 bytes on arm64, preserve the
+  full sequence range, share keys across sequential IDs and reuse the validated
+  movement capacity across inputs.
+  Single-step movements keep both collision checks and skip division.
+- Compact Comfort Integrity player records and reclaim empty blocks on despawn.
+  Add state-aware scoring rules, typed rejection reasons and configurable event
+  history. The browser preview keeps counters without a per-socket event queue.
+
+
+### Security
+
+- Add opt-in absolute TCP authentication deadlines and bounded departure notifications for player cleanup.
+
+- Apply Shield to engine TCP and UDP admission, isolate noisy sources, cap
+  per-session frame rates and limit unauthenticated UDP reply bytes.
+- Validate ENet sequence windows, forwarding chains, WebSocket handshakes
+  and control frames. Bound credential reads and sandbox input and output.
+- Gate package and binary releases on dependency and secret scans and
+  include checksums in release attestations.
+
+### Fixed
+
+- Reject stale idempotency keys after the bounded receipt cache rotates (N-01, P2):
+  a durable append-only index survives cache eviction, restart and WAL compaction, so a
+  stale retry replays inside the replay window or fails with the deterministic
+  `IDEMPOTENCY_KEY_EXPIRED` conflict instead of re-executing and moving balances twice.
+- Preserve 256-slot inventory capacity and avoid allocating empty slots on failed deposits.
 - Restore the pre-RC.1 `GatewayConfig` struct layout. TOML `gateway.ws_allowed_origins`
   is available via `DeploymentConfig`; pass it to `spawn_gateway_with_limits_and_origins`.
 - Reject malformed and duplicate WebSocket Origin headers without treating them as

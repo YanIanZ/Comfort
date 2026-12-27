@@ -212,6 +212,18 @@ impl Enet13Host {
             (0u16, 2usize)
         };
 
+        if peer_id != ENET13_MAX_PEER_ID {
+            let peer = self
+                .peers
+                .get(&peer_id)
+                .filter(|peer| peer.addr == from && peer.incoming_session_id == session_id)
+                .ok_or_else(|| ComfortError::unauthorized("unknown ENet 1.3 session"))?;
+            if peer.state == Enet13PeerState::VerifyingConnect
+                && datagram[cursor] & CMD_MASK != CMD_ACKNOWLEDGE
+            {
+                return Err(ComfortError::unauthorized("ENet verification pending"));
+            }
+        }
         let mut events = Vec::new();
         let mut acks_to_send: Vec<(u8, u16, u16)> = Vec::new();
         let mut commands_seen = 0usize;
@@ -238,7 +250,12 @@ impl Enet13Host {
             match cmd {
                 CMD_CONNECT => {
                     // Remaining ENetProtocolConnect fields after 4-byte command header = 44 bytes (total 48):
-                    if peer_id != ENET13_MAX_PEER_ID || cursor + 44 > datagram.len() {
+                    if peer_id != ENET13_MAX_PEER_ID
+                        || !has_sent_time
+                        || channel_id != 0xff
+                        || commands_seen != 1
+                        || cursor + 44 != datagram.len()
+                    {
                         return Err(ComfortError::validation("malformed ENet 1.3 CONNECT"));
                     }
                     let outgoing_peer_id =
@@ -316,8 +333,14 @@ impl Enet13Host {
                         ));
                     }
 
+                    if self.outbound.len() >= self.outbound_limit {
+                        return Err(ComfortError::overloaded("ENet 1.3 outbound queue full"));
+                    }
                     let local_id = if let Some(&existing_id) = self.by_addr.get(&from) {
                         if let Some(existing) = self.peers.get(&existing_id) {
+                            if existing.state == Enet13PeerState::Connected {
+                                return Err(ComfortError::conflict("ENet peer already connected"));
+                            }
                             if existing.connect_id == connect_id {
                                 existing_id
                             } else {
@@ -377,18 +400,12 @@ impl Enet13Host {
                         last_seen_ms: now_ms,
                     };
 
-                    // Build packet containing ACKNOWLEDGE (for CONNECT) + VERIFY_CONNECT:
+                    // VERIFY_CONNECT acknowledges CONNECT itself. A separate
+                    // ACK would make the unauthenticated reply larger than CONNECT.
                     let now_time16 = (now_ms & 0xFFFF) as u16;
-                    let mut out = BytesMut::with_capacity(4 + 8 + 44);
+                    let mut out = BytesMut::with_capacity(48);
                     out.put_u16(peer.encode_header_peer_id());
                     out.put_u16(now_time16);
-                    if must_ack {
-                        out.put_u8(CMD_ACKNOWLEDGE);
-                        out.put_u8(channel_id);
-                        out.put_u16(0);
-                        out.put_u16(reliable_seq);
-                        out.put_u16(sent_time);
-                    }
                     out.put_u8(CMD_VERIFY_CONNECT | CMD_FLAG_ACKNOWLEDGE);
                     out.put_u8(0xFF);
                     out.put_u16(verify_seq);
@@ -423,10 +440,13 @@ impl Enet13Host {
                         .get_mut(&peer_id)
                         .filter(|p| p.addr == from && p.incoming_session_id == session_id)
                         .ok_or_else(|| ComfortError::unauthorized("unknown ENet 1.3 peer ACK"))?;
-                    peer.last_seen_ms = now_ms;
-                    if peer.state == Enet13PeerState::VerifyingConnect
-                        && recv_seq == peer.verify_reliable_seq
-                    {
+                    if peer.state == Enet13PeerState::VerifyingConnect {
+                        if channel_id != 0xff || recv_seq != peer.verify_reliable_seq {
+                            return Err(ComfortError::unauthorized(
+                                "invalid ENet verification ACK",
+                            ));
+                        }
+                        peer.last_seen_ms = now_ms;
                         peer.state = Enet13PeerState::Connected;
                         events.push(Enet13Event::Connected {
                             peer_id: peer.local_peer_id,
@@ -723,5 +743,40 @@ impl Enet13Host {
             }
         }
         expired
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn connect_reply_fits_request_and_requires_control_channel_ack() {
+        let mut host = Enet13Host::new(1, 1, 1200).unwrap();
+        let peer = ([127, 0, 0, 1], 9000).into();
+        let mut connect = [0u8; 52];
+        connect[..2].copy_from_slice(&(HEADER_FLAG_SENT_TIME | ENET13_MAX_PEER_ID).to_be_bytes());
+        connect[4] = CMD_CONNECT | CMD_FLAG_ACKNOWLEDGE;
+        connect[5] = 0xff;
+        connect[7] = 1;
+        connect[12..16].copy_from_slice(&1200u32.to_be_bytes());
+        connect[20..24].copy_from_slice(&1u32.to_be_bytes());
+        host.handle_datagram(peer, Bytes::copy_from_slice(&connect), 1)
+            .unwrap();
+        let reply = host.drain_outbound().pop().unwrap().1;
+        assert!(reply.len() <= connect.len());
+        let session = host.peers[&0].incoming_session_id;
+        let mut ack = [0u8; 10];
+        ack[..2].copy_from_slice(&(u16::from(session) << HEADER_SESSION_SHIFT).to_be_bytes());
+        ack[2] = CMD_ACKNOWLEDGE;
+        ack[7] = 1;
+        assert!(host
+            .handle_datagram(peer, Bytes::copy_from_slice(&ack), 2)
+            .is_err());
+        assert_eq!(host.connected_peers(), 0);
+        ack[3] = 0xff;
+        host.handle_datagram(peer, Bytes::copy_from_slice(&ack), 3)
+            .unwrap();
+        assert_eq!(host.connected_peers(), 1);
     }
 }

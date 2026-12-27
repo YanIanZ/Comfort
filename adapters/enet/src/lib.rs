@@ -15,7 +15,7 @@
 
 pub mod reference_wire;
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::net::SocketAddr;
 
 use bytes::{BufMut, Bytes, BytesMut};
@@ -76,7 +76,8 @@ struct UnackedEntry {
 struct ChannelState {
     next_send_reliable_seq: u32,
     next_expect_reliable_seq: u32,
-    highest_unreliable_seq: u32,
+    sent_unreliable_seq: u32,
+    highest_unreliable_seq: Option<u32>,
     out_of_order: BTreeMap<u32, Bytes>,
     unacked: BTreeMap<u32, UnackedEntry>,
 }
@@ -127,6 +128,7 @@ impl Default for EnetConfig {
 pub struct EnetEndpoint {
     cfg: EnetConfig,
     cookie_secret: [u8; 32],
+    consumed_cookies: BTreeSet<(u64, [u8; 32])>,
     next_session_raw: u64,
     peers_by_addr: HashMap<SocketAddr, PeerState>,
     addr_by_session: HashMap<SessionId, SocketAddr>,
@@ -162,6 +164,7 @@ impl EnetEndpoint {
         Self {
             cfg,
             cookie_secret,
+            consumed_cookies: BTreeSet::new(),
             next_session_raw: 1,
             peers_by_addr: HashMap::new(),
             addr_by_session: HashMap::new(),
@@ -337,7 +340,7 @@ impl EnetEndpoint {
                     datagram[18],
                 ]);
                 let now_sec = now_ms / 1000;
-                if now_sec.saturating_sub(issued_sec) > self.cfg.cookie_ttl_secs {
+                if issued_sec > now_sec || now_sec - issued_sec > self.cfg.cookie_ttl_secs {
                     self.invalid_cookies += 1;
                     return Err(ComfortError::unauthorized("expired handshake cookie"));
                 }
@@ -357,8 +360,30 @@ impl EnetEndpoint {
                     if self.peers_by_addr.len() >= self.cfg.max_peers {
                         return Err(ComfortError::overloaded("max ENet peers reached"));
                     }
+                    // Retain accepted challenges across disconnects until expiry.
+                    // Duplicate confirms on a live session still resend its ACK.
+                    for _ in 0..8 {
+                        if !self.consumed_cookies.first().is_some_and(|(time, _)| {
+                            now_sec.saturating_sub(*time) > self.cfg.cookie_ttl_secs
+                        }) {
+                            break;
+                        }
+                        self.consumed_cookies.pop_first();
+                    }
+                    if self.consumed_cookies.len() >= self.cfg.max_peers.saturating_mul(2).max(64) {
+                        return Err(ComfortError::overloaded(
+                            "handshake replay budget exhausted",
+                        ));
+                    }
+                    if !self.consumed_cookies.insert((issued_sec, expected)) {
+                        self.invalid_cookies += 1;
+                        return Err(ComfortError::unauthorized("consumed handshake cookie"));
+                    }
                     let id = SessionId::from_raw_unchecked(self.next_session_raw);
-                    self.next_session_raw += 1;
+                    self.next_session_raw =
+                        self.next_session_raw.checked_add(1).ok_or_else(|| {
+                            ComfortError::overloaded("ENet session identifiers exhausted")
+                        })?;
                     self.addr_by_session.insert(id, from);
                     self.peers_by_addr.insert(
                         from,
@@ -386,6 +411,9 @@ impl EnetEndpoint {
                 Ok(Vec::new())
             }
             PKT_DISCONNECT => {
+                if datagram.len() != 3 {
+                    return Err(ComfortError::validation("invalid disconnect length"));
+                }
                 self.disconnect_addr(&from);
                 Ok(Vec::new())
             }
@@ -415,7 +443,6 @@ impl EnetEndpoint {
             .peers_by_addr
             .get_mut(&from)
             .ok_or_else(|| ComfortError::unauthorized("unestablished UDP peer"))?;
-        peer.last_seen_ms = now_ms;
         let session_id = peer.session_id;
         let cstate = &mut peer.channels[ch];
         Self::apply_ack_bitmask(cstate, ack_base, ack_mask);
@@ -423,6 +450,7 @@ impl EnetEndpoint {
         let mut delivered = Vec::new();
         let payload = datagram.slice(16..);
         if seq == cstate.next_expect_reliable_seq {
+            peer.last_seen_ms = now_ms;
             delivered.push(EnetMessage {
                 session_id,
                 peer_addr: from,
@@ -442,8 +470,12 @@ impl EnetEndpoint {
                 });
                 cstate.next_expect_reliable_seq = cstate.next_expect_reliable_seq.wrapping_add(1);
             }
-        } else if seq > cstate.next_expect_reliable_seq && cstate.out_of_order.len() < 32 {
-            cstate.out_of_order.entry(seq).or_insert(payload);
+        } else if seq.wrapping_sub(cstate.next_expect_reliable_seq) <= 32 {
+            if let std::collections::btree_map::Entry::Vacant(slot) = cstate.out_of_order.entry(seq)
+            {
+                slot.insert(payload);
+                peer.last_seen_ms = now_ms;
+            }
         }
 
         let mask = Self::compute_recv_mask(cstate);
@@ -470,13 +502,16 @@ impl EnetEndpoint {
             .peers_by_addr
             .get_mut(&from)
             .ok_or_else(|| ComfortError::unauthorized("unestablished UDP peer"))?;
-        peer.last_seen_ms = now_ms;
         let cstate = &mut peer.channels[ch];
-        if seq <= cstate.highest_unreliable_seq && cstate.highest_unreliable_seq != 0 {
-            // Stale out-of-order movement packet: drop cleanly without error.
-            return Ok(Vec::new());
+        if let Some(previous) = cstate.highest_unreliable_seq {
+            // Serial arithmetic keeps zero valid at wrap and rejects the ambiguous half range.
+            let advance = seq.wrapping_sub(previous);
+            if advance == 0 || advance >= 1 << 31 {
+                return Ok(Vec::new());
+            }
         }
-        cstate.highest_unreliable_seq = seq;
+        peer.last_seen_ms = now_ms;
+        cstate.highest_unreliable_seq = Some(seq);
         Ok(vec![EnetMessage {
             session_id: peer.session_id,
             peer_addr: from,
@@ -500,14 +535,23 @@ impl EnetEndpoint {
             .peers_by_addr
             .get_mut(&from)
             .ok_or_else(|| ComfortError::unauthorized("unestablished UDP peer"))?;
-        peer.last_seen_ms = now_ms;
-        Self::apply_ack_bitmask(&mut peer.channels[ch], ack_base, ack_mask);
+        let channel = &mut peer.channels[ch];
+        let before = channel.unacked.len();
+        Self::apply_ack_bitmask(channel, ack_base, ack_mask);
+        if channel.unacked.len() < before {
+            peer.last_seen_ms = now_ms;
+        }
         Ok(())
     }
 
     fn apply_ack_bitmask(cstate: &mut ChannelState, ack_base: u32, ack_mask: u32) {
         // Everything strictly below ack_base is cumulatively acknowledged.
-        cstate.unacked.retain(|&seq, _| seq >= ack_base);
+        if cstate.next_send_reliable_seq.wrapping_sub(ack_base) >= 1 << 31 {
+            return;
+        }
+        cstate
+            .unacked
+            .retain(|&seq, _| seq.wrapping_sub(ack_base) < 1 << 31);
         for bit in 0..32u32 {
             if (ack_mask & (1u32 << bit)) != 0 {
                 let acked_seq = ack_base.wrapping_add(bit + 1);
@@ -593,8 +637,8 @@ impl EnetEndpoint {
                 self.outbound_wire.push((addr, frozen));
             }
             DeliveryMode::UnreliableSequenced => {
-                cstate.highest_unreliable_seq = cstate.highest_unreliable_seq.wrapping_add(1);
-                let seq = cstate.highest_unreliable_seq;
+                cstate.sent_unreliable_seq = cstate.sent_unreliable_seq.wrapping_add(1);
+                let seq = cstate.sent_unreliable_seq;
                 let mut pkt = BytesMut::with_capacity(8 + payload.len());
                 pkt.put_u16(ENET_MAGIC);
                 pkt.put_u8(PKT_DATA_UNRELIABLE_SEQ);
@@ -772,6 +816,31 @@ mod tests {
     use super::*;
 
     #[test]
+    fn independent_sequences_reject_replay_at_zero_and_wrap() {
+        let mut endpoint = EnetEndpoint::with_secret(EnetConfig::default(), [1; 32]);
+        let peer = ([127, 0, 0, 1], 9001).into();
+        let id = SessionId::new(7).unwrap();
+        endpoint.try_register_connected_peer(peer, id, 0).unwrap();
+        endpoint
+            .send(id, 0, DeliveryMode::UnreliableSequenced, Bytes::new(), 0)
+            .unwrap();
+        for (seq, count) in [(u32::MAX, 1), (0, 1), (0, 0), (u32::MAX, 0), (1, 1)] {
+            let mut packet = BytesMut::new();
+            packet.put_u16(ENET_MAGIC);
+            packet.put_u8(PKT_DATA_UNRELIABLE_SEQ);
+            packet.put_u8(0);
+            packet.put_u32(seq);
+            assert_eq!(
+                endpoint
+                    .handle_datagram(peer, packet.freeze(), 1)
+                    .unwrap()
+                    .len(),
+                count
+            );
+        }
+    }
+
+    #[test]
     fn blocks_amplification_and_spoofed_cookies_before_session_alloc() {
         let mut server = EnetEndpoint::with_secret(EnetConfig::default(), [7u8; 32]);
         let client_addr: SocketAddr = "203.0.113.10:54321".parse().expect("addr");
@@ -805,9 +874,15 @@ mod tests {
 
         // Genuine client succeeds:
         server
-            .handle_datagram(client_addr, confirm, 1000)
+            .handle_datagram(client_addr, confirm.clone(), 1000)
             .expect("confirm ok");
         assert_eq!(server.active_peers(), 1);
+        server
+            .handle_datagram(client_addr, confirm.clone(), 1001)
+            .expect("retry ACK");
+        server.disconnect_addr(&client_addr).unwrap();
+        assert!(server.handle_datagram(client_addr, confirm, 1002).is_err());
+        assert_eq!(server.active_peers(), 0);
     }
 
     #[test]

@@ -60,7 +60,7 @@ impl TokenBucket {
             self.tokens_milli = (self.tokens_milli.saturating_add(added)).min(self.capacity_milli);
             self.last_refill_ms = now_ms;
         }
-        self.last_seen_ms = now_ms;
+        self.last_seen_ms = self.last_seen_ms.max(now_ms);
         let needed = u64::from(cost.max(1)) * 1000;
         if self.tokens_milli >= needed {
             self.tokens_milli -= needed;
@@ -96,26 +96,21 @@ impl<K: Copy + Eq + std::hash::Hash> BoundedBucketMap<K> {
         if let Some(bucket) = self.map.get_mut(&key) {
             return bucket.try_acquire(cost, now_ms);
         }
-        while self.map.len() >= self.capacity {
-            if let Some((old_key, stamp)) = self.order.pop_front() {
-                let should_remove = self
-                    .map
-                    .get(&old_key)
-                    .map(|b| b.last_seen_ms <= stamp)
-                    .unwrap_or(false);
-                if should_remove {
+        if self.map.len() >= self.capacity {
+            // One queue entry per live key. Give recently used keys a second
+            // chance, but never scan a full table under the admission lock.
+            for attempt in 0..8 {
+                let (old_key, stamp) = self
+                    .order
+                    .pop_front()
+                    .expect("live bucket has a queue entry");
+                let seen = self.map[&old_key].last_seen_ms;
+                if seen <= stamp || attempt == 7 {
                     self.map.remove(&old_key);
-                    self.evictions += 1;
+                    self.evictions = self.evictions.saturating_add(1);
+                    break;
                 }
-            } else {
-                break;
-            }
-            if self.map.len() >= self.capacity && self.order.is_empty() {
-                if let Some(&any_key) = self.map.keys().next() {
-                    self.map.remove(&any_key);
-                    self.evictions += 1;
-                }
-                break;
+                self.order.push_back((old_key, seen));
             }
         }
         let mut bucket = TokenBucket::new(rps, burst, now_ms);
@@ -167,11 +162,52 @@ pub enum OperatorShieldOverride {
     ForceShedPreAuth,
 }
 
+/// Strictly ordered replay guard. Zero is valid on a fresh stream. Never wraps.
+///
+/// ```
+/// use comfort_security::shield::OrderedReplay;
+/// let mut order = OrderedReplay::default();
+/// assert!(order.accept(0));
+/// assert!(order.accept(2));
+/// assert!(!order.accept(1));
+/// ```
+#[derive(Clone, Debug, Default)]
+pub struct OrderedReplay(Option<u64>);
+
+impl OrderedReplay {
+    /// Highest accepted sequence, or None before the first input.
+    #[inline]
+    pub fn highest(&self) -> Option<u64> {
+        self.0
+    }
+
+    /// Check a strict sequence against a caller-owned cursor without modifying it.
+    ///
+    /// ```
+    /// use comfort_security::shield::OrderedReplay;
+    /// assert!(OrderedReplay::is_fresh(None, 0));
+    /// assert!(!OrderedReplay::is_fresh(Some(u64::MAX), 0));
+    /// ```
+    #[inline]
+    pub fn is_fresh(previous: Option<u64>, seq: u64) -> bool {
+        previous.is_none_or(|last| seq > last)
+    }
+
+    /// Records a sequence only if it advances this stream.
+    #[inline]
+    pub fn accept(&mut self, seq: u64) -> bool {
+        if !Self::is_fresh(self.0, seq) {
+            return false;
+        }
+        self.0 = Some(seq);
+        true
+    }
+}
+
 /// Sliding 64-packet anti-replay window for sequenced authenticated protocol messages.
 #[derive(Clone, Debug, Default)]
 pub struct ReplayWindow {
-    highest_seq: u64,
-    initialized: bool,
+    order: OrderedReplay,
     bitmap: u64,
 }
 
@@ -179,41 +215,43 @@ impl ReplayWindow {
     /// Creates a fresh replay protection window.
     pub const fn new() -> Self {
         Self {
-            highest_seq: 0,
-            initialized: false,
+            order: OrderedReplay(None),
             bitmap: 0,
         }
     }
 
+    /// Accepts only a new high-water mark on an ordered action stream.
+    ///
+    /// ```
+    /// use comfort_security::shield::ReplayWindow;
+    /// let mut window = ReplayWindow::new();
+    /// assert!(window.accept_ordered(10));
+    /// assert!(!window.accept_ordered(9));
+    /// ```
+    #[inline]
+    pub fn accept_ordered(&mut self, seq: u64) -> bool {
+        let previous = self.order.highest();
+        if !self.order.accept(seq) {
+            return false;
+        }
+        self.bitmap = match previous {
+            Some(last) if seq - last < 64 => (self.bitmap << (seq - last)) | 1,
+            _ => 1,
+        };
+        true
+    }
+
     /// Validates and records `seq`, returning `false` if `seq` is a duplicate or older than the 64-packet window.
     pub fn accept(&mut self, seq: u64) -> bool {
-        if !self.initialized {
-            self.initialized = true;
-            self.highest_seq = seq;
-            self.bitmap = 1;
+        if self.accept_ordered(seq) {
             return true;
         }
-        if seq > self.highest_seq {
-            let shift = seq - self.highest_seq;
-            if shift >= 64 {
-                self.bitmap = 1;
-            } else {
-                self.bitmap = (self.bitmap << shift) | 1;
-            }
-            self.highest_seq = seq;
-            true
-        } else {
-            let delta = self.highest_seq - seq;
-            if delta >= 64 {
-                return false;
-            }
-            let mask = 1u64 << delta;
-            if (self.bitmap & mask) != 0 {
-                return false;
-            }
-            self.bitmap |= mask;
-            true
+        let delta = self.order.highest().expect("already initialized") - seq;
+        if delta >= 64 || self.bitmap & (1 << delta) != 0 {
+            return false;
         }
+        self.bitmap |= 1 << delta;
+        true
     }
 }
 
@@ -263,6 +301,18 @@ struct ShieldInner {
     dropped_subnet_rate: u64,
     dropped_session_rate: u64,
     dropped_pre_auth_shed: u64,
+    events: VecDeque<ShieldEvent>,
+}
+
+/// Identity-free pressure transition. Only the last 64 transitions are retained.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ShieldEvent {
+    /// New admission mode.
+    pub mode: OverloadMode,
+    /// Bounded utilization sample that triggered this decision.
+    pub utilization_pct: u8,
+    /// Operator policy in effect.
+    pub policy: OperatorShieldOverride,
 }
 
 /// Thread-safe, memory-bounded anti-DDoS admission, rate-limiting, and hysteresis shedding engine.
@@ -292,6 +342,7 @@ impl ShieldEngine {
                 dropped_subnet_rate: 0,
                 dropped_session_rate: 0,
                 dropped_pre_auth_shed: 0,
+                events: VecDeque::new(),
             }),
         }
     }
@@ -308,6 +359,7 @@ impl ShieldEngine {
     }
 
     fn refresh_mode(guard: &mut ShieldInner) {
+        let previous = guard.mode;
         let utilization_pct = guard.utilization_pct;
         match guard.override_mode {
             OperatorShieldOverride::ForceNormal => {
@@ -329,6 +381,27 @@ impl ShieldEngine {
                 }
             },
         }
+        if previous != guard.mode {
+            if guard.events.len() == 64 {
+                guard.events.pop_front();
+            }
+            guard.events.push_back(ShieldEvent {
+                mode: guard.mode,
+                utilization_pct,
+                policy: guard.override_mode,
+            });
+        }
+    }
+
+    /// Reads recent pressure transitions in chronological order.
+    pub fn recent_events(&self) -> Vec<ShieldEvent> {
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .events
+            .iter()
+            .copied()
+            .collect()
     }
 
     /// Sets operator override policy (for incident response or false-positive recovery).
@@ -367,13 +440,20 @@ impl ShieldEngine {
         } else {
             cost.max(1)
         };
-        if g.mode == OverloadMode::SheddingPreAuth
-            || !g.pre_auth_global.try_acquire(effective_cost, now_ms)
-        {
+        if g.mode == OverloadMode::SheddingPreAuth {
             g.dropped_pre_auth_shed += 1;
             return Err(ComfortError::overloaded(
                 "pre-authentication traffic shed due to admission pressure",
             ));
+        }
+        let ip_rps = g.cfg.per_ip_rps;
+        let ip_burst = g.cfg.per_ip_burst;
+        if !g
+            .ip_buckets
+            .check(ip, ip_rps, ip_burst, effective_cost, now_ms)
+        {
+            g.dropped_ip_rate += 1;
+            return Err(ComfortError::rate_limited("source IP rate limit exceeded"));
         }
         let subnet = SubnetKey::from_ip(ip);
         let sub_rps = g.cfg.per_subnet_rps;
@@ -385,14 +465,11 @@ impl ShieldEngine {
             g.dropped_subnet_rate += 1;
             return Err(ComfortError::rate_limited("subnet rate limit exceeded"));
         }
-        let ip_rps = g.cfg.per_ip_rps;
-        let ip_burst = g.cfg.per_ip_burst;
-        if !g
-            .ip_buckets
-            .check(ip, ip_rps, ip_burst, effective_cost, now_ms)
-        {
-            g.dropped_ip_rate += 1;
-            return Err(ComfortError::rate_limited("source IP rate limit exceeded"));
+        if !g.pre_auth_global.try_acquire(effective_cost, now_ms) {
+            g.dropped_pre_auth_shed += 1;
+            return Err(ComfortError::overloaded(
+                "pre-authentication budget exhausted",
+            ));
         }
         g.admitted_total += 1;
         Ok(())
@@ -408,7 +485,7 @@ impl ShieldEngine {
         now_ms: u64,
     ) -> ComfortResult<()> {
         let cap = max_connections.max(1);
-        let at_capacity = active_connections >= cap;
+        let at_capacity = active_connections >= max_connections;
         let pct = if at_capacity {
             100
         } else {
@@ -435,15 +512,11 @@ impl ShieldEngine {
     pub fn check_authenticated_session(
         &self,
         session_id: SessionId,
-        source_ip: IpAddr,
+        _source_ip: IpAddr,
         cost: u32,
         now_ms: u64,
     ) -> ComfortResult<()> {
-        let ip = canonicalize_ip(source_ip);
-        let mut g = match self.inner.lock() {
-            Ok(g) => g,
-            Err(p) => p.into_inner(),
-        };
+        let mut g = self.inner.lock().unwrap_or_else(|err| err.into_inner());
         // Authenticated sessions get their own dedicated bucket (2x standard IP budget) so NAT neighbors don't drop them.
         let sess_rps = g.cfg.per_ip_rps.saturating_mul(2);
         let sess_burst = g.cfg.per_ip_burst.saturating_mul(2);
@@ -454,7 +527,6 @@ impl ShieldEngine {
             g.dropped_session_rate += 1;
             return Err(ComfortError::rate_limited("session rate limit exceeded"));
         }
-        let _ = ip;
         g.admitted_total += 1;
         Ok(())
     }

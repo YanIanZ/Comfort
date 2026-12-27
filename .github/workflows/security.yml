@@ -1,6 +1,7 @@
 name: Security & Supply Chain Audit
 
 on:
+  workflow_call:
   push:
     branches: [main]
   pull_request:
@@ -11,14 +12,37 @@ permissions:
   contents: read
 
 jobs:
-  supply-chain-audit:
+  # Keep main's required check name stable and fail it if either input
+  # failed, was skipped or was cancelled. The gate never checks out code.
+  security-gate:
     name: Security & Supply Chain Audit / Supply Chain & License Audit
+    needs: [supply-chain-audit, secret-history]
+    if: always()
+    permissions: {}
     runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Require both security jobs
+        env:
+          AUDIT: ${{ needs.supply-chain-audit.result }}
+          HISTORY: ${{ needs.secret-history.result }}
+        run: test "$AUDIT" = success && test "$HISTORY" = success
+
+  supply-chain-audit:
+    name: Dependency and license policy
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22'
+      - name: Audit SDK lockfile including development tools
+        working-directory: clients/typescript
+        run: npm audit --package-lock-only --audit-level=high --ignore-scripts
       - name: Report PR dependency changes
         if: github.event_name == 'pull_request'
         env:
@@ -54,5 +78,5 @@ jobs:
           cache: false
       - name: Scan checked-out history with Gitleaks
         run: |
-          go install github.com/zricethezav/gitleaks/v8@v8.30.0
+          GOSUMDB=sum.golang.org go install github.com/zricethezav/gitleaks/v8@v8.30.0
           "$(go env GOPATH)/bin/gitleaks" git --log-opts=HEAD --redact=100 --no-banner

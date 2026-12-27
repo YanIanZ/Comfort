@@ -606,6 +606,8 @@ impl TlsCertManager {
             .with_no_client_auth()
             .with_cert_resolver(Arc::clone(self) as Arc<dyn ResolvesServerCert>);
 
+        // Application requests can mutate state. Never accept replayable TLS early data.
+        cfg.max_early_data_size = 0;
         cfg.alpn_protocols = vec![
             b"h2".to_vec(),
             b"http/1.1".to_vec(),

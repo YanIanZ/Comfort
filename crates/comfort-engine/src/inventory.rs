@@ -94,7 +94,7 @@ pub struct Inventory {
     /// Lazy-allocated slots (A5): empty until the first item deposit.
     slots: Vec<Option<ItemStack>>,
     /// Fixed slot capacity (1..=256).
-    slot_count: u8,
+    slot_count: u16,
 }
 
 impl Inventory {
@@ -107,7 +107,7 @@ impl Inventory {
         }
         Ok(Self {
             slots: Vec::new(),
-            slot_count: slot_count as u8,
+            slot_count: slot_count as u16,
         })
     }
 
@@ -148,11 +148,16 @@ impl Inventory {
         if quantity == 0 {
             return Err(ComfortError::validation("item quantity must be > 0"));
         }
-        self.ensure_allocated();
         let def = registry
             .get(item_id)
             .ok_or_else(|| ComfortError::not_found(format!("unregistered item {item_id}")))?;
 
+        if self.slots.is_empty()
+            && usize::from(quantity) > self.slot_count() * usize::from(def.max_stack)
+        {
+            return Err(ComfortError::limit_exceeded("inventory full"));
+        }
+        self.ensure_allocated();
         // Pass 1: Verify exact available space without mutating slots!
         let mut remaining = u32::from(quantity);
         for slot in &self.slots {

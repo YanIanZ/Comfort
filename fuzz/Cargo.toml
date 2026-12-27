@@ -13,7 +13,10 @@ bytes = "1.7"
 comfort-adapter-enet = { path = "../adapters/enet", version = "=1.2.0-rc.1" }
 comfort-adapter-http = { path = "../adapters/http", version = "=1.2.0-rc.1" }
 comfort-net = { path = "../crates/comfort-net", version = "=1.2.0-rc.1" }
+comfort-core = { path = "../crates/comfort-core", version = "=1.2.0-rc.1" }
+comfort-protocol = { path = "../crates/comfort-protocol", version = "=1.2.0-rc.1" }
 comfort-security = { path = "../crates/comfort-security", version = "=1.2.0-rc.1" }
+toml = "1.2"
 libfuzzer-sys = "0.4"
 
 [[bin]]
@@ -26,6 +29,20 @@ bench = false
 [[bin]]
 name = "fuzz_enet_datagram"
 path = "fuzz_targets/fuzz_enet_datagram.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_gameplay_decode"
+path = "fuzz_targets/fuzz_gameplay_decode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_config_parse"
+path = "fuzz_targets/fuzz_config_parse.rs"
 test = false
 doc = false
 bench = false

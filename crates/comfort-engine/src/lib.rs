@@ -4,7 +4,7 @@
 //! Authoritative multiplayer simulation runtime and gameplay SDK (**C2, C3, C5, P1**):
 //! - [`runtime`]: Fixed-timestep [`ComfortEngine`] integrating modules, fair transport polling,
 //!   Shield hysteresis, Sentinel metrics, and graceful reverse-order shutdown.
-//! - [`world`]: Chunked 2D/grid [`WorldInstance`], O(1) [`SpatialInterestGrid`], swept [`Aabb2D`]
+//! - [`world`]: Chunked 2D/grid [`WorldInstance`], [`SpatialInterestGrid`], swept [`Aabb2D`]
 //!   solid tile collision, snapshot save/load, and SoA batch radial filtering.
 //! - [`inventory`]: [`ItemRegistry`] and atomic conservation-safe [`Inventory`] operations.
 //! - [`gameplay`]: Typed [`CommandRouter`] with RBAC, validated declarative [`DialogSpec`] DSL,
@@ -30,6 +30,7 @@
 //! ```
 
 pub mod gameplay;
+pub mod integrity;
 pub mod inventory;
 pub mod runtime;
 pub mod world;
@@ -39,7 +40,9 @@ pub use gameplay::{
     EventBus, GameEvent, QuestDefinition, QuestTracker, ScheduledActivity,
 };
 pub use inventory::{Inventory, ItemDef, ItemRegistry, ItemStack};
-pub use runtime::{ComfortEngine, EngineState, PlayerEntity, TickReport};
+pub use runtime::{
+    ComfortEngine, EngineDiagnostics, EnginePhase, EngineState, PlayerEntity, TickReport,
+};
 pub use world::{
     filter_entities_within_radius_soa, filter_entities_within_radius_soa_into, Aabb2D, Chunk,
     SpatialInterestGrid, TileCell, TileFlags, WorldInstance,
@@ -75,6 +78,35 @@ mod tests {
     use comfort_security::auth::{AuthenticatedPrincipal, Permission, Role};
 
     use super::*;
+
+    #[test]
+    fn observer_runs_merge_interleaved_ids_after_moves_and_removals() {
+        let mut grid = SpatialInterestGrid::new(16, 1);
+        let ids = [1, 2, 3, 4, 5, 6].map(|id| PlayerId::new(id).unwrap());
+        for (i, x) in [(4, -1.), (1, -1.), (3, 0.), (0, 0.), (2, 16.), (5, 32.)] {
+            grid.upsert_player(ids[i], x, 0.);
+        }
+        let mut out = Vec::with_capacity(ids.len());
+        grid.query_observers_into(0., 0., &mut out);
+        assert_eq!(out, ids[..5]);
+        grid.upsert_player(ids[5], -1., 0.);
+        grid.upsert_player(ids[0], 16., 0.);
+        grid.remove_player(ids[3]);
+        grid.query_observers_into(0., 0., &mut out);
+        assert_eq!(out, [ids[0], ids[1], ids[2], ids[4], ids[5]]);
+        grid.query_observers_into(100., 100., &mut out);
+        assert!(out.is_empty());
+    }
+
+    #[test]
+    fn observer_queries_sort_fragmented_neighborhoods() {
+        let mut grid = SpatialInterestGrid::new(1, 2);
+        let ids: Vec<_> = (1..=25).map(|id| PlayerId::new(id).unwrap()).collect();
+        for (i, &id) in ids.iter().rev().enumerate() {
+            grid.upsert_player(id, (i % 5) as f32, (i / 5) as f32);
+        }
+        assert_eq!(grid.query_observers(2., 2.), ids);
+    }
 
     #[test]
     fn world_collision_spatial_interest_and_snapshot_roundtrip_are_deterministic() {

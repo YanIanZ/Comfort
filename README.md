@@ -19,6 +19,10 @@ A lightweight, modular multiplayer game server framework powered by Rust.
 
 </div>
 
+## 1.2 qualification
+
+The [release checklist](docs/roadmap/RELEASE_GATES.md) tracks Stable. See [migration steps](docs/src/migrating-1.2.md) for listener admission, browser clients and gameplay authority. [LoadLab](docs/src/benchmarks.md#loadlab-loopback-qualification) reached **5,000 concurrent TCP connections** across three short RC.1 loopback trials. Higher tiers remain experimental. A sustained capacity claim requires three independent ten-minute holds with every client active, followed by separate soak evidence.
+
 ## Overview
 
 Comfort is an independent server framework and SDK for authoritative multiplayer games. It combines simulation, networking, persistence, scripting and defense-in-depth admission in a modular Rust workspace. The default deployment is a single native process; optional adapters extend it without requiring a distributed stack.
@@ -116,7 +120,9 @@ Individual opt-in features: `enet`, `http`, `sqlite`, `postgres`, `lua`, `luau`,
 
 ## Performance
 
-Performance is measured, not assumed. The following are repository-reported results from specific historical candidates and workloads, not a fresh benchmark of the current revision.
+**5,000 concurrent TCP connections in short loopback tests.** All three [RC.1 Linux x86_64 trials](docs/benchmarks/2026-12-26-rc1-loadlab-linux-x64.md) passed this tier over 10–30 seconds. Tick p99 ranged from 12.561 to 28.044 ms, within the 40 ms test limit but above the 5.5 ms research target. Production player capacity and sustained gameplay performance remain unverified.
+
+The following measurements come from earlier builds and separate workloads.
 
 | Measurement | Recorded result |
 | --- | ---: |
@@ -127,30 +133,26 @@ Performance is measured, not assumed. The following are repository-reported resu
 | Prior isolated Linux ARM64 LoadLab (1.1) | 5,000 concurrent TCP sessions |
 | Prior LoadLab tick p99 | 5.82 ms |
 | Prior LoadLab peak RSS | 92,672 KiB |
-| LoadLab 2 (B2, TCP loopback) | 5,000 sessions fully held; 7,332/7,500 experimental tier |
-| B2 experimental tier tick p99 / peak RSS | 11.2 ms / 131 MiB |
+| LoadLab 2 (B2, TCP loopback) | 5,000 sessions fully held |
 | RC.1 minimal stripped binary | 487,840 bytes |
 
-A1 p99 improvement was inconclusive; multicore scaling and per-session memory targets require further qualification. Simulated ticks and socket workloads are not directly comparable. These figures do not establish production capacity.
-
-In the [RC1 Linux x86_64 trials](docs/benchmarks/2026-12-26-rc1-loadlab-linux-x64.md), all three CPU configurations passed the 5,000-session TCP loopback tier. Each exceeded the 5.5 ms tick p99 research target. Only the 16-vCPU trial passed 7,500 sessions, then failed at 10,000.
+A1 p99 improvement was inconclusive. Multicore scaling and per-session memory targets still need verification. Simulated sessions measure engine overhead separately from live TCP connections.
 
 [Benchmark reports](docs/benchmarks/) · [Methodology](docs/src/benchmarks.md) · [Performance budget](docs/roadmap/PERFORMANCE_BUDGET.md)
 
 ## Roadmap
 
-| Milestone | Focus | Status |
-| --- | --- | --- |
-| 1.2 Alpha.1–5 | Reactor, multicore, Nexus, Bridge, memory | Implemented |
-| 1.2 Beta.1 | Comfort Web preview | Implemented |
-| 1.2 Beta.2 | LoadLab 2 and experimental scaling | Implemented; mixed-transport qualification pending |
-| 1.2 RC.1 | Security hardening and release rehearsal | Released candidate; follow-up verification pending |
-| 1.2 Stable | Browser/device, compatibility and soak gates | Pending |
-| 1.3–1.5 | Gameplay SDK, extensibility, persistence | Planned |
-| 1.6–1.8 | Adaptive runtime, web networking, distributed engine | Planned |
-| 1.9–2.0 | Universal platform consolidation | Planned |
+All connection counts above 5,000 are experimental. The roadmap lists goals for future qualification. Stable 1.2 still needs compatibility, browser and soak checks.
 
-The 10,000-session LoadLab objective is experimental. WebTransport and production-grade universal gameplay are future work.
+| Version | Milestone | Goals |
+| --- | --- | --- |
+| v1.2 | Stable Foundation | Fix bugs, harden security, strengthen anti-cheat and target 20,000 concurrent connections |
+| v1.3 | Performance Update | Optimize memory and the network engine, targeting 50,000 concurrent connections |
+| v1.4 | Distributed Architecture | Add clustering, sharding, load balancing and cross-server communication |
+| v1.5 | Developer Ecosystem | Expand the SDK, plugin API, CLI, debugging and observability tools |
+| v1.6 | Production & LTS | Improve reliability, deployment and backward compatibility, and pursue production certification |
+| v2.0 | Universal Game Framework | Unify native multiplayer and web games through WebAssembly, WebTransport and a shared game SDK |
+| v2.5 | Distributed Game Engine | Support multi-region infrastructure, distributed simulation and elastic scaling |
 
 [HyperCore roadmap](docs/roadmap/COMFORT_1.2_ROADMAP.md) · [Progress ledger](docs/roadmap/PROGRESS.md) · [Release gates](docs/roadmap/RELEASE_GATES.md)
 

@@ -14,6 +14,7 @@
 - [Software Design Document](SDD.md)
 - [Modules, Lifecycle & Typed Registry](engine.md)
 - [Worlds, Spatial Interest, Inventory & Collision](worlds.md)
+- [Comfort Integrity](integrity.md)
 - [Commands, Dialogs, Events, Quests & Scripting](scripting.md)
 
 # Web Development
@@ -41,4 +42,6 @@
 # Ecosystem & Project Governance
 
 - [Downstream Compatibility Guide](compatibility.md)
+- [Wureta Downstream Readiness Report](wureta-readiness.md)
+- [Moving from 1.1 or RC.1 to 1.2](migrating-1.2.md)
 - [Roadmap & Qualification Progress Ledger](progress.md)

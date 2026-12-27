@@ -4,6 +4,14 @@
 
 **Baseline** [`2328a38`](https://github.com/YanIanZ/Comfort/tree/2328a38) on `main`. This document includes the [gateway changes](https://github.com/YanIanZ/Comfort/pull/30) and subsequent web sandbox fixes described in [regression coverage](#web-preview-regression-coverage).
 
+## Protected LoadLab
+
+The stable candidate integrates [Comfort Integrity](integrity.md) and Shield on top of the merged RC1 follow-ups. The test process owns one engine, one TCP listener, a fixed number of I/O workers, simulated clients and an in-memory SQLite checkpoint worker. The engine remains authoritative. A client must return from its first verified exchange before it counts toward the full cohort. The driver samples the entire cohort at the end of the hold before releasing any sockets. Timeout, missing response, queue loss, invalid movement and admission failure invalidate the run.
+
+TCP writers use one retained notification per connection. Enqueueing the first frame wakes the owner. A drain removes at most 32 frames and rearms if more remain. A disconnected session wakes a waiting writer. The queue lock is released before writes. The TCP listener requests a backlog of 128 pending connections, subject to OS limits. Simultaneous accepted sockets cannot share a TCP identity. The engine applies listener admission and rate limits. LoadLab also checks the session budget on each frame and routes movement through the server-owned session, ordered sequence and action checks. The synthetic join models identity assignment, without measuring an account sign-in or an Internet connection.
+
+See [measurement scope](benchmarks.md#loadlab-loopback-qualification) and [migration](migrating-1.2.md). Socket regression tests cover overlapping endpoints, a 33-frame burst, byte-budget accounting, shutdown, mixed transport identities and Shield override.
+
 ## Scope and design decisions
 
 Comfort lets a game developer run an authoritative multiplayer server in one Rust process. The application selects listeners, registers game rules, binds connections to players and chooses when to persist state. A local server requires no external service. The framework owns scheduling and reusable infrastructure. Game-specific assets, rules and client rendering belong to consumers.
@@ -74,7 +82,7 @@ A WebSocket upgrade only establishes transport. The sandbox expects a `Handshake
 ### Admission, administration and extensions
 
 - The HTTP gateway resolves forwarded addresses using its trusted proxy policy, checks temporary blocks and applies Shield before upgrading a connection. The sandbox passes its exact browser origins to `spawn_gateway_with_limits_and_origins`. An unlisted, malformed or repeated Origin receives HTTP 403. Clients without an Origin can pass that check, so authenticate separately. Use TLS/WSS for remote access and isolate administrative routes behind loopback and RBAC.
-- The minimal TCP listener applies connection quotas and queue limits. Updating Shield utilization in the tick does not invoke per-request authentication or rate checks. The ENet adapter uses a cookie before allocating peer state. Direct UDP traffic remains unencrypted. Upstream link saturation requires upstream mitigation.
+- The engine TCP listener applies Shield admission, connection quotas, frame rate and queue limits. Application authentication remains explicit. The ENet adapter uses a cookie before allocating peer state. Direct UDP traffic remains unencrypted. Upstream link saturation requires upstream mitigation.
 - Rust modules execute in the host process. Grant optional scripts only the host capabilities they need. The WASM adapter restricts imports, fuel, memory and output. See [scripting](scripting.md), [threat model](threat-model.md) and [operations](operations.md).
 
 ## Persistence and recovery

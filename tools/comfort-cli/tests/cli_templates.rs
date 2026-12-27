@@ -84,7 +84,8 @@ fn cli_validates_configs_renders_firewall_plans_and_scaffolds_runnable_templates
         .expect("bad config check");
     assert!(!bad_out.status.success());
 
-    // 4. Verify scaffolded minimal template compiles and executes cleanly against shared target dir!
+    // Share dependencies across templates and keep all compiler output inside
+    // this fixture, even if Cargo uses a global per-workspace build directory.
     let target_dir = temp_root.join("shared_target");
     for (slug, extra_arg) in [
         ("demo_minimal", None),
@@ -101,6 +102,7 @@ fn cli_validates_configs_renders_firewall_plans_and_scaffolds_runnable_templates
         let mut cmd = Command::new("cargo");
         cmd.current_dir(&proj_dir)
             .env("CARGO_TARGET_DIR", &target_dir)
+            .env("CARGO_BUILD_BUILD_DIR", &target_dir)
             .arg("run")
             .arg("--quiet");
         if let Some(arg) = extra_arg {
@@ -115,5 +117,5 @@ fn cli_validates_configs_renders_firewall_plans_and_scaffolds_runnable_templates
         );
     }
 
-    let _ = fs::remove_dir_all(&temp_root);
+    fs::remove_dir_all(&temp_root).expect("clean up scaffold projects and build cache");
 }
