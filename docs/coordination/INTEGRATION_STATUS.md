@@ -84,3 +84,15 @@ The following local checks predate the PR follow-up. See
   `docs/audits/DEEPSEEK_QUALITY_REPORT.md`.
 - Public connection claim stays at the RC.1 5,000-connection loopback result until the
   20K qualification lands. Higher tiers are roadmap targets, not achievements.
+
+## 1.3 development · 2026-12-27
+
+Local patch rehearsal from 1792ba9 covers datagram ownership, listener
+retry pacing, Shield accounting and repeated WAL recovery. See
+[development gates](../roadmap/COMFORT_1.3_GATES.md).
+Hosted qualification and release approval remain open. No version bump.
+
+Reviewed source patches from 49f99a4, 3778500 and 758e086 plus QA evidence
+8b35f36. Rehearsal 69b35b6 passed default workspace checks and MSRV.
+No public declaration changes detected. Socket failures remain under
+investigation. No remote PR, tag, merge or release authorization.

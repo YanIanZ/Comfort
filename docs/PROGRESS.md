@@ -108,3 +108,10 @@ Opt-in TCP authentication deadline covers reads, blocked writes and attempts to 
 ## M1 independent LoadLab processes
 
 The server and generator binaries share the existing codec and TransportHub. The server provisions one-use synthetic tickets with AuthGuardVault. Each authenticated participant receives a common future measurement window. Reports separate scheduling lag, join latency, per-process resources, tick time, replies and errors. The Python runner verifies the aggregate counters, retains failures and collects Linux scheduler counters. The older SQLite combined harness remains available. Windows synchronization uses a disposable detached worktree.
+
+## 1.3 development · 2026-12-27
+
+Local patch rehearsal from 1792ba9 covers datagram ownership, listener
+retry pacing, Shield accounting and repeated WAL recovery. See
+[development gates](roadmap/COMFORT_1.3_GATES.md).
+Hosted qualification and release approval remain open. No version bump.

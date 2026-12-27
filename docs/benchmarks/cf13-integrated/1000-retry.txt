@@ -1,0 +1,5 @@
+shared_io_workers=1
+elapsed_s=30 held_s=0 active=600 authenticated=598 tick_p99_us=0 peak_rss_kib=10800 cpu_pct=29.9
+ramp_tick_p99_us=15479
+clients=1000 completed=0 peak_sessions=641 min_active=0 held_ms=0 responses=0 min_responses=0 ticks=0 tick_p50_us=0 tick_p95_us=0 tick_p99_us=0 tick_p999_us=0 sqlite_p99_us=0 peak_rss_kib=11536 peak_cpu_pct=37.4 inbound_drops=0 outbound_drops=0 event_drops=0 admission_rejections=0 errors=1 first_error=[overloaded] client activity gap
+[overloaded] qualification failed at 1000 clients

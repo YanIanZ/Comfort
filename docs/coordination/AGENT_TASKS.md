@@ -49,3 +49,9 @@ separate gate (`docs/roadmap/RELEASE_GATES.md`).
 - Security security/v1.3-shield owns NEON review and gateway.
 - QA test/v1.3-qualification owns independent WAL and LoadLab checks.
 - Append evidence below. No publication or merge authorized.
+
+- Performance (perf/v1.3-profiling) — profiling owned datagram slicing in comfort-net, 1 and 4 frames with copy-only control. Release build in progress.
+- Performance 49f99a4 — cargo test --release -p comfort-net --lib passed 18/18, cargo fmt --check -p comfort-net passed. See docs/benchmarks/cf13-codec.md. CPU time median down 12.2% in isolated codec workload, RSS median up 24 KiB. Reactor, broader profiling and socket qualification open.
+- Security M5 local validation passed on 7ec8316 including N-01 restart/compaction. N-03 temporal policy and N-06 account auth remain open. See docs/audits/COMFORT_1.3_SECURITY.md.
+- QA · 758e086 + 8b35f36 · Verified macOS arm64 release N-01 (cargo test -j2 --locked --release -p comfort-storage --test idempotency_eviction) 4/4 in 127.63s, including second compaction and budget recovery. Baseline LoadLab five-second smoke split 16 and combined 100/250/500/1000 retained full cohorts. See docs/benchmarks/qa13/README.md for raw evidence and limits. Integrated reruns, CI and sustained qualification pending.
+- Lead · 69b35b6 · 204 workspace passes, MSRV and minimal passed. Integrated smoke failures retained in docs/benchmarks/cf13-integrated. Follow up with isolated client and server scheduling measurements.
