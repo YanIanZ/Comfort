@@ -19,3 +19,4 @@ tokio.workspace = true
 
 [dev-dependencies]
 comfort-testkit.workspace = true
+tokio = { workspace = true, features = ["test-util"] }

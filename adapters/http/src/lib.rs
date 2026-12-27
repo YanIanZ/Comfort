@@ -24,7 +24,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use base64::Engine as _;
 use bytes::{Buf, BufMut, Bytes, BytesMut};
 use comfort_core::{ComfortError, ComfortResult, ErrorKind, GatewayConfig, GatewayLimits};
-use comfort_net::ShutdownController;
+use comfort_net::{transport::accept_with_retry, ShutdownController};
 use comfort_security::auth::{AuthGuardVault, Permission};
 use comfort_security::firewall::AppFirewallFallback;
 use comfort_security::metrics::SentinelMetrics;
@@ -53,22 +53,6 @@ type BoxBody = Full<Bytes>;
 const MAX_PUBLIC_H2_STREAMS: u32 = 32;
 const MAX_ADMIN_H2_STREAMS: u32 = 4;
 const MAX_TLS_HANDSHAKES: usize = 64;
-
-// Keep resource exhaustion from turning persistent listener errors into a busy loop.
-// No worker is spawned until a socket is available.
-async fn accepted_or_delay<T>(
-    result: std::io::Result<T>,
-    shutdown: &mut ShutdownController,
-) -> Option<T> {
-    if let Ok(socket) = result {
-        return Some(socket);
-    }
-    tokio::select! {
-        () = shutdown.cancelled() => (),
-        () = tokio::time::sleep(Duration::from_millis(50)) => (),
-    }
-    None
-}
 
 fn http_builder(max_streams: u32, max_header_bytes: usize) -> AutoConnBuilder<TokioExecutor> {
     let mut builder = AutoConnBuilder::new(TokioExecutor::new());
@@ -473,10 +457,7 @@ pub async fn spawn_gateway_with_limits_and_origins(
                     pub_ctx.metrics.set_ready(false);
                     break;
                 }
-                accepted = public_listener.accept() => {
-                    let Some((stream, peer_addr)) = accepted_or_delay(accepted, &mut pub_shutdown).await else {
-                        continue;
-                    };
+                (stream, peer_addr) = accept_with_retry(&public_listener) => {
                     let _ = stream.set_nodelay(true);
                     let now = now_ms();
                     if pub_ctx.firewall_fallback.is_blocked(peer_addr.ip(), now) {
@@ -596,10 +577,7 @@ pub async fn spawn_gateway_with_limits_and_origins(
             tokio::select! {
                 biased;
                 () = adm_shutdown.cancelled() => break,
-                accepted = admin_listener.accept() => {
-                    let Some((stream, _peer)) = accepted_or_delay(accepted, &mut adm_shutdown).await else {
-                        continue;
-                    };
+                (stream, _peer) = accept_with_retry(&admin_listener) => {
                     let Ok(permit) = Arc::clone(&adm_permits).try_acquire_owned() else {
                         drop(stream);
                         continue;
@@ -1377,27 +1355,6 @@ mod tests {
     use tokio_rustls::TlsConnector;
 
     use super::*;
-
-    #[tokio::test]
-    async fn persistent_accept_failure_yields_and_shutdown_interrupts_delay() {
-        let mut shutdown = ShutdownController::new();
-        let trigger = shutdown.clone();
-        let mut delay = std::pin::pin!(accepted_or_delay::<()>(
-            Err(std::io::Error::other("accept failed")),
-            &mut shutdown
-        ));
-        tokio::select! {
-            biased;
-            _ = &mut delay => panic!("retry without yielding"),
-            () = std::future::ready(()) => (),
-        }
-        trigger.trigger();
-        tokio::select! {
-            biased;
-            result = &mut delay => assert!(result.is_none()),
-            () = std::future::ready(()) => panic!("shutdown blocked"),
-        }
-    }
 
     #[test]
     fn websocket_origin_headers_fail_closed() {
