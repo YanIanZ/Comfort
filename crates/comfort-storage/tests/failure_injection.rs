@@ -270,8 +270,9 @@ async fn key_budget_rejects_new_transactions_and_undersized_recovery_without_wri
         .unwrap_err();
     assert_eq!(err.code(), "limit_exceeded");
     assert_eq!(store.balance(alice()).await.unwrap(), 2);
-    assert_eq!(std::fs::read(&path).unwrap(), snapshot);
+    // Windows enforces the WAL's exclusive lock even for a second read handle.
     drop(store);
+    assert_eq!(std::fs::read(&path).unwrap(), snapshot);
     let store = WalStorage::open_wal_with_limits(&path, None, 3).unwrap();
     store
         .debit(StorageActor::System, alice(), 1, key("three"), "expanded")
