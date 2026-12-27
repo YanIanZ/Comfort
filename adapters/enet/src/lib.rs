@@ -263,6 +263,9 @@ impl EnetEndpoint {
     }
 
     /// Processes an inbound UDP datagram at `now_ms`, returning zero or more ordered [`EnetMessage`] items.
+    /// The challenge queue reserves at most a quarter of the outbound slots.
+    /// Either drain releases those slots. This is a memory bound only. Apply a
+    /// separate ingress rate limit before handing untrusted datagrams to the endpoint.
     pub fn handle_datagram(
         &mut self,
         from: SocketAddr,
@@ -838,6 +841,38 @@ mod tests {
                 count
             );
         }
+    }
+
+    #[test]
+    fn challenge_queue_is_bounded_per_drain() {
+        let mut server = EnetEndpoint::with_secret(
+            EnetConfig {
+                max_peers: 1,
+                ..EnetConfig::default()
+            },
+            [7; 32],
+        );
+        let addr = "203.0.113.10:54321".parse().expect("addr");
+        let hello = EnetEndpoint::build_client_hello(1);
+        for fair in [false, true] {
+            for _ in 0..16 {
+                server
+                    .handle_datagram(addr, hello.clone(), 1000)
+                    .expect("hello");
+            }
+            assert!(server.handle_datagram(addr, hello.clone(), 1000).is_err());
+            let replies = if fair {
+                server.drain_fair_outbound_datagrams(1)
+            } else {
+                server.drain_outbound_datagrams()
+            };
+            assert_eq!(replies.len(), 16);
+            assert!(replies.iter().all(|(_, reply)| reply.len() <= hello.len()));
+            assert_eq!(server.active_peers(), 0);
+        }
+        server
+            .handle_datagram(addr, hello, 1000)
+            .expect("released slots");
     }
 
     #[test]
