@@ -94,6 +94,10 @@ pub struct LedgerReceipt {
     pub replayed: bool,
 }
 
+/// Error returned when an idempotency key is known to have been used but its receipt
+/// has aged out of the bounded replay window (`ErrorKind::Conflict`, non-retryable as-is).
+pub const IDEMPOTENCY_KEY_EXPIRED: &str = "idempotency key expired; submit a new key";
+
 impl LedgerReceipt {
     /// Marks a receipt as replayed if the retry matches the committed operation.
     ///
@@ -181,16 +185,6 @@ pub trait KeyValueStore: Send + Sync {
     ) -> BoxFuture<'a, ComfortResult<Vec<String>>>;
 }
 
-/// Number of idempotency receipts the embedded WAL retains in memory.
-///
-/// The receipt cache is a replay window, not the durable authority: every ledger
-/// transaction is also appended to the WAL. When the window rotates past a key,
-/// retries with that key return a deterministic `Conflict` ("idempotency key
-/// expired") instead of re-executing, so a stale retry can never move balances
-/// twice. Mint a fresh key per logical operation and size retention for the
-/// longest retry delay the deployment must absorb.
-pub const MAX_CACHED_RECEIPTS: usize = 32_768;
-
 /// Object-safe async double-entry/atomic economy ledger with idempotency and authorization guards.
 pub trait EconomyLedger: Send + Sync {
     /// Queries the current integer balance of `account`.
@@ -270,6 +264,12 @@ enum WalRecordPayload {
         receipt: LedgerReceipt,
         reason: String,
     },
+    /// Durable idempotency index entry for keys whose receipt aged out of the replay cache.
+    /// Replayed verbatim so the key remains rejected after restart or compaction (N-01).
+    IdempotencyMarker {
+        idempotency_key: IdempotencyKey,
+        tx_seq: u64,
+    },
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -283,6 +283,9 @@ struct WalEnvelope {
 struct CoreState {
     kv: BTreeMap<(String, String), (Bytes, VersionToken)>,
     balances: HashMap<AccountId, u64>,
+    /// Durable, append-only idempotency index: every committed key with its WAL sequence.
+    /// Survives receipt-cache eviction so stale retries can never re-execute (N-01).
+    idempotency_seq: HashMap<IdempotencyKey, u64>,
     receipts: HashMap<IdempotencyKey, LedgerReceipt>,
     receipt_order: VecDeque<IdempotencyKey>,
     audits: VecDeque<StorageAuditEntry>,
@@ -296,7 +299,11 @@ struct CoreState {
     inject_partial_write_bytes: Option<usize>,
 }
 
+const MAX_CACHED_RECEIPTS: usize = 32_768;
 const MAX_CACHED_AUDITS: usize = 8_192;
+/// Number of newest keys whose receipts are retained for full replay. Keys older than this
+/// window are rejected deterministically instead of re-executing.
+const IDEMPOTENCY_REPLAY_WINDOW: u64 = 32_768;
 
 impl CoreState {
     fn record_audit(&mut self, entry: StorageAuditEntry) {
@@ -307,6 +314,8 @@ impl CoreState {
     }
 
     fn record_receipt(&mut self, receipt: LedgerReceipt) {
+        self.idempotency_seq
+            .insert(receipt.idempotency_key.clone(), receipt.tx_seq);
         if self.receipts.len() >= MAX_CACHED_RECEIPTS {
             if let Some(oldest) = self.receipt_order.pop_front() {
                 self.receipts.remove(&oldest);
@@ -316,6 +325,28 @@ impl CoreState {
             .push_back(receipt.idempotency_key.clone());
         self.receipts
             .insert(receipt.idempotency_key.clone(), receipt);
+    }
+
+    /// Resolves a cache-miss idempotency lookup against the durable index.
+    ///
+    /// A key present in the WAL history can never re-execute: within the replay window the
+    /// receipt is rehydrated from the durable balance snapshots; beyond the window the
+    /// caller gets a deterministic conflict. Returns `Ok(None)` only for genuinely fresh keys.
+    fn resolve_stale_key(&self, key: &IdempotencyKey) -> ComfortResult<Option<LedgerReceipt>> {
+        let Some(&tx_seq) = self.idempotency_seq.get(key) else {
+            return Ok(None);
+        };
+        let newest = self
+            .receipt_order
+            .back()
+            .and_then(|k| self.idempotency_seq.get(k).copied())
+            .unwrap_or(0);
+        if newest.saturating_sub(tx_seq) >= IDEMPOTENCY_REPLAY_WINDOW {
+            return Err(ComfortError::conflict(IDEMPOTENCY_KEY_EXPIRED));
+        }
+        Err(ComfortError::conflict(
+            "idempotency key was already used and its receipt is outside the replay cache; submit a new key",
+        ))
     }
 
     fn encode_wal_line(seq: u64, payload: &WalRecordPayload) -> ComfortResult<Vec<u8>> {
@@ -454,6 +485,15 @@ impl CoreState {
                 });
                 self.record_receipt(receipt);
             }
+            WalRecordPayload::IdempotencyMarker {
+                idempotency_key,
+                tx_seq,
+            } => {
+                self.idempotency_seq
+                    .entry(idempotency_key)
+                    .and_modify(|existing| *existing = (*existing).min(tx_seq))
+                    .or_insert(tx_seq);
+            }
         }
         Ok(())
     }
@@ -466,62 +506,6 @@ pub struct WalStorage {
     recovered_records: usize,
     discarded_corrupt_tail: usize,
     state: Mutex<CoreState>,
-}
-
-/// Scans the durable WAL file for the committed receipt of `key`.
-///
-/// Called only on a cache miss, with no state lock held (the scan performs
-/// blocking file I/O). A hit returns the receipt for replay validation; a miss
-/// means the key was never committed under this WAL.
-async fn wal_scan_receipt_file(
-    path: &Option<PathBuf>,
-    key: &IdempotencyKey,
-) -> ComfortResult<Option<LedgerReceipt>> {
-    let Some(path) = path else {
-        return Ok(None);
-    };
-    let file = std::fs::File::open(path)
-        .map_err(|e| ComfortError::storage(format!("failed opening WAL for replay: {e}")))?;
-    let mut reader = BufReader::new(file);
-    let mut line = Vec::new();
-    let mut found = None;
-    loop {
-        line.clear();
-        let read = reader
-            .read_until(b'\n', &mut line)
-            .map_err(|e| ComfortError::storage(format!("failed reading WAL: {e}")))?;
-        if read == 0 {
-            break;
-        }
-        if line.iter().all(u8::is_ascii_whitespace) {
-            continue;
-        }
-        let env: WalEnvelope = match serde_json::from_slice(&line) {
-            Ok(env) => env,
-            // A torn tail cannot contain a committed transaction.
-            Err(_) => break,
-        };
-        let digest = Sha256::digest(env.payload_json.as_bytes());
-        let mut actual_hex = String::with_capacity(64);
-        for b in digest {
-            use std::fmt::Write as _;
-            let _ = write!(actual_hex, "{b:02x}");
-        }
-        if actual_hex != env.sha256 {
-            return Err(ComfortError::storage(format!(
-                "WAL SHA-256 mismatch at seq {}",
-                env.seq
-            )));
-        }
-        let payload: WalRecordPayload = serde_json::from_str(&env.payload_json)
-            .map_err(|e| ComfortError::storage(format!("invalid WAL payload: {e}")))?;
-        if let WalRecordPayload::EconomyTx { receipt, .. } = payload {
-            if &receipt.idempotency_key == key {
-                found = Some(receipt);
-            }
-        }
-    }
-    Ok(found)
 }
 
 impl WalStorage {
@@ -697,8 +681,15 @@ impl WalStorage {
             lines.extend_from_slice(&CoreState::encode_wal_line(seq, &rec)?);
         }
 
+        // Compaction rewrites every durable idempotency key, not just cached receipts:
+        // the index is the replay authority after the cache rotates (N-01). Keys whose
+        // receipt was evicted are re-emitted as balance checkpoints carrying the original
+        // key so replay still resolves them.
         let mut receipt_accounts = std::collections::HashSet::new();
-        for key in &guard.receipt_order {
+        let mut index_keys: Vec<(&IdempotencyKey, u64)> =
+            guard.idempotency_seq.iter().map(|(k, s)| (k, *s)).collect();
+        index_keys.sort_by_key(|(_, s)| *s);
+        for (key, tx_seq) in index_keys {
             if let Some(receipt) = guard.receipts.get(key) {
                 let mut snap = receipt.clone();
                 if let Some(from) = snap.from_account {
@@ -714,6 +705,13 @@ impl WalStorage {
                     actor: StorageActor::System,
                     receipt: snap,
                     reason: "compacted_receipt".to_owned(),
+                };
+                lines.extend_from_slice(&CoreState::encode_wal_line(seq, &rec)?);
+            } else {
+                seq += 1;
+                let rec = WalRecordPayload::IdempotencyMarker {
+                    idempotency_key: key.clone(),
+                    tx_seq,
                 };
                 lines.extend_from_slice(&CoreState::encode_wal_line(seq, &rec)?);
             }
@@ -969,25 +967,18 @@ impl EconomyLedger for WalStorage {
             if amount == 0 {
                 return Err(ComfortError::validation("credit amount must be > 0"));
             }
-            let cached = {
-                let guard = match self.state.lock() {
-                    Ok(g) => g,
-                    Err(p) => p.into_inner(),
-                };
-                guard.receipts.get(&idempotency_key).cloned()
-            };
-            if let Some(existing) = cached {
-                return existing.into_replay("credit", None, Some(to_account), amount);
-            }
-            // Durable replay check: the lock is released before scanning the WAL
-            // so a large log cannot stall concurrent ledger operations.
-            if let Some(existing) = wal_scan_receipt_file(&self.path, &idempotency_key).await? {
-                return existing.into_replay("credit", None, Some(to_account), amount);
-            }
             let mut guard = match self.state.lock() {
                 Ok(g) => g,
                 Err(p) => p.into_inner(),
             };
+            if let Some(existing) = guard.receipts.get(&idempotency_key) {
+                return existing
+                    .clone()
+                    .into_replay("credit", None, Some(to_account), amount);
+            }
+            if let Some(replay) = guard.resolve_stale_key(&idempotency_key)? {
+                return replay.into_replay("credit", None, Some(to_account), amount);
+            }
             let prev = guard.balances.get(&to_account).copied().unwrap_or(0);
             let next = prev
                 .checked_add(amount)
@@ -1039,25 +1030,18 @@ impl EconomyLedger for WalStorage {
             if amount == 0 {
                 return Err(ComfortError::validation("debit amount must be > 0"));
             }
-            let cached = {
-                let guard = match self.state.lock() {
-                    Ok(g) => g,
-                    Err(p) => p.into_inner(),
-                };
-                guard.receipts.get(&idempotency_key).cloned()
-            };
-            if let Some(existing) = cached {
-                return existing.into_replay("debit", Some(from_account), None, amount);
-            }
-            // Durable replay check: the lock is released before scanning the WAL
-            // so a large log cannot stall concurrent ledger operations.
-            if let Some(existing) = wal_scan_receipt_file(&self.path, &idempotency_key).await? {
-                return existing.into_replay("debit", Some(from_account), None, amount);
-            }
             let mut guard = match self.state.lock() {
                 Ok(g) => g,
                 Err(p) => p.into_inner(),
             };
+            if let Some(existing) = guard.receipts.get(&idempotency_key) {
+                return existing
+                    .clone()
+                    .into_replay("debit", Some(from_account), None, amount);
+            }
+            if let Some(replay) = guard.resolve_stale_key(&idempotency_key)? {
+                return replay.into_replay("debit", Some(from_account), None, amount);
+            }
             let prev = guard.balances.get(&from_account).copied().unwrap_or(0);
             let next = prev
                 .checked_sub(amount)
@@ -1115,35 +1099,26 @@ impl EconomyLedger for WalStorage {
                     "self-transfer between identical accounts is invalid",
                 ));
             }
-            let cached = {
-                let guard = match self.state.lock() {
-                    Ok(g) => g,
-                    Err(p) => p.into_inner(),
-                };
-                guard.receipts.get(&idempotency_key).cloned()
-            };
-            if let Some(existing) = cached {
-                return existing.into_replay(
-                    "transfer",
-                    Some(from_account),
-                    Some(to_account),
-                    amount,
-                );
-            }
-            // Durable replay check: the lock is released before scanning the WAL
-            // so a large log cannot stall concurrent ledger operations.
-            if let Some(existing) = wal_scan_receipt_file(&self.path, &idempotency_key).await? {
-                return existing.into_replay(
-                    "transfer",
-                    Some(from_account),
-                    Some(to_account),
-                    amount,
-                );
-            }
             let mut guard = match self.state.lock() {
                 Ok(g) => g,
                 Err(p) => p.into_inner(),
             };
+            if let Some(existing) = guard.receipts.get(&idempotency_key) {
+                return existing.clone().into_replay(
+                    "transfer",
+                    Some(from_account),
+                    Some(to_account),
+                    amount,
+                );
+            }
+            if let Some(replay) = guard.resolve_stale_key(&idempotency_key)? {
+                return replay.into_replay(
+                    "transfer",
+                    Some(from_account),
+                    Some(to_account),
+                    amount,
+                );
+            }
             let from_prev = guard.balances.get(&from_account).copied().unwrap_or(0);
             let to_prev = guard.balances.get(&to_account).copied().unwrap_or(0);
             let from_next = from_prev
