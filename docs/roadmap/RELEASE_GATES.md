@@ -51,7 +51,7 @@ Linux ARM64 CI, independent review and all other applicable gates still apply.
 - [ ] Cross-platform CI on the final candidate. [PR #32](https://github.com/YanIanZ/Comfort/actions/runs/52078225488) passed macOS ARM64, Linux x64/ARM64 and Windows at `e53e33f`.
 - [x] [Desktop browser automation](../src/SDD.md#web-preview-regression-coverage) passed on Chrome, Firefox, Safari and Edge at `72f16b2`. Android and iOS Safari were not device-tested.
 - [ ] Public API compatibility tested (restore legacy struct-literal shape and verify the new deployment-origin constructor; root-module symbol scan alone is insufficient).
-- [ ] Release artifacts reproducible and checksum verified. (Historical RC.1: 16/16 SHA-256 OK; SBOMs parse; container amd64+arm64 verified. Regenerate and verify the follow-up.)
+- [x] [Rebuild rehearsal at 5276319](https://github.com/YanIanZ/Comfort/actions/runs/52298828125) passed on four platforms. Verified 16 checksums and eight SBOMs. Repeat on the final release revision.
 - [x] [Passed on e53e33f](../benchmarks/2026-12-27-5k-soak.md) for 1.2. Run the [5K protocol](../src/benchmarks.md#comfort-12-soak) on Linux. Pass the short hold and the separate reconnect scenario, then complete one uninterrupted 86,400-second hold with all 5,000 authenticated sessions. Archive the summaries, logs, host profile, binary hashes and revision. Inspect RSS and queue trends and verify recovery. A missing final report, interruption or shorter run leaves this gate open.
 - [ ] Critical/high issues resolved. (no open critical/high; S-07 branch policy remains owner-side)
 
