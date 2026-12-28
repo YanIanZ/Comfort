@@ -142,12 +142,14 @@ A1 p99 improvement was inconclusive. Multicore scaling and per-session memory ta
 
 ## Roadmap
 
+Comfort 1.3 is in development. The primary qualification target is 5,000 active connections. Experiments at 10,000–20,000 and overload research at 25,000 or more are optional. The long-term 50,000 objective carries no release gate.
+
 Comfort 1.2 is feature-frozen. The [RC.1 tests](docs/benchmarks/2026-12-26-rc1-loadlab-linux-x64.md) measured 5,000 simultaneous TCP loopback connections for 10–30 seconds. The separate [24-hour 5K loopback run](docs/benchmarks/2026-12-27-5k-soak.md) passed on e53e33f. Independent review remains open. Longer holds and larger cohorts are qualification goals. Production player capacity remains unmeasured.
 
 | Version | Milestone | Goals |
 | --- | --- | --- |
 | v1.2 | Stable Foundation | Qualify 5,000 active loopback connections for 24 hours and verify recovery |
-| v1.3 | Spatial interest and replication | Target 10,000 connections and profile dense observer queries |
+| v1.3 | Spatial interest and replication | Qualify 5,000 active connections and optionally profile dense observer queries at 10,000 |
 | v1.4 | Scheduling | Target 15,000 connections and reduce multicore tail latency |
 | v1.5 | Networking | Target 20,000 connections on isolated Linux ARM64 |
 | v1.6 | Production & LTS | Improve reliability, deployment and backward compatibility, and pursue production certification |
