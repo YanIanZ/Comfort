@@ -1,5 +1,13 @@
 # Comfort Framework progress
 
+See the [1.3 local gate record](COMFORT_1.3_GATES.md) and [dependency review](../audits/COMFORT_1.3_DEPENDENCIES.md) for the follow-up to abe99b0.
+
+## 1.3 development, 2026-12-28
+
+The gameplay decoder now rejects noncanonical flags and oversized messages. See [wire migration and fuzz evidence](../audits/COMFORT_1.3_SECURITY.md).
+
+Local WAL compaction hardening follows draft #46. The primary qualification workload is 5,000 active clients. Larger runs are optional, including the 50,000-client research objective. Existing 1.2 gates remain open.
+
 ## 1.2 candidate follow-up, 2026-12-27
 
 [PR #32](https://github.com/YanIanZ/Comfort/pull/32) restores benchmark

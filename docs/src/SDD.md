@@ -73,7 +73,7 @@ Keep blocking work outside the tick. Capture an immutable command or snapshot, r
 | Interface | Big-endian header, in wire order | Receiver contract |
 | --- | --- | --- |
 | `FrameCodec` in `comfort-net` | 8 bytes. Magic `0x4346` (2), version (1), channel (1), length (4) | Enforce `max_frame_bytes`. Channel bit 7 indicates a batch. Application channels use 0–127. |
-| `GameplayProtocol` in `comfort-protocol` | 16 bytes. Magic `0x43504700` (4), version (1), flags (1), session (4), sequence (4), length (2) | Require one complete message with a known two-byte message ID at the start of the declared payload. Handshake messages require flag `0x80`. |
+| `GameplayProtocol` in `comfort-protocol` | 16 bytes. Magic `0x43504700` (4), version (1), flags (1), session (4), sequence (4), length (2) | Require one complete message with a known two-byte message ID at the start of the declared payload. Handshake and HandshakeAck require exactly `0x80`. Other IDs require `0x00`. The length including the ID is 2–65,507 bytes. |
 
 For gameplay v1, include the message ID **exactly once** in the wire payload. Rust `GameplayProtocol::encode` writes the supplied payload verbatim. Its `decode` extracts the ID and returns the remaining bytes. The TypeScript `encodeMessage` helper adds the ID itself. The Rust `encode_handshake` helper builds the entire frame.
 

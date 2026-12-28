@@ -9,6 +9,7 @@
 export const PROTOCOL_MAGIC = 0x43504700;
 export const PROTOCOL_VERSION = 1;
 export const HEADER_LEN = 16;
+const MAX_MESSAGE_BYTES = 65_507;
 
 /** Comfort gameplay protocol message identifiers. */
 export const MessageId = {
@@ -81,15 +82,23 @@ function u16be(value: number, dst: Uint8Array, offset: number): void {
 
 /** Encodes one gameplay message into the comfort-protocol wire format. */
 export function encodeMessage(msg: GameplayMessage): Uint8Array {
-  if (msg.payload.byteLength > 0xffff - 2) {
-    throw new ProtocolError("PAYLOAD_TOO_LARGE", "payload exceeds u16 frame budget");
+  return encodeOwnedMessage(msg);
+}
+
+function gameplayFlags(id: MessageId): number {
+  return id === MessageId.Handshake || id === MessageId.HandshakeAck ? 0x80 : 0;
+}
+
+// Preserve the fresh ArrayBuffer type internally for WebSocket.send on TS 7.
+function encodeOwnedMessage(msg: GameplayMessage) {
+  if (msg.payload.byteLength > MAX_MESSAGE_BYTES - 2) {
+    throw new ProtocolError("PAYLOAD_TOO_LARGE", "payload exceeds gameplay frame budget");
   }
   const out = new Uint8Array(HEADER_LEN + 2 + msg.payload.byteLength);
   const dv = new DataView(out.buffer);
   dv.setUint32(0, PROTOCOL_MAGIC);
   dv.setUint8(4, PROTOCOL_VERSION);
-  const handshake = msg.messageId === MessageId.Handshake || msg.messageId === MessageId.HandshakeAck;
-  dv.setUint8(5, handshake ? 0x80 : 0x00);
+  dv.setUint8(5, gameplayFlags(msg.messageId));
   dv.setUint32(6, msg.sessionId);
   dv.setUint32(10, msg.sequence);
   dv.setUint16(14, 2 + msg.payload.byteLength);
@@ -114,13 +123,16 @@ export function decodeMessage(bytes: Uint8Array): GameplayMessage {
   const sessionId = dv.getUint32(6);
   const sequence = dv.getUint32(10);
   const len = dv.getUint16(14);
-  if (bytes.byteLength !== HEADER_LEN + len) {
+  if (len > MAX_MESSAGE_BYTES || bytes.byteLength !== HEADER_LEN + len) {
     throw new ProtocolError("LENGTH", "frame length mismatch");
   }
   const rawId = dv.getUint16(HEADER_LEN);
   const messageId = Object.values(MessageId).find((id) => id === rawId);
   if (messageId === undefined) {
     throw new ProtocolError("MESSAGE_ID", `unknown message id 0x${rawId.toString(16)}`);
+  }
+  if (dv.getUint8(5) !== gameplayFlags(messageId)) {
+    throw new ProtocolError("FLAGS", "invalid gameplay flags for message id");
   }
   return {
     sessionId,
@@ -223,7 +235,7 @@ export class ComfortClient {
     this.ws = ws;
     ws.onopen = () => {
       this.rawSend(
-        encodeMessage({
+        encodeOwnedMessage({
           sessionId: 0,
           sequence: 0,
           messageId: MessageId.Handshake,
@@ -289,7 +301,7 @@ export class ComfortClient {
     }
   }
 
-  private rawSend(bytes: Uint8Array): void {
+  private rawSend(bytes: ReturnType<typeof encodeOwnedMessage>): void {
     this.ws?.send(bytes);
   }
 
@@ -301,7 +313,7 @@ export class ComfortClient {
   /** Sends a movement input; the server clamps and validates it. */
   sendInput(dx: number, dy: number): void {
     this.rawSend(
-      encodeMessage({
+      encodeOwnedMessage({
         sessionId: this.sessionId,
         sequence: this.nextSequence(),
         messageId: MessageId.PlayerInput,
@@ -317,7 +329,7 @@ export class ComfortClient {
       throw new ProtocolError("CHAT_TOO_LARGE", "chat exceeds 200 bytes");
     }
     this.rawSend(
-      encodeMessage({
+      encodeOwnedMessage({
         sessionId: this.sessionId,
         sequence: this.nextSequence(),
         messageId: MessageId.Chat,
@@ -332,7 +344,7 @@ export class ComfortClient {
     const payload = new Uint8Array(8);
     new DataView(payload.buffer).setFloat64(0, t);
     this.rawSend(
-      encodeMessage({
+      encodeOwnedMessage({
         sessionId: this.sessionId,
         sequence: this.nextSequence(),
         messageId: MessageId.Ping,

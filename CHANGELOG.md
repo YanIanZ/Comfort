@@ -8,6 +8,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### 1.3 development
 
+- Gameplay v1 migration for custom clients. Send exactly `0x80` for Handshake and HandshakeAck and `0x00` otherwise. Rust and TypeScript now reject reserved bits and lengths above 65,507 bytes including the ID.
+
+- Preserve the browser encoder’s ArrayBuffer type for WebSocket sends while keeping the public Uint8Array contract.
+
+- WAL compaction now preserves existing sibling files and retains the original locked handle on replacement failure.
+
 - Report client scheduling and exchange durations on LoadLab activity gaps. Keep the 750 ms deadline.
 - Check scheduling fairness, world ordering and rejection of malformed datagram batches.
 

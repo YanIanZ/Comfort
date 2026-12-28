@@ -92,3 +92,25 @@ test("handshake wire bytes match the golden single-ID frame", () => {
     .join("");
   assert.equal(hex, "43504700018000000000000000000008000101330000ea60");
 });
+
+test("gameplay decoder rejects reserved and mismatched flags", () => {
+  for (const id of [MessageId.Handshake, MessageId.HandshakeAck, MessageId.Ping]) {
+    const wire = sample(id, new Uint8Array(0));
+    const expected = id === MessageId.Ping ? 0 : 0x80;
+    for (let flags = 0; flags <= 255; flags++) {
+      wire[5] = flags;
+      if (flags === expected) assert.equal(decodeMessage(wire).messageId, id);
+      else assert.throws(() => decodeMessage(wire), ProtocolError);
+    }
+  }
+});
+
+test("gameplay size cap includes the two-byte message id", () => {
+  const wire = sample(MessageId.Custom, new Uint8Array(65_505));
+  assert.equal(decodeMessage(wire).payload.byteLength, 65_505);
+  assert.throws(() => sample(MessageId.Custom, new Uint8Array(65_506)), ProtocolError);
+  const oversized = new Uint8Array(wire.length + 1);
+  oversized.set(wire);
+  new DataView(oversized.buffer).setUint16(14, 65_508);
+  assert.throws(() => decodeMessage(oversized), ProtocolError);
+});

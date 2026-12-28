@@ -33,3 +33,43 @@ The queue regression demonstrates 32 challenges at one timestamp across two drai
 Padded hellos can consume cookie computation and outbound bandwidth even if no peer session is allocated. The optional shared bucket gates replies after validation and queue checks, before cookie computation. Its four numeric fields are independent of source count. For trusted monotonic timestamps, at most burst + floor(elapsed_ms × per_second / 1000) replies can be queued over an interval. Refills saturate at capacity, retain fractional credit and ignore clock rollback. Reconfiguration resets the bucket. Draining, rotating addresses and sending malformed hellos cannot replenish credit. Pending confirmations remain eligible under the existing cookie and queue constraints.
 
 The bucket cannot prevent ingress saturation or guarantee fairness among new clients. One source can consume the shared budget. Maintain separate upstream policing. The added deterministic tests cover both drains, source changes, zero parameters, queue pressure, malformed input, partial refill, rollback, saturated time and a pending confirmation. Run locally via `cargo test -p comfort-adapter-enet`.
+
+## C2 · WAL compaction follow-up to abe99b0
+
+Replacing the extension made sibling WALs share a staging name. Opening
+with truncation before locking could destroy another file or follow a
+symlink. Compaction now exclusively creates a sibling using the complete
+filename and a slot from 0 through 15. It skips occupied paths. On Windows
+the previous code dropped the original handle before rename, so a failed
+replacement could silently turn subsequent writes into volatile mutations.
+Keep both locks through rename and retire the old handle only on success.
+
+Assume a trusted storage directory. Exclusive creation does not protect
+against a writer replacing directory entries during compaction. No schema
+change. Directory sync remains best effort. Exercise the failure suite via
+`cargo test --locked -p comfort-storage --test failure_injection`.
+
+## C2 · Gameplay framing and browser ingress
+
+On 2026-12-28 the gameplay fuzz target exited 77 with seed 1301 on the
+abe99b0 decoder. The byte-identity assertion in the harness failed. The
+decoder accepted a HandshakeAck with flags 0xb1 and the encoder wrote 0x80.
+This was a harness panic, with no demonstrated runtime crash. Reproducer
+`crash-d16aa560c6604fb419c1aad6a21257d6590911ed` is preserved byte for
+byte in the Rust regression `gameplay_flags_and_length_must_roundtrip`.
+
+Untrusted clients could present contradictory framing to different consumers.
+Rust and TypeScript now require the exact v1 flags emitted by both encoders.
+Custom transports must clear reserved bits, use 0x80 only for Handshake and
+HandshakeAck, and limit application data to 65,505 bytes plus a two-byte ID.
+The previous decoder accepted lengths beyond the Rust encoder limit.
+Tests cover all 256 flags for both handshake IDs and Ping plus the exact
+limit and its successor. The unmodified fuzz assertion passed replay and
+200,000 subsequent iterations. The protocol still requires separate identity
+and session checks.
+
+The HTTP integration test `deployment_origins_reach_the_public_websocket_listener`
+loads an explicit origin via DeploymentConfig and exercises the public gateway
+constructor on loopback. It verifies 403 for a suffix lookalike and 101 for the
+configured origin. This covers handshake policy only. Native clients and
+browser sessions still require application authentication.
