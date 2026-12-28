@@ -2,6 +2,19 @@
 
 ## 1.3 development · 2026-12-28
 
+[Windows on 3abea56](https://github.com/YanIanZ/Comfort/actions/runs/52298740616/job/161741432973)
+rejected UDP binds on TCP-selected ports with WSAEACCES. The shared-hub
+fixture now reserves both sockets before connecting, retries at most 16
+candidates and fails on unrelated errors. Both protocols still use the
+same source address and must receive distinct sessions. Runtime unchanged.
+
+The [four-platform rebuild](https://github.com/YanIanZ/Comfort/actions/runs/52298828125)
+passed at 5276319, the same Git tree as fcabf2f. All 16 downloaded checksums
+matched. Eight CycloneDX documents contained comfort-core. Only the gateway
+included rusqlite. Both macOS binaries passed smoke tests. Tagged provenance
+and release approval remain open.
+
+
 [Desktop browser automation and native interoperability](src/SDD.md#web-preview-regression-coverage) passed at 72f16b2. Mobile devices remain untested.
 
 [1.3 Linux 5K preflights](benchmarks/cf13-5k-soak.md) passed with fixed sessions and 250 reconnects. The separate shared-host 24-hour hold is pending.

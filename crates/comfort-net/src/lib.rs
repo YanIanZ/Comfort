@@ -404,9 +404,68 @@ mod tests {
         exercise_shared_hub(bind).await;
     }
 
+    // TCP and UDP allocate ephemeral ports independently. Reserve both
+    // before connecting so rejected candidates never create hub sessions.
+    fn shared_source_sockets(
+        bind: std::net::SocketAddr,
+        mut bind_udp: impl FnMut(std::net::SocketAddr) -> std::io::Result<std::net::UdpSocket>,
+    ) -> std::io::Result<(tokio::net::TcpSocket, tokio::net::UdpSocket)> {
+        use tokio::net::{TcpSocket, UdpSocket};
+
+        for attempt in 1..=16 {
+            let tcp = if bind.is_ipv4() {
+                TcpSocket::new_v4()?
+            } else {
+                TcpSocket::new_v6()?
+            };
+            tcp.bind(bind)?;
+            match bind_udp(tcp.local_addr()?) {
+                Ok(udp) => {
+                    udp.set_nonblocking(true)?;
+                    return Ok((tcp, UdpSocket::from_std(udp)?));
+                }
+                Err(err) => {
+                    // Windows may report WSAEACCES for an excluded UDP port.
+                    let conflict = err.kind() == std::io::ErrorKind::AddrInUse
+                        || (cfg!(windows) && err.raw_os_error() == Some(10013));
+                    if !conflict || attempt == 16 {
+                        return Err(err);
+                    }
+                }
+            }
+        }
+        unreachable!("last bind error is returned")
+    }
+
+    #[tokio::test]
+    async fn shared_source_retries_only_port_conflicts_and_stops_at_the_limit() {
+        use std::io::ErrorKind;
+
+        let bind = "127.0.0.1:0".parse().unwrap();
+        let mut attempts = 0;
+        let err = shared_source_sockets(bind, |_| {
+            attempts += 1;
+            if cfg!(windows) && attempts == 1 {
+                return Err(std::io::Error::from_raw_os_error(10013));
+            }
+            Err(ErrorKind::AddrInUse.into())
+        })
+        .unwrap_err();
+        assert_eq!(attempts, 16);
+        assert_eq!(err.kind(), ErrorKind::AddrInUse);
+
+        let mut attempts = 0;
+        let err = shared_source_sockets(bind, |_| {
+            attempts += 1;
+            Err(ErrorKind::InvalidInput.into())
+        })
+        .unwrap_err();
+        assert_eq!(attempts, 1);
+        assert_eq!(err.kind(), ErrorKind::InvalidInput);
+    }
+
     async fn exercise_shared_hub(bind: std::net::SocketAddr) {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        use tokio::net::{TcpStream, UdpSocket};
 
         let config = TransportConfig::default();
         let frame_charge = std::mem::size_of::<WireFrame>() + 3;
@@ -420,10 +479,10 @@ mod tests {
             .await
             .expect("UDP listener");
 
-        let mut tcp = TcpStream::connect(tcp_addr).await.expect("TCP client");
-        let udp = UdpSocket::bind(tcp.local_addr().expect("client address"))
-            .await
-            .expect("UDP client with the same source address");
+        let (tcp, udp) = shared_source_sockets(bind, std::net::UdpSocket::bind)
+            .expect("TCP and UDP clients with the same source address");
+        let mut tcp = tcp.connect(tcp_addr).await.expect("TCP client");
+        assert_eq!(tcp.local_addr().unwrap(), udp.local_addr().unwrap());
         let mut tcp_wire = BytesMut::new();
         let mut udp_wire = BytesMut::new();
         let codec = hub.codec();

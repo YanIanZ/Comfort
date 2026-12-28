@@ -41,7 +41,12 @@ still applies separately to the eventual candidate.
   minimal and 6 each on standard, extended and experimental.
 - [x] Local public API checks for legacy config and player struct literals,
   deployment TOML and WebSocket upgrade through the origin-aware constructor.
-  The external downstream build matrix remains open.
+  Standalone Rust 1.89 consumers with only a path dependency on comfort
+  passed four tests per profile at 5276319 (minimal + enet, and http).
+  Checks covered legacy config literals, explicit deployment origins,
+  HTTP constructor visibility, Shield initialization, ENet limits, replay
+  and ownership rejection, observer lookup and despawn cleanup.
+  Application-specific deployments were not tested.
 - [x] Local fuzz campaign, 200,000 runs per target. Use cargo-fuzz 0.13.1
   with nightly-2026-12-20, a separate empty corpus directory per target,
   and `cargo fuzz run TARGET DIR -- -runs=200000 -seed=1301 -timeout=30`.
@@ -66,7 +71,7 @@ No new dependencies, schema, configuration keys or wire layout.
 Custom gameplay clients must emit exactly 0x80 for Handshake and HandshakeAck
 and zero otherwise. Payload length including the two-byte ID is 2–65,507.
 Both SDKs reject reserved flag bits and oversized messages.
-External consumer builds remain open. ShieldSnapshot.admitted_total now
+See the standalone consumer results above. ShieldSnapshot.admitted_total now
 counts successful pre-auth checks only. Rebaseline dashboards that included
 authenticated messages. Direct HTTP connection and request checks both count.
 The new comfort_net::transport::accept_with_retry helper retries one
