@@ -2,6 +2,8 @@
 
 ## 1.3 development · 2026-12-28
 
+[Desktop browser automation and native interoperability](src/SDD.md#web-preview-regression-coverage) passed at 72f16b2. Mobile devices remain untested.
+
 [1.3 Linux 5K preflights](benchmarks/cf13-5k-soak.md) passed with fixed sessions and 250 reconnects. The separate shared-host 24-hour hold is pending.
 
 [Linux VPS paired benchmark](benchmarks/cf13-linux-vps.md) completed 14 runs.

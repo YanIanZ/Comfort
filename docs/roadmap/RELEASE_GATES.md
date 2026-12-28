@@ -36,10 +36,10 @@ Linux ARM64 CI, independent review and all other applicable gates still apply.
 
 ## Beta gates (B1-B2)
 
-- [ ] Browser SDK core bundle <= 30 KiB gzip (research objective, measured and reported).
+- [x] [Browser SDK core](COMFORT_1.3_GATES.md) measured 2,931 bytes gzip against the 30 KiB objective.
 - [ ] Browser clients non-authoritative; server-side validation enforced.
 - [ ] WebSocket origin validation, auth deadlines, bounded queues verified.
-- [ ] Native + browser interop demonstrated in one authoritative world.
+- [x] [Native Rust and Chrome interoperability](../src/SDD.md#web-preview-regression-coverage) passed in one authoritative sandbox world at `72f16b2`.
 - [ ] LoadLab results recorded per tier with tick p50/p95/p99/p99.9, RSS, CPU, drops.
 - [ ] Label all tiers above 5,000 concurrent TCP connections as experimental. Keep simulated sessions separate from live socket results.
 
@@ -49,7 +49,7 @@ Linux ARM64 CI, independent review and all other applicable gates still apply.
 - [ ] Security review including independent confirmation of N-01. The [dependency audit](https://github.com/YanIanZ/Comfort/actions/runs/52078225453) passed at `e53e33f`.
 - [ ] Fuzz testing (existing targets + new surfaces). (RC.1 historical 200k runs per target, 0 crashes; repeat on the follow-up.)
 - [ ] Cross-platform CI on the final candidate. [PR #32](https://github.com/YanIanZ/Comfort/actions/runs/52078225488) passed macOS ARM64, Linux x64/ARM64 and Windows at `e53e33f`.
-- [ ] Browser matrix: Chrome, Firefox, Safari, Edge (automated); Android/iOS Safari documented as device-tested or not. [Two-tab smoke test](../src/SDD.md#web-preview-regression-coverage) passed in headless Chrome 159 on macOS. Other browsers and mobile devices remain unverified on this revision.
+- [x] [Desktop browser automation](../src/SDD.md#web-preview-regression-coverage) passed on Chrome, Firefox, Safari and Edge at `72f16b2`. Android and iOS Safari were not device-tested.
 - [ ] Public API compatibility tested (restore legacy struct-literal shape and verify the new deployment-origin constructor; root-module symbol scan alone is insufficient).
 - [ ] Release artifacts reproducible and checksum verified. (Historical RC.1: 16/16 SHA-256 OK; SBOMs parse; container amd64+arm64 verified. Regenerate and verify the follow-up.)
 - [x] [Passed on e53e33f](../benchmarks/2026-12-27-5k-soak.md) for 1.2. Run the [5K protocol](../src/benchmarks.md#comfort-12-soak) on Linux. Pass the short hold and the separate reconnect scenario, then complete one uninterrupted 86,400-second hold with all 5,000 authenticated sessions. Archive the summaries, logs, host profile, binary hashes and revision. Inspect RSS and queue trends and verify recovery. A missing final report, interruption or shorter run leaves this gate open.
