@@ -757,28 +757,52 @@ impl WalStorage {
             }
         }
 
-        let tmp_path = wal_path.with_extension("wal.compact.tmp");
-        let mut tmp_file = OpenOptions::new()
-            .create(true)
-            .truncate(true)
-            .read(true)
-            .write(true)
-            .open(&tmp_path)
-            .map_err(|e| ComfortError::storage(format!("failed opening compact WAL temp: {e}")))?;
-        tmp_file
-            .try_lock()
-            .map_err(|e| ComfortError::storage(format!("failed locking compact WAL temp: {e}")))?;
-        tmp_file
-            .write_all(&lines)
-            .and_then(|()| tmp_file.sync_all())
-            .map_err(|e| ComfortError::storage(format!("failed writing compact WAL temp: {e}")))?;
-
-        #[cfg(windows)]
-        {
-            guard.wal_file = None;
+        // Never truncate an existing sibling, even after a crashed compaction.
+        let mut staging = None;
+        for slot in 0..16 {
+            let mut name = wal_path.as_os_str().to_owned();
+            name.push(format!(".compact.{slot}"));
+            let path = PathBuf::from(name);
+            match OpenOptions::new()
+                .create_new(true)
+                .read(true)
+                .write(true)
+                .open(&path)
+            {
+                Ok(file) => {
+                    staging = Some((path, file));
+                    break;
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(err) => {
+                    return Err(ComfortError::storage(format!(
+                        "failed creating compact WAL: {err}"
+                    )))
+                }
+            }
         }
-        std::fs::rename(&tmp_path, wal_path)
-            .map_err(|e| ComfortError::storage(format!("failed renaming compact WAL: {e}")))?;
+        let (tmp_path, mut tmp_file) =
+            staging.ok_or_else(|| ComfortError::storage("all 16 WAL compaction paths occupied"))?;
+        // Keep the original locked handle until replacement succeeds. A missing
+        // handle is interpreted as in-memory storage by append_wal.
+        let mut replace = || -> ComfortResult<()> {
+            tmp_file.try_lock().map_err(|e| {
+                ComfortError::storage(format!("failed locking compact WAL temp: {e}"))
+            })?;
+            tmp_file
+                .write_all(&lines)
+                .and_then(|()| tmp_file.sync_all())
+                .map_err(|e| {
+                    ComfortError::storage(format!("failed writing compact WAL temp: {e}"))
+                })?;
+            std::fs::rename(&tmp_path, wal_path)
+                .map_err(|e| ComfortError::storage(format!("failed renaming compact WAL: {e}")))
+        };
+        if let Err(err) = replace() {
+            drop(tmp_file);
+            let _ = std::fs::remove_file(&tmp_path);
+            return Err(err);
+        }
         if let Some(parent) = wal_path.parent() {
             if !parent.as_os_str().is_empty() {
                 if let Ok(dir) = File::open(parent) {
@@ -1410,6 +1434,38 @@ mod tests {
             .expect("read corrupt WAL")
             .ends_with(b"{}\n"));
         std::fs::remove_dir_all(&dir).expect("cleanup WAL fixture");
+    }
+
+    #[tokio::test]
+    async fn failed_snapshot_rename_keeps_original_wal_durable() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("original.wal");
+        let mut store = WalStorage::open_wal(&path).unwrap();
+        // Force rename to fail after writing and syncing the staging file.
+        let blocked = dir.path().join("blocked");
+        std::fs::create_dir(&blocked).unwrap();
+        store.path = Some(blocked);
+        assert!(store
+            .compact()
+            .unwrap_err()
+            .to_string()
+            .contains("failed renaming"));
+        assert!(!dir.path().join("blocked.compact.0").exists());
+        assert!(WalStorage::open_wal(&path).is_err());
+        let account = AccountId::new(101).unwrap();
+        store
+            .credit(
+                StorageActor::System,
+                account,
+                11,
+                IdempotencyKey::parse("post-rename").unwrap(),
+                "seed",
+            )
+            .await
+            .unwrap();
+        drop(store);
+        let reopened = WalStorage::open_wal(&path).unwrap();
+        assert_eq!(reopened.balance(account).await.unwrap(), 11);
     }
 
     #[tokio::test]

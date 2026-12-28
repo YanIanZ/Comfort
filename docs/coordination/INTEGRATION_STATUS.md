@@ -96,3 +96,7 @@ Reviewed source patches from 49f99a4, 3778500 and 758e086 plus QA evidence
 8b35f36. Rehearsal 69b35b6 passed default workspace checks and MSRV.
 No public declaration changes detected. Socket failures remain under
 investigation. No remote PR, tag, merge or release authorization.
+
+- 2ea0e65 follow-up passed 93 targeted checks including reactor fairness, datagram boundaries and activity timing. Four short socket reruns passed without concurrent builds. Earlier failures remain open. Draft PRs authorized for CI only.
+
+- PR #46 follow-up through cde4c41. Shared TCP retry pacing, optional ENet challenge budget, serial equivalence through 128 worlds, pooled codec evidence and bounded gap traces. 117 targeted passes. R01 historical cause and R07 budgets still open. See COMFORT_1.3_GATES.md.

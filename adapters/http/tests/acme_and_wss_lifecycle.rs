@@ -1060,3 +1060,62 @@ async fn full_acme_http01_tls_alpn01_sni_renewal_https_h2_and_wss_qualification(
     shutdown.trigger();
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
+
+#[tokio::test]
+async fn deployment_origins_reach_the_public_websocket_listener() {
+    use comfort_adapter_http::spawn_gateway_with_limits_and_origins;
+    use comfort_core::DeploymentConfig;
+
+    let deployment = DeploymentConfig::from_toml_str(
+        r#"[gateway]
+ws_allowed_origins = ["https://client.example"]"#,
+    )
+    .unwrap();
+    let shutdown = ShutdownController::new();
+    let gateway = spawn_gateway_with_limits_and_origins(
+        GatewaySecurityContext {
+            config: GatewayConfig {
+                public_bind: "127.0.0.1:0".parse().unwrap(),
+                admin_bind: "127.0.0.1:0".parse().unwrap(),
+                ..deployment.config.gateway
+            },
+            tls: None,
+            shield: Arc::new(ShieldEngine::new(ShieldConfig::default(), 1000)),
+            firewall_fallback: Arc::new(AppFirewallFallback::new(64)),
+            auth_vault: Arc::new(AuthGuardVault::new(64)),
+            metrics: Arc::new(SentinelMetrics::new()),
+        },
+        Arc::new(|_: GatewayRequest| async { Ok(GatewayResponse::json_ok("{}")) }),
+        Some(Arc::new(|_: WsSession| async { Ok(()) })),
+        deployment.gateway_limits,
+        deployment.ws_allowed_origins,
+        shutdown.clone(),
+    )
+    .await
+    .unwrap();
+
+    for (origin, status) in [
+        ("https://client.example.invalid", "403"),
+        ("https://client.example", "101"),
+    ] {
+        let request = format!(
+            "GET /ws HTTP/1.1\r\nHost: localhost\r\nOrigin: {origin}\r\n\
+             Connection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\n\
+             Sec-WebSocket-Key: {}\r\n\r\n",
+            STANDARD.encode(b"the sample nonce"),
+        );
+        let response = tokio::time::timeout(Duration::from_secs(5), async {
+            let mut stream = tokio::net::TcpStream::connect(gateway.public_addr)
+                .await
+                .unwrap();
+            stream.write_all(request.as_bytes()).await.unwrap();
+            let mut prefix = [0u8; 12];
+            stream.read_exact(&mut prefix).await.unwrap();
+            prefix
+        })
+        .await
+        .unwrap();
+        assert_eq!(response.as_slice(), format!("HTTP/1.1 {status}").as_bytes());
+    }
+    shutdown.trigger();
+}

@@ -303,13 +303,20 @@ mod tests {
 
     #[test]
     fn parallel_multi_world_stepping_is_bit_equivalent_to_serial_execution() {
+        for worlds in [6, 33, 64, 128] {
+            assert_serial_equivalence(worlds);
+        }
+    }
+
+    fn assert_serial_equivalence(worlds: usize) {
+        let players = worlds.max(48);
         let mut serial_eng = ComfortEngine::new(ComfortConfig::default()).expect("serial");
         let mut par_eng = ComfortEngine::new(ComfortConfig::default()).expect("par");
 
         let mut serial_pids = Vec::new();
         let mut par_pids = Vec::new();
-        for i in 0..48u64 {
-            let wid = WorldId::parse(format!("WORLD_{}", i % 6)).expect("wid");
+        for i in 0..players as u64 {
+            let wid = WorldId::parse(format!("WORLD_{}", i % worlds as u64)).expect("wid");
             let x = 3.0 + ((i % 8) as f32) * 1.5;
             let y = 3.0 + ((i / 8) as f32) * 1.2;
             let sp = serial_eng
@@ -326,10 +333,10 @@ mod tests {
         serial_eng.state_mut().events.clear();
         par_eng.state_mut().events.clear();
 
-        let mut par_batch = Vec::with_capacity(96);
-        let mut serial_res = Vec::with_capacity(96);
-        for step in 0..96usize {
-            let idx = step % 48;
+        let mut par_batch = Vec::with_capacity(players * 2);
+        let mut serial_res = Vec::with_capacity(players * 2);
+        for step in 0..players * 2 {
+            let idx = step % players;
             let dx = if step % 2 == 0 { 0.75 } else { -0.35 };
             let dy = if step % 3 == 0 { 0.5 } else { -0.25 };
             let (b, hit) = serial_eng
@@ -349,7 +356,7 @@ mod tests {
             serial_eng.state_mut().events.drain(),
             par_eng.state_mut().events.drain()
         );
-        for wid_idx in 0..6 {
+        for wid_idx in 0..worlds {
             let wid = WorldId::parse(format!("WORLD_{wid_idx}")).expect("wid");
             assert_eq!(
                 serial_eng.state().worlds[&wid]

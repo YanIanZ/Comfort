@@ -1,5 +1,25 @@
 # Comfort 1.2 engineering ledger
 
+## 1.3 development · 2026-12-28
+
+[1.3 Linux 5K preflights](benchmarks/cf13-5k-soak.md) passed with fixed sessions and 250 reconnects. The separate shared-host 24-hour hold is pending.
+
+[Linux VPS paired benchmark](benchmarks/cf13-linux-vps.md) completed 14 runs.
+Tick p99 and minimal binary size remain above their objectives. The concurrent
+1.2 soak is separate from 1.3 qualification.
+
+Local follow-up to abe99b0 passed 190 workspace tests and 30 doctests,
+four feature profiles, MSRV, strict Clippy, rustdoc, both dependency scans
+and 800,000 final fuzz iterations. Live PostgreSQL was unconfigured.
+[Shared-host benchmark evidence](benchmarks/cf13-local-gates.md) records
+execution only. RC.1 status remains unchanged.
+
+Fuzz seed 1301 exposed a noncanonical gameplay frame. Rust and TypeScript now check flags and length consistently. A loopback HTTP integration test also verifies deployment origins during WebSocket upgrade.
+
+Added bounded ENet challenge fuzz coverage across sender changes, drains and clock rollback. Checked the browser encoder against the TypeScript upgrade. See [local gate evidence](roadmap/COMFORT_1.3_GATES.md).
+
+Reproduced sibling file loss during WAL compaction on abe99b0. The local follow-up uses exclusive creation and retains the original handle during rename. See the [security review](audits/COMFORT_1.3_SECURITY.md). Windows replacement and power-loss behavior still need verification.
+
 **Release held at 1.2.0-rc.1**. No public change authorized.
 
 ## PR #32 review, 2026-12-27
@@ -115,3 +135,7 @@ Local patch rehearsal from 1792ba9 covers datagram ownership, listener
 retry pacing, Shield accounting and repeated WAL recovery. See
 [development gates](roadmap/COMFORT_1.3_GATES.md).
 Hosted qualification and release approval remain open. No version bump.
+
+- 2ea0e65 follow-up passed 93 targeted checks including reactor fairness, datagram boundaries and activity timing. Four short socket reruns passed without concurrent builds. Earlier failures remain open. Draft PRs authorized for CI only.
+
+- PR #46 follow-up through cde4c41. Shared TCP retry pacing, optional ENet challenge budget, serial equivalence through 128 worlds, pooled codec evidence and bounded gap traces. 117 targeted passes. R01 historical cause and R07 budgets still open. See COMFORT_1.3_GATES.md.

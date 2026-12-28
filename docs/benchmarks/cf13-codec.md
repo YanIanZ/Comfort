@@ -13,10 +13,22 @@ Consuming the validated header via advance avoids that clone. Batch splitting
 can still require shared ownership. No allocator counts were measured.
 
 Use macOS 27.0.1 arm64, Apple M2, rustc 1.99.0 Homebrew, locked workspace
-release profile (thin LTO, one codegen unit, panic abort). Build at 65c5dac,
-then build with the codec patch using the same command.
+release profile (thin LTO, one codegen unit, panic abort). The original baseline used an unpublished intermediate commit. Recreate
+that exact source tree using the public main revision and the identical
+probe from PR #43. Use the same Cargo target settings for both builds.
+
+    tmp=$(mktemp -d)
+    git archive 1792ba9 | tar -x -C "$tmp"
+    mkdir -p "$tmp/crates/comfort-net/examples"
+    git show 310357b:crates/comfort-net/examples/codec-profile.rs > "$tmp/crates/comfort-net/examples/codec-profile.rs"
+    (cd "$tmp" && cargo build --locked --release -p comfort-net --example codec-profile)
+    cp "$tmp/target/release/examples/codec-profile" "$tmp/before"
+    git show 310357b:crates/comfort-net/src/codec.rs > "$tmp/crates/comfort-net/src/codec.rs"
+    cd "$tmp"
+
 
     cargo build --locked --release -p comfort-net --example codec-profile
+    /usr/bin/time -l ./before
     /usr/bin/time -l target/release/examples/codec-profile
 
 Run seven pairs alternating order starting with baseline first. Trial 0 is

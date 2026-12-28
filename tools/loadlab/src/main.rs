@@ -3,7 +3,7 @@
 
 mod measurements;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::net::{Ipv4Addr, SocketAddr};
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -163,7 +163,39 @@ fn server(clients: usize, multiple: bool) -> ComfortResult<ComfortEngine> {
     Ok(engine)
 }
 
+// Keep only the last 1.6 seconds at nominal cadence. Print after failure,
+// never on the hot path. The generator and coordinator share a time origin.
+const TRACE_TICKS: usize = 32;
+
+struct TickSample {
+    start: Duration,
+    wake_late: Duration,
+    work: Duration,
+    sqlite: Duration,
+    probe: Duration,
+}
+
+impl TickSample {
+    fn new(origin: Instant, scheduled: Instant, now: Instant, work: Duration) -> Self {
+        Self {
+            start: now.duration_since(origin),
+            wake_late: now.saturating_duration_since(scheduled),
+            work,
+            sqlite: Duration::ZERO,
+            probe: Duration::ZERO,
+        }
+    }
+}
+
+fn record_tick(trace: &mut VecDeque<TickSample>, sample: TickSample) {
+    if trace.len() == TRACE_TICKS {
+        trace.pop_front();
+    }
+    trace.push_back(sample);
+}
+
 struct Cohort {
+    origin: Instant,
     ready: AtomicUsize,
     release: tokio::sync::watch::Sender<bool>,
     window: OnceLock<(Instant, Instant)>,
@@ -173,6 +205,28 @@ fn source_ip(index: usize) -> Ipv4Addr {
     // Eight sockets per IP. Interleave /24s rather than concentrating the ramp on one subnet.
     let group = index / 8;
     Ipv4Addr::new(127, 99, (group % 254) as u8, (group / 254 + 1) as u8)
+}
+
+// Both scheduling and exchange time count toward the same deadline.
+fn check_activity(
+    origin: Instant,
+    last: Instant,
+    scheduled: Instant,
+    sent: Instant,
+    received: Instant,
+) -> ComfortResult<()> {
+    let gap = received.duration_since(last);
+    if gap > IO_DEADLINE {
+        return Err(ComfortError::overloaded(format!(
+            "client activity gap gap_us={} before_send_us={} wake_late_us={} exchange_us={} received_at_us={}",
+            gap.as_micros(),
+            sent.duration_since(last).as_micros(),
+            sent.saturating_duration_since(scheduled).as_micros(),
+            received.duration_since(sent).as_micros(),
+            received.duration_since(origin).as_micros()
+        )));
+    }
+    Ok(())
 }
 
 async fn simulate(
@@ -201,7 +255,7 @@ async fn simulate(
     let mut measured = 0_u64;
     let mut last = Instant::now();
     loop {
-        cadence.tick().await;
+        let scheduled = cadence.tick().await;
         let sent = Instant::now();
         let window = cohort.window.get().copied();
         if window.is_some_and(|(_, end)| sent >= end) {
@@ -223,10 +277,9 @@ async fn simulate(
         if response.channel != channel || response.payload != frame.payload {
             return Err(ComfortError::validation("unexpected frame response"));
         }
-        if last.elapsed() > IO_DEADLINE {
-            return Err(ComfortError::overloaded("client activity gap"));
-        }
-        last = Instant::now();
+        let received = Instant::now();
+        check_activity(cohort.origin, last, scheduled, sent, received)?;
+        last = received;
         if ordinal == 0 {
             cohort.ready.fetch_add(1, Ordering::Release);
         }
@@ -257,13 +310,14 @@ async fn qualify(
     .await?;
     let db = SqliteStorage::open_in_memory(32)?;
     let mut tasks = JoinSet::new();
+    let started = Instant::now();
     let cohort = Arc::new(Cohort {
+        origin: started,
         ready: AtomicUsize::new(0),
         window: OnceLock::new(),
         release: tokio::sync::watch::channel(false).0,
     });
     let spacing = Duration::from_millis(if multiple { 5 } else { 50 });
-    let started = Instant::now();
     let ramp_limit = started + spacing * clients as u32 + Duration::from_secs(15);
     for index in 0..clients {
         tasks.spawn_on(
@@ -279,6 +333,7 @@ async fn qualify(
     }
     let mut interval = time::interval(TICK_INTERVAL);
     interval.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
+    let mut trace = VecDeque::with_capacity(TRACE_TICKS);
     let mut ticks = Histogram::default();
     let mut ramp_ticks = Histogram::default();
     let mut storage = Histogram::default();
@@ -307,7 +362,7 @@ async fn qualify(
                     None => break,
                 }
             }
-            _ = interval.tick() => {
+            scheduled = interval.tick() => {
                 let now=Instant::now();
                 if now > ramp_limit + duration + Duration::from_secs(5)
                     || (now > ramp_limit && cohort.window.get().is_none()) {
@@ -331,13 +386,17 @@ async fn qualify(
                     + engine.state().events.dropped_total() > 0 {
                     error=Some("quota, queue or event loss".into());break;
                 }
+                let mut sample = TickSample::new(started, scheduled, now, tick);
                 if samples_at<=now {
                     let before=Instant::now();
                     time::timeout(IO_DEADLINE,db.put_cas(StorageActor::System,"loadlab","checkpoint",
                         Bytes::copy_from_slice(&iterations.to_le_bytes()),None)).await
                         .map_err(|_|ComfortError::storage("SQLite checkpoint deadline"))??;
-                    if measuring {storage.record(before.elapsed());}
+                    sample.sqlite = before.elapsed();
+                    if measuring {storage.record(sample.sqlite);}
+                    let probe = Instant::now();
                     resources.sample()?;
+                    sample.probe = probe.elapsed();
                     samples_at+=Duration::from_secs(1);
                     let cpu_limit=if clients>5000 {700.0} else {400.0};
                     over_cpu=if resources.cpu>=cpu_limit {over_cpu+1} else {0};
@@ -345,6 +404,7 @@ async fn qualify(
                         error=Some("process resource budget".into());break;
                     }
                 }
+                record_tick(&mut trace, sample);
                 iterations+=1;
                 if cohort.window.get().is_none() && cohort.ready.load(Ordering::Acquire)==clients
                     && m.authenticated_sessions==clients && m.active_sessions==clients {
@@ -375,11 +435,25 @@ async fn qualify(
     if let Some(&(begin, _)) = cohort.window.get() {
         held = begin.elapsed().min(duration);
     }
+    let failure_at = error.as_ref().map(|_| started.elapsed());
     let m = engine.transport().metrics();
     shutdown.trigger();
     tasks.shutdown().await;
     engine.shutdown()?;
     resources.sample()?;
+    if let Some(at) = failure_at {
+        eprintln!("coordinator_failure_at_us={}", at.as_micros());
+        for sample in trace {
+            eprintln!(
+                "tick_at_us={} tick_wake_late_us={} work_us={} sqlite_us={} probe_us={}",
+                sample.start.as_micros(),
+                sample.wake_late.as_micros(),
+                sample.work.as_micros(),
+                sample.sqlite.as_micros(),
+                sample.probe.as_micros()
+            );
+        }
+    }
     let drop_count = engine.state().events.dropped_total();
     if completed == 0 {
         least = 0;
@@ -417,6 +491,42 @@ async fn qualify(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tick_trace_separates_late_wake_from_work_and_evicts_oldest() {
+        let start = Instant::now();
+        let mut trace = VecDeque::with_capacity(TRACE_TICKS);
+        for n in 0..TRACE_TICKS {
+            let due = start + TICK_INTERVAL * n as u32;
+            record_tick(&mut trace, TickSample::new(start, due, due, Duration::ZERO));
+        }
+        let due = start + TICK_INTERVAL * TRACE_TICKS as u32;
+        let work = Duration::from_micros(12);
+        record_tick(
+            &mut trace,
+            TickSample::new(start, due, due + IO_DEADLINE, work),
+        );
+        assert_eq!(trace.len(), TRACE_TICKS);
+        assert_eq!(trace[0].start, TICK_INTERVAL);
+        let last = trace.back().unwrap();
+        assert_eq!(last.wake_late, IO_DEADLINE);
+        assert_eq!(last.work, work);
+        assert_eq!(last.start, due + IO_DEADLINE - start);
+    }
+
+    #[test]
+    fn activity_deadline_covers_late_wakes_and_slow_exchanges() {
+        let origin = Instant::now();
+        let last = origin + Duration::from_secs(1);
+        let due = last + CLIENT_INTERVAL;
+        let limit = last + IO_DEADLINE;
+        check_activity(origin, last, due, due, limit).unwrap();
+        let late = limit + Duration::from_micros(1);
+        let wake = check_activity(origin, last, due, limit, late).unwrap_err();
+        assert_eq!(wake.message(), "client activity gap gap_us=750001 before_send_us=750000 wake_late_us=550000 exchange_us=1 received_at_us=1750001");
+        let exchange = check_activity(origin, last, due, due, late).unwrap_err();
+        assert_eq!(exchange.message(), "client activity gap gap_us=750001 before_send_us=200000 wake_late_us=0 exchange_us=550001 received_at_us=1750001");
+    }
 
     #[test]
     fn supported_tiers_and_windows_are_bounded() {
