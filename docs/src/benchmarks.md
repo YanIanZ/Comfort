@@ -71,6 +71,44 @@ A client sends one 24-byte frame every 200 ms and verifies the channel and paylo
 
 Tick latency covers engine stepping and event drain. The histogram rounds up to microseconds through 40 ms and uses 100 µs bins above 40 ms, saturating at 1.04 seconds. Tick and in-memory SQLite checkpoint p99 must each stay at or below 40 ms. I/O and maximum reply gap deadlines are 750 ms. RSS includes client and server, with a 384 MiB ceiling. Linux uses VmHWM and interval CPU from process user and system counters. Other Unix hosts use sampled ps values. Three consecutive samples at or above 400% CPU through 5,000 clients or 700% above that fail the tier. Qualifying the experimental 20,000-connection target requires three separate holds of at least 600 seconds. Measure a representative 24-hour soak independently.
 
+## Comfort 1.2 soak
+
+The 28 December 2026 result on e53e33f passed with 5,000 authenticated sessions for 86,400 seconds, tick p99 of 11.440 ms, zero reported drops and no remaining sessions or players. See `docs/benchmarks/2026-12-27-5k-soak.md` in the repository.
+
+Use the split-process driver on a quiet Linux host. The commands below need
+unprivileged user and network namespaces, `ip`, Python 3, Bash and GNU coreutils.
+Use a fresh output directory per run. Keep ticket files outside the evidence.
+
+```sh
+cargo build --release --locked -p comfort-loadlab --bin loadlab-server --bin loadlab-generator
+export CARGO_TARGET_DIR="$(cargo metadata --no-deps --format-version 1 | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')"
+git rev-parse HEAD > revision.txt
+bash tools/loadlab/soak5k.sh screen screen-5k &&
+bash tools/loadlab/soak5k.sh reconnect reconnect-5k &&
+bash tools/loadlab/soak5k.sh soak soak-5k
+```
+
+The first two holds last 30 seconds. The second replaces every twentieth
+connection once, for 250 reconnects. The last hold lasts 24 hours without
+replacements. Each trial runs two generators and a separate server in a new
+loopback namespace. The ramp staggers starts by 5 ms and stays outside the
+hold. Each authenticated participant schedules five movement requests per
+second with 24, 64 and 256 byte payloads. Shield and gameplay checks stay on.
+
+Require at least 95% of scheduled replies per generator, at least 99% of
+20 Hz ticks, tick p99 below 40 ms and server peak RSS at most 384 MiB.
+Require zero unexpected errors, drops, rejected moves or admissions, and no
+remaining sessions or players after teardown. The reconnect trial permits
+a temporary population dip. Do not count it toward the continuous hold.
+
+Keep `started.utc`, `finished.utc`, `environment.txt`, `SHA256SUMS`, `exit-code`
+and the entire `run/` directory. Check the wrapper exit code as well as
+`run/summary.json`. Review `run/server.log` for queue growth and
+`run/samples.jsonl` for RSS trends. The server log reports peak RSS.
+The last value for each task in the samples is resident pages shared by
+threads of the same process. Use one task per process. A running process
+or partial log cannot establish a pass.
+
 ## Historical Linux ARM64 run
 
 Use the reproduction container for the multiflow scenario:

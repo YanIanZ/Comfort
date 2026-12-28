@@ -1,0 +1,725 @@
+{
+  "config": {
+    "clients": 15000,
+    "hold": 10,
+    "hz": 5,
+    "spacing_ms": 5,
+    "bytes": 24,
+    "profile": "active",
+    "start_ms": 1798354406932,
+    "shards": 8
+  },
+  "processes": {
+    "server": {
+      "exit": 0,
+      "report": {
+        "burst": 1,
+        "bytes": 24,
+        "clients": 15000,
+        "hold_s": 10,
+        "hz": 5,
+        "index": 0,
+        "profile": "active",
+        "role": "server",
+        "shards": 8,
+        "spacing_ms": 5,
+        "start_ms": 1798354406932,
+        "stats": {
+          "accepted": 15000,
+          "admission_rejections": 0,
+          "disconnects": 15000,
+          "drops": 0,
+          "errors": 0,
+          "held_frames": 749231,
+          "hold_queue_peak_bytes": 902400,
+          "min_active": 15000,
+          "passed": true,
+          "peak_active": 15000,
+          "queue_final_bytes": 0,
+          "queue_peak_bytes": 902400,
+          "ready_ms": 75208,
+          "recovery_ms": 515,
+          "remaining": 0,
+          "resources": {
+            "linux_peak_pct": {
+              "cpu0": 89,
+              "cpu1": 93,
+              "cpu10": 87,
+              "cpu11": 78,
+              "cpu12": 92,
+              "cpu13": 80,
+              "cpu14": 90,
+              "cpu15": 90,
+              "cpu2": 91,
+              "cpu3": 89,
+              "cpu4": 91,
+              "cpu5": 92,
+              "cpu6": 92,
+              "cpu7": 91,
+              "cpu8": 92,
+              "cpu9": 92,
+              "tid1532335": 60,
+              "tid1532336": 92,
+              "tid1532337": 92,
+              "tid1532338": 92,
+              "tid1532339": 92,
+              "tid1532340": 92,
+              "tid1532341": 1
+            },
+            "peak_cpu_pct": 507.3532241886802,
+            "peak_rss_kib": 75140,
+            "saturated": false
+          },
+          "schedule_lag": {
+            "p50_us": 1435,
+            "p95_us": 1941,
+            "p999_us": 2851,
+            "p99_us": 2163,
+            "samples": 200
+          },
+          "sqlite": {
+            "p50_us": 438,
+            "p95_us": 1110,
+            "p999_us": 1110,
+            "p99_us": 1110,
+            "samples": 10
+          },
+          "table_wait": {
+            "p50_us": 2,
+            "p95_us": 8,
+            "p999_us": 710,
+            "p99_us": 23,
+            "samples": 200
+          },
+          "tick": {
+            "p50_us": 25932,
+            "p95_us": 32761,
+            "p999_us": 38373,
+            "p99_us": 35976,
+            "samples": 200
+          },
+          "workers": 5
+        },
+        "work": {
+          "duplicates_rejected": 0,
+          "join_ns": 452822441,
+          "movement_integrity_ns": 4399012332,
+          "moves": 3690512,
+          "shield_ns": 1943989912
+        }
+      }
+    },
+    "generator0": {
+      "exit": 0,
+      "report": {
+        "burst": 1,
+        "bytes": 24,
+        "clients": 15000,
+        "hold_s": 10,
+        "hz": 5,
+        "index": 0,
+        "profile": "active",
+        "role": "generator",
+        "shards": 8,
+        "spacing_ms": 5,
+        "start_ms": 1798354406932,
+        "stats": {
+          "attempts": 1875,
+          "connect_and_join": {
+            "p50_us": 48100,
+            "p95_us": 345900,
+            "p999_us": 514800,
+            "p99_us": 438000,
+            "samples": 1875
+          },
+          "errors": {},
+          "joins": 1875,
+          "passed": true,
+          "reconnects": 0,
+          "rejections": 0,
+          "replies": 93612,
+          "resources": {
+            "linux_peak_pct": {
+              "cpu0": 88,
+              "cpu1": 87,
+              "cpu10": 90,
+              "cpu11": 90,
+              "cpu12": 92,
+              "cpu13": 90,
+              "cpu14": 93,
+              "cpu15": 88,
+              "cpu2": 90,
+              "cpu3": 89,
+              "cpu4": 92,
+              "cpu5": 87,
+              "cpu6": 91,
+              "cpu7": 90,
+              "cpu8": 91,
+              "cpu9": 90,
+              "tid1532343": 2,
+              "tid1532348": 66
+            },
+            "peak_cpu_pct": 68.04185601576995,
+            "peak_rss_kib": 10560,
+            "saturated": false
+          },
+          "round_trip": {
+            "p50_us": 163200,
+            "p95_us": 209000,
+            "p999_us": 362500,
+            "p99_us": 224800,
+            "samples": 93612
+          },
+          "schedule_lag": {
+            "p50_us": 914,
+            "p95_us": 19328,
+            "p999_us": 170800,
+            "p99_us": 104200,
+            "samples": 95487
+          },
+          "slow_reads": 0,
+          "verified": 1875,
+          "wire_bytes": 5991168,
+          "workers": 1
+        }
+      }
+    },
+    "generator1": {
+      "exit": 0,
+      "report": {
+        "burst": 1,
+        "bytes": 24,
+        "clients": 15000,
+        "hold_s": 10,
+        "hz": 5,
+        "index": 1,
+        "profile": "active",
+        "role": "generator",
+        "shards": 8,
+        "spacing_ms": 5,
+        "start_ms": 1798354406932,
+        "stats": {
+          "attempts": 1875,
+          "connect_and_join": {
+            "p50_us": 43600,
+            "p95_us": 335800,
+            "p999_us": 497800,
+            "p99_us": 440900,
+            "samples": 1875
+          },
+          "errors": {},
+          "joins": 1875,
+          "passed": true,
+          "reconnects": 0,
+          "rejections": 0,
+          "replies": 93620,
+          "resources": {
+            "linux_peak_pct": {
+              "cpu0": 88,
+              "cpu1": 87,
+              "cpu10": 90,
+              "cpu11": 90,
+              "cpu12": 92,
+              "cpu13": 90,
+              "cpu14": 93,
+              "cpu15": 88,
+              "cpu2": 90,
+              "cpu3": 89,
+              "cpu4": 92,
+              "cpu5": 87,
+              "cpu6": 91,
+              "cpu7": 90,
+              "cpu8": 91,
+              "cpu9": 90,
+              "tid1532344": 1,
+              "tid1532347": 66
+            },
+            "peak_cpu_pct": 65.9295689578624,
+            "peak_rss_kib": 10596,
+            "saturated": false
+          },
+          "round_trip": {
+            "p50_us": 163200,
+            "p95_us": 208800,
+            "p999_us": 345000,
+            "p99_us": 223900,
+            "samples": 93620
+          },
+          "schedule_lag": {
+            "p50_us": 903,
+            "p95_us": 18083,
+            "p999_us": 166900,
+            "p99_us": 96000,
+            "samples": 95495
+          },
+          "slow_reads": 0,
+          "verified": 1875,
+          "wire_bytes": 5991680,
+          "workers": 1
+        }
+      }
+    },
+    "generator2": {
+      "exit": 0,
+      "report": {
+        "burst": 1,
+        "bytes": 24,
+        "clients": 15000,
+        "hold_s": 10,
+        "hz": 5,
+        "index": 2,
+        "profile": "active",
+        "role": "generator",
+        "shards": 8,
+        "spacing_ms": 5,
+        "start_ms": 1798354406932,
+        "stats": {
+          "attempts": 1875,
+          "connect_and_join": {
+            "p50_us": 47300,
+            "p95_us": 346100,
+            "p999_us": 502800,
+            "p99_us": 426700,
+            "samples": 1875
+          },
+          "errors": {},
+          "joins": 1875,
+          "passed": true,
+          "reconnects": 0,
+          "rejections": 0,
+          "replies": 93611,
+          "resources": {
+            "linux_peak_pct": {
+              "cpu0": 88,
+              "cpu1": 87,
+              "cpu10": 90,
+              "cpu11": 90,
+              "cpu12": 92,
+              "cpu13": 90,
+              "cpu14": 93,
+              "cpu15": 88,
+              "cpu2": 90,
+              "cpu3": 89,
+              "cpu4": 92,
+              "cpu5": 87,
+              "cpu6": 91,
+              "cpu7": 90,
+              "cpu8": 91,
+              "cpu9": 90,
+              "tid1532345": 1,
+              "tid1532350": 68
+            },
+            "peak_cpu_pct": 66.0727308138252,
+            "peak_rss_kib": 10440,
+            "saturated": false
+          },
+          "round_trip": {
+            "p50_us": 163200,
+            "p95_us": 209000,
+            "p999_us": 343400,
+            "p99_us": 225100,
+            "samples": 93611
+          },
+          "schedule_lag": {
+            "p50_us": 922,
+            "p95_us": 18825,
+            "p999_us": 171600,
+            "p99_us": 96700,
+            "samples": 95486
+          },
+          "slow_reads": 0,
+          "verified": 1875,
+          "wire_bytes": 5991104,
+          "workers": 1
+        }
+      }
+    },
+    "generator3": {
+      "exit": 0,
+      "report": {
+        "burst": 1,
+        "bytes": 24,
+        "clients": 15000,
+        "hold_s": 10,
+        "hz": 5,
+        "index": 3,
+        "profile": "active",
+        "role": "generator",
+        "shards": 8,
+        "spacing_ms": 5,
+        "start_ms": 1798354406932,
+        "stats": {
+          "attempts": 1875,
+          "connect_and_join": {
+            "p50_us": 43900,
+            "p95_us": 341600,
+            "p999_us": 538500,
+            "p99_us": 434000,
+            "samples": 1875
+          },
+          "errors": {},
+          "joins": 1875,
+          "passed": true,
+          "reconnects": 0,
+          "rejections": 0,
+          "replies": 93606,
+          "resources": {
+            "linux_peak_pct": {
+              "cpu0": 88,
+              "cpu1": 87,
+              "cpu10": 90,
+              "cpu11": 90,
+              "cpu12": 92,
+              "cpu13": 90,
+              "cpu14": 92,
+              "cpu15": 88,
+              "cpu2": 90,
+              "cpu3": 89,
+              "cpu4": 91,
+              "cpu5": 87,
+              "cpu6": 91,
+              "cpu7": 90,
+              "cpu8": 91,
+              "cpu9": 90,
+              "tid1532346": 2,
+              "tid1532352": 65
+            },
+            "peak_cpu_pct": 66.00709754517774,
+            "peak_rss_kib": 10620,
+            "saturated": false
+          },
+          "round_trip": {
+            "p50_us": 163100,
+            "p95_us": 208700,
+            "p999_us": 358800,
+            "p99_us": 224200,
+            "samples": 93606
+          },
+          "schedule_lag": {
+            "p50_us": 896,
+            "p95_us": 18495,
+            "p999_us": 163600,
+            "p99_us": 94200,
+            "samples": 95481
+          },
+          "slow_reads": 0,
+          "verified": 1875,
+          "wire_bytes": 5990784,
+          "workers": 1
+        }
+      }
+    },
+    "generator4": {
+      "exit": 0,
+      "report": {
+        "burst": 1,
+        "bytes": 24,
+        "clients": 15000,
+        "hold_s": 10,
+        "hz": 5,
+        "index": 4,
+        "profile": "active",
+        "role": "generator",
+        "shards": 8,
+        "spacing_ms": 5,
+        "start_ms": 1798354406932,
+        "stats": {
+          "attempts": 1875,
+          "connect_and_join": {
+            "p50_us": 47000,
+            "p95_us": 343100,
+            "p999_us": 512600,
+            "p99_us": 441600,
+            "samples": 1875
+          },
+          "errors": {},
+          "joins": 1875,
+          "passed": true,
+          "reconnects": 0,
+          "rejections": 0,
+          "replies": 93614,
+          "resources": {
+            "linux_peak_pct": {
+              "cpu0": 88,
+              "cpu1": 87,
+              "cpu10": 90,
+              "cpu11": 90,
+              "cpu12": 92,
+              "cpu13": 90,
+              "cpu14": 93,
+              "cpu15": 88,
+              "cpu2": 90,
+              "cpu3": 89,
+              "cpu4": 92,
+              "cpu5": 87,
+              "cpu6": 91,
+              "cpu7": 90,
+              "cpu8": 91,
+              "cpu9": 90,
+              "tid1532349": 1,
+              "tid1532354": 66
+            },
+            "peak_cpu_pct": 67.81913795614355,
+            "peak_rss_kib": 10604,
+            "saturated": false
+          },
+          "round_trip": {
+            "p50_us": 163300,
+            "p95_us": 209200,
+            "p999_us": 364100,
+            "p99_us": 225700,
+            "samples": 93614
+          },
+          "schedule_lag": {
+            "p50_us": 912,
+            "p95_us": 19846,
+            "p999_us": 170900,
+            "p99_us": 107200,
+            "samples": 95489
+          },
+          "slow_reads": 0,
+          "verified": 1875,
+          "wire_bytes": 5991296,
+          "workers": 1
+        }
+      }
+    },
+    "generator5": {
+      "exit": 0,
+      "report": {
+        "burst": 1,
+        "bytes": 24,
+        "clients": 15000,
+        "hold_s": 10,
+        "hz": 5,
+        "index": 5,
+        "profile": "active",
+        "role": "generator",
+        "shards": 8,
+        "spacing_ms": 5,
+        "start_ms": 1798354406932,
+        "stats": {
+          "attempts": 1875,
+          "connect_and_join": {
+            "p50_us": 43400,
+            "p95_us": 337700,
+            "p999_us": 522400,
+            "p99_us": 436100,
+            "samples": 1875
+          },
+          "errors": {},
+          "joins": 1875,
+          "passed": true,
+          "reconnects": 0,
+          "rejections": 0,
+          "replies": 93635,
+          "resources": {
+            "linux_peak_pct": {
+              "cpu0": 88,
+              "cpu1": 87,
+              "cpu10": 90,
+              "cpu11": 90,
+              "cpu12": 92,
+              "cpu13": 90,
+              "cpu14": 92,
+              "cpu15": 88,
+              "cpu2": 90,
+              "cpu3": 89,
+              "cpu4": 91,
+              "cpu5": 87,
+              "cpu6": 91,
+              "cpu7": 90,
+              "cpu8": 91,
+              "cpu9": 91,
+              "tid1532351": 1,
+              "tid1532356": 69
+            },
+            "peak_cpu_pct": 70.06964565422838,
+            "peak_rss_kib": 10524,
+            "saturated": false
+          },
+          "round_trip": {
+            "p50_us": 163200,
+            "p95_us": 208700,
+            "p999_us": 354700,
+            "p99_us": 223800,
+            "samples": 93635
+          },
+          "schedule_lag": {
+            "p50_us": 902,
+            "p95_us": 18186,
+            "p999_us": 171900,
+            "p99_us": 95700,
+            "samples": 95510
+          },
+          "slow_reads": 0,
+          "verified": 1875,
+          "wire_bytes": 5992640,
+          "workers": 1
+        }
+      }
+    },
+    "generator6": {
+      "exit": 0,
+      "report": {
+        "burst": 1,
+        "bytes": 24,
+        "clients": 15000,
+        "hold_s": 10,
+        "hz": 5,
+        "index": 6,
+        "profile": "active",
+        "role": "generator",
+        "shards": 8,
+        "spacing_ms": 5,
+        "start_ms": 1798354406932,
+        "stats": {
+          "attempts": 1875,
+          "connect_and_join": {
+            "p50_us": 48800,
+            "p95_us": 348900,
+            "p999_us": 518400,
+            "p99_us": 432700,
+            "samples": 1875
+          },
+          "errors": {},
+          "joins": 1875,
+          "passed": true,
+          "reconnects": 0,
+          "rejections": 0,
+          "replies": 93605,
+          "resources": {
+            "linux_peak_pct": {
+              "cpu0": 88,
+              "cpu1": 87,
+              "cpu10": 90,
+              "cpu11": 90,
+              "cpu12": 92,
+              "cpu13": 90,
+              "cpu14": 92,
+              "cpu15": 88,
+              "cpu2": 90,
+              "cpu3": 89,
+              "cpu4": 91,
+              "cpu5": 87,
+              "cpu6": 91,
+              "cpu7": 90,
+              "cpu8": 91,
+              "cpu9": 91,
+              "tid1532353": 1,
+              "tid1532357": 68
+            },
+            "peak_cpu_pct": 69.00363421440316,
+            "peak_rss_kib": 10676,
+            "saturated": false
+          },
+          "round_trip": {
+            "p50_us": 163200,
+            "p95_us": 208800,
+            "p999_us": 339600,
+            "p99_us": 224800,
+            "samples": 93605
+          },
+          "schedule_lag": {
+            "p50_us": 876,
+            "p95_us": 18471,
+            "p999_us": 165600,
+            "p99_us": 93800,
+            "samples": 95480
+          },
+          "slow_reads": 0,
+          "verified": 1875,
+          "wire_bytes": 5990720,
+          "workers": 1
+        }
+      }
+    },
+    "generator7": {
+      "exit": 0,
+      "report": {
+        "burst": 1,
+        "bytes": 24,
+        "clients": 15000,
+        "hold_s": 10,
+        "hz": 5,
+        "index": 7,
+        "profile": "active",
+        "role": "generator",
+        "shards": 8,
+        "spacing_ms": 5,
+        "start_ms": 1798354406932,
+        "stats": {
+          "attempts": 1875,
+          "connect_and_join": {
+            "p50_us": 44000,
+            "p95_us": 338400,
+            "p999_us": 503300,
+            "p99_us": 426500,
+            "samples": 1875
+          },
+          "errors": {},
+          "joins": 1875,
+          "passed": true,
+          "reconnects": 0,
+          "rejections": 0,
+          "replies": 93617,
+          "resources": {
+            "linux_peak_pct": {
+              "cpu0": 88,
+              "cpu1": 87,
+              "cpu10": 90,
+              "cpu11": 90,
+              "cpu12": 92,
+              "cpu13": 90,
+              "cpu14": 92,
+              "cpu15": 88,
+              "cpu2": 90,
+              "cpu3": 89,
+              "cpu4": 91,
+              "cpu5": 87,
+              "cpu6": 91,
+              "cpu7": 90,
+              "cpu8": 91,
+              "cpu9": 91,
+              "tid1532355": 1,
+              "tid1532358": 67
+            },
+            "peak_cpu_pct": 67.01261579504958,
+            "peak_rss_kib": 10484,
+            "saturated": false
+          },
+          "round_trip": {
+            "p50_us": 163100,
+            "p95_us": 208600,
+            "p999_us": 360800,
+            "p99_us": 223800,
+            "samples": 93617
+          },
+          "schedule_lag": {
+            "p50_us": 932,
+            "p95_us": 18099,
+            "p999_us": 167200,
+            "p99_us": 101000,
+            "samples": 95492
+          },
+          "slow_reads": 0,
+          "verified": 1875,
+          "wire_bytes": 5991488,
+          "workers": 1
+        }
+      }
+    }
+  },
+  "logs": {
+    "server": "LoadLab listener ready\n",
+    "generator0": "",
+    "generator1": "",
+    "generator2": "",
+    "generator3": "",
+    "generator4": "",
+    "generator5": "",
+    "generator6": "",
+    "generator7": ""
+  },
+  "passed": true
+}

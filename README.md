@@ -142,16 +142,18 @@ A1 p99 improvement was inconclusive. Multicore scaling and per-session memory ta
 
 ## Roadmap
 
-All connection counts above 5,000 are experimental. The roadmap lists goals for future qualification. Stable 1.2 still needs compatibility, browser and soak checks.
+Comfort 1.3 is in development. The primary qualification target is 5,000 active connections. Experiments at 10,000–20,000 and overload research at 25,000 or more are optional. The long-term 50,000 objective carries no release gate.
+
+Comfort 1.2 is feature-frozen. The [RC.1 tests](docs/benchmarks/2026-12-26-rc1-loadlab-linux-x64.md) measured 5,000 simultaneous TCP loopback connections for 10–30 seconds. The separate [24-hour 5K loopback run](docs/benchmarks/2026-12-27-5k-soak.md) passed on e53e33f. Independent review remains open. Longer holds and larger cohorts are qualification goals. Production player capacity remains unmeasured.
 
 | Version | Milestone | Goals |
 | --- | --- | --- |
-| v1.2 | Stable Foundation | Fix bugs, harden security, strengthen anti-cheat and target 20,000 concurrent connections |
-| v1.3 | Performance Update | Optimize memory and the network engine, targeting 50,000 concurrent connections |
-| v1.4 | Distributed Architecture | Add clustering, sharding, load balancing and cross-server communication |
-| v1.5 | Developer Ecosystem | Expand the SDK, plugin API, CLI, debugging and observability tools |
+| v1.2 | Stable Foundation | Qualify 5,000 active loopback connections for 24 hours and verify recovery |
+| v1.3 | Spatial interest and replication | Qualify 5,000 active connections and optionally profile dense observer queries at 10,000 |
+| v1.4 | Scheduling | Target 15,000 connections and reduce multicore tail latency |
+| v1.5 | Networking | Target 20,000 connections on isolated Linux ARM64 |
 | v1.6 | Production & LTS | Improve reliability, deployment and backward compatibility, and pursue production certification |
-| v2.0 | Universal Game Framework | Unify native multiplayer and web games through WebAssembly, WebTransport and a shared game SDK |
+| v2.0 | Universal Game Framework | Evaluate distributed simulation at 30,000+ connections alongside the shared native and web SDK |
 | v2.5 | Distributed Game Engine | Support multi-region infrastructure, distributed simulation and elastic scaling |
 
 [HyperCore roadmap](docs/roadmap/COMFORT_1.2_ROADMAP.md) · [Progress ledger](docs/roadmap/PROGRESS.md) · [Release gates](docs/roadmap/RELEASE_GATES.md)

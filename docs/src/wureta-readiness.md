@@ -80,12 +80,12 @@ Verified on this branch (local evidence):
   evicted keys cannot re-execute.
 - Storage, integrity, engine lifecycle, property, and failure-injection suites pass.
 
+The [5,000-session loopback soak](benchmarks.md#comfort-12-soak) passed 24 continuous hours on e53e33f. The 20K Linux ARM64 experiment remains scheduled for 1.5.
+
 Open before Stable (not downstream-blocking for design, but blocking the release):
 
 - NEON confirmation that N-01 is closed (verdict upgrade is NEON's call).
-- 20K LoadLab split-process qualification on the isolated Linux ARM64 host
-  (macOS results are screening only; public claim stays at 5,000 connections).
-- 24h soak, cross-platform CI on this revision, `cargo deny`/`cargo audit` re-run,
+- Cross-platform CI on this revision, `cargo deny`/`cargo audit` re-run,
   reproducible artifacts + SBOM + checksums, and owner approval for push/merge/tag.
 
 ## Migration posture
