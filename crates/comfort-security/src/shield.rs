@@ -264,7 +264,7 @@ pub struct ShieldSnapshot {
     pub tracked_ips: usize,
     /// Active tracked subnet entries (`<= limiter_table_capacity`).
     pub tracked_subnets: usize,
-    /// Total requests admitted.
+    /// Successful pre-auth checks, including connection admission. This counts checks, not unique clients.
     pub admitted_total: u64,
     /// Total requests dropped by per-IP limiter.
     pub dropped_ip_rate: u64,
@@ -509,6 +509,8 @@ impl ShieldEngine {
     }
 
     /// Evaluates authenticated session traffic (survives pre-auth overload shedding so active players stay stable!).
+    /// The authenticated session ID alone owns the quota. IP changes (mobile roaming)
+    /// cannot reset it. Callers must authenticate the session before this check.
     pub fn check_authenticated_session(
         &self,
         session_id: SessionId,
@@ -527,7 +529,6 @@ impl ShieldEngine {
             g.dropped_session_rate += 1;
             return Err(ComfortError::rate_limited("session rate limit exceeded"));
         }
-        g.admitted_total += 1;
         Ok(())
     }
 

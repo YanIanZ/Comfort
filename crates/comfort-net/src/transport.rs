@@ -275,6 +275,11 @@ pub async fn spawn_tcp_listener_on(
                 () = shutdown.cancelled() => break,
                 accepted = listener.accept() => {
                     let Ok((stream, peer_addr)) = accepted else {
+                        // Bound retries on persistent listener failure.
+                        tokio::select! {
+                            () = shutdown.cancelled() => break,
+                            () = tokio::time::sleep(Duration::from_millis(50)) => (),
+                        }
                         continue;
                     };
                     let worker = if workers.is_empty() {

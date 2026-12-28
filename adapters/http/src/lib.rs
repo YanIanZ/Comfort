@@ -54,6 +54,22 @@ const MAX_PUBLIC_H2_STREAMS: u32 = 32;
 const MAX_ADMIN_H2_STREAMS: u32 = 4;
 const MAX_TLS_HANDSHAKES: usize = 64;
 
+// Keep resource exhaustion from turning persistent listener errors into a busy loop.
+// No worker is spawned until a socket is available.
+async fn accepted_or_delay<T>(
+    result: std::io::Result<T>,
+    shutdown: &mut ShutdownController,
+) -> Option<T> {
+    if let Ok(socket) = result {
+        return Some(socket);
+    }
+    tokio::select! {
+        () = shutdown.cancelled() => (),
+        () = tokio::time::sleep(Duration::from_millis(50)) => (),
+    }
+    None
+}
+
 fn http_builder(max_streams: u32, max_header_bytes: usize) -> AutoConnBuilder<TokioExecutor> {
     let mut builder = AutoConnBuilder::new(TokioExecutor::new());
     builder.http1().max_buf_size(max_header_bytes.max(8192));
@@ -458,7 +474,7 @@ pub async fn spawn_gateway_with_limits_and_origins(
                     break;
                 }
                 accepted = public_listener.accept() => {
-                    let Ok((stream, peer_addr)) = accepted else {
+                    let Some((stream, peer_addr)) = accepted_or_delay(accepted, &mut pub_shutdown).await else {
                         continue;
                     };
                     let _ = stream.set_nodelay(true);
@@ -581,7 +597,7 @@ pub async fn spawn_gateway_with_limits_and_origins(
                 biased;
                 () = adm_shutdown.cancelled() => break,
                 accepted = admin_listener.accept() => {
-                    let Ok((stream, _peer)) = accepted else {
+                    let Some((stream, _peer)) = accepted_or_delay(accepted, &mut adm_shutdown).await else {
                         continue;
                     };
                     let Ok(permit) = Arc::clone(&adm_permits).try_acquire_owned() else {
@@ -1361,6 +1377,27 @@ mod tests {
     use tokio_rustls::TlsConnector;
 
     use super::*;
+
+    #[tokio::test]
+    async fn persistent_accept_failure_yields_and_shutdown_interrupts_delay() {
+        let mut shutdown = ShutdownController::new();
+        let trigger = shutdown.clone();
+        let mut delay = std::pin::pin!(accepted_or_delay::<()>(
+            Err(std::io::Error::other("accept failed")),
+            &mut shutdown
+        ));
+        tokio::select! {
+            biased;
+            _ = &mut delay => panic!("retry without yielding"),
+            () = std::future::ready(()) => (),
+        }
+        trigger.trigger();
+        tokio::select! {
+            biased;
+            result = &mut delay => assert!(result.is_none()),
+            () = std::future::ready(()) => panic!("shutdown blocked"),
+        }
+    }
 
     #[test]
     fn websocket_origin_headers_fail_closed() {
