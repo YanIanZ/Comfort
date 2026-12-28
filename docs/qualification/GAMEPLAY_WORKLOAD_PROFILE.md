@@ -27,28 +27,27 @@ the RC.1 and split-process trials.
 
 ## Traffic mix
 
-| Operation | Rate (per session) | Payload | Validation |
-|---|---|---|---|
-| Movement | 2.5 Hz average (segment-weighted) | 24 B | Integrity speed check |
-| Chat | 0.1 Hz average (social segment) | 64-256 B | Cooldown, content bounds |
-| Inventory query | 0.03 Hz (traders) | 32 B | Bounded response |
-| Inventory transfer | 0.02 Hz (traders) | 48 B | Conservation, reach, cooldown |
-| Economy transfer | 0.01 Hz (traders) | 48 B | Double-entry ledger, idempotency |
-| World transition | 1/300 s (explorers) | 32 B | World capacity, spawn validation |
-| Echo/heartbeat | 0.2 Hz (all) | 24 B | Round-trip measurement |
+Reproduce the proposed schedule with
+`cargo run --locked -p comfort-loadlab --bin loadlab-profile`.
+This offline calculator staggers events over 6,000 ticks at 20 Hz.
+It uses three queries per two inventory transfers, a heartbeat every five
+seconds for non-idle clients and only one heartbeat per 30 seconds for idle
+clients. These choices await workload approval.
 
-## Aggregate offered load (5,000 sessions)
+| Operation | Frames per 300 s | Mean frames/s | Planned payload | Validation |
+|---|---:|---:|---|---|
+| Movement | 4,200,000 | 14,000 | 24–256 B | Integrity speed check |
+| Chat | 150,000 | 500 | 64–256 B | Cooldown and content bounds |
+| Inventory query | 27,000 | 90 | 32 B | Bounded response |
+| Inventory transfer | 18,000 | 60 | 48 B | Conservation, reach and cooldown |
+| Economy transfer | 22,500 | 75 | 48 B | Ledger and idempotency |
+| World transition | 500 | 1⅔ | 32 B | Capacity and spawn checks |
+| Heartbeat | 287,500 | 958⅓ | 24 B | Round-trip measurement |
+| Total | 4,705,500 | 15,685 | | |
 
-| Metric | Value |
-|---|---|
-| Movement frames/s | 12,500 |
-| Chat messages/s | 100 |
-| Inventory operations/s | 37 |
-| Economy transfers/s | 19 |
-| World transitions/s | 17 |
-| Heartbeats/s | 1,000 |
-| Total frames/s | ~13,700 |
-| Application bandwidth | ~0.5-1.5 Mbps |
+The peak is 787 scheduled frames per tick. The calculator excludes transport,
+authentication, routing, churn and failures. Measure actual active clients,
+bandwidth and completed operations separately in the live trial.
 
 ## Connection churn and reconnection
 

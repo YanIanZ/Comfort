@@ -30,7 +30,7 @@ release build, and the documented 5K workload.
 | vCPU | 4 dedicated | Measured 4-vCPU trial passed 5K with 150% CPU; limited headroom |
 | RAM | 8 GiB | Server 27 MiB + OS + generators; 4x headroom on server RSS |
 | Storage | 40 GB SSD | WAL + compaction working space + logs |
-| Network | 1 Gbps, loopback or LAN | 5K x 24 B x 5 Hz x 2 (echo) ~ 1.2 Mbps application traffic; protocol overhead dominates |
+| Network | 1 Gbps, loopback or LAN | 5K x 24 B x 5 Hz x 2 (echo) = 1.2 MB/s (9.6 Mbit/s) before framing and transport overhead |
 | File descriptors | 8,192 (soft) | 5K sockets + headroom |
 
 ### Recommended (production target)

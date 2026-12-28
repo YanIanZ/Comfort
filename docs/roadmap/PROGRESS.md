@@ -4,6 +4,9 @@ See the [1.3 local gate record](COMFORT_1.3_GATES.md) and [dependency review](..
 
 ## 1.3 development, 2026-12-28
 
+- Added an offline 5K workload calculator and a 5,000-transfer WAL recovery
+  test. Live mixed qualification still needs a measured key retention budget.
+
 The gameplay decoder now rejects noncanonical flags and oversized messages. See [wire migration and fuzz evidence](../audits/COMFORT_1.3_SECURITY.md).
 
 PR #46 includes WAL compaction hardening. The primary qualification workload is 5,000 active clients. Larger runs are optional, including the 50,000-client research objective. The shared-host 1.2 soak passed. Independent review and remaining release checks stay open.
