@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### 1.3 development
+
+- Consume the owned datagram buffer during frame decode and release empty payloads.
+- Count successful pre-auth checks in Shield admission metrics. Authenticated messages no longer increase this counter.
+- Pause 50 ms after failed HTTP, admin and gameplay TCP accepts. Shutdown can interrupt this wait.
+- Exercise repeated WAL compaction at the spent-key limit, session roaming and both ENet challenge drain paths.
+
 ### Fixed
 
 - Restore the `comfort-bench` default for `cargo run -p comfort-benches` so the

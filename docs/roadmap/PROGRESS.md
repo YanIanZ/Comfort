@@ -187,3 +187,10 @@ integration constraints and open qualification work.
 128, 1,024 and 4,096 pending TCP connections with 5,000 paced joins or
 500 simultaneous starts. Larger backlogs showed no join advantage.
 The security branch retains the original listener.
+
+## 1.3 development · 2026-12-27
+
+Local patch rehearsal from 1792ba9 covers datagram ownership, listener
+retry pacing, Shield accounting and repeated WAL recovery. See
+[development gates](../roadmap/COMFORT_1.3_GATES.md).
+Hosted qualification and release approval remain open. No version bump.

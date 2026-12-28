@@ -5,12 +5,23 @@ use comfort_engine::ComfortEngine;
 
 #[test]
 fn parallel_stepping_is_identical_across_world_insertion_orders() {
+    check_world_order(6);
+}
+
+#[test]
+fn stepping_preserves_input_order_across_worker_chunks() {
+    // The scheduler selects a second worker only above 32 worlds and
+    // when the host has at least two CPUs. Serial fallback must agree.
+    check_world_order(33);
+}
+
+fn check_world_order(world_count: usize) {
     // Two engines with the same worlds inserted in different orders must produce
     // identical movement results and events for the same batch.
     let mut a = ComfortEngine::new(ComfortConfig::default()).expect("engine a");
     let mut b = ComfortEngine::new(ComfortConfig::default()).expect("engine b");
 
-    let ids: Vec<WorldId> = (0..6)
+    let ids: Vec<WorldId> = (0..world_count)
         .map(|i| WorldId::parse(format!("WORLD_{i}")).expect("wid"))
         .collect();
     // Insert in different orders to exercise HashMap ordering differences.
@@ -22,7 +33,7 @@ fn parallel_stepping_is_identical_across_world_insertion_orders() {
     let mut pids_a = Vec::new();
     let mut pids_b = Vec::new();
     for i in 0..48u64 {
-        let wid = ids[(i % 6) as usize].clone();
+        let wid = ids[i as usize % world_count].clone();
         let x = 3.0 + ((i % 8) as f32) * 1.5;
         let y = 3.0 + ((i / 8) as f32) * 1.2;
         pids_a.push(
@@ -64,7 +75,11 @@ fn parallel_stepping_is_identical_across_world_insertion_orders() {
         .step_worlds_parallel(&batch_b)
         .expect("parallel b");
 
+    assert_eq!(res_a.len(), batch.len());
     assert_eq!(res_a.len(), res_b.len());
+    for (result, command) in res_a.iter().zip(&batch) {
+        assert_eq!(result.0, command.0, "caller order must survive chunking");
+    }
     for ((pa, ba, ha), (pb, bb, hb)) in res_a.iter().zip(res_b.iter()) {
         let pos = pids_a.iter().position(|&p| p == *pa).expect("pid a");
         assert_eq!(pids_b[pos], *pb, "player identity must match");

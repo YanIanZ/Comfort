@@ -32,6 +32,46 @@ mod tests {
     use super::*;
 
     #[test]
+    fn owned_datagram_rejects_invalid_batches_and_length_mismatches() {
+        let codec = FrameCodec::new(512);
+        let batch = |body: &[u8]| {
+            let mut wire = BytesMut::new();
+            codec
+                .encode(
+                    &WireFrame::new(0, Bytes::copy_from_slice(body)).unwrap(),
+                    &mut wire,
+                )
+                .unwrap();
+            wire[3] = CHANNEL_BATCH_FLAG;
+            wire
+        };
+        for body in [&[][..], &[0, 0], &[0, 0, 1], &[CHANNEL_BATCH_FLAG, 0, 0]] {
+            assert!(codec.decode_datagram(batch(body).freeze()).is_err());
+        }
+        let packet = batch(&[0; 3 * 64]);
+        assert_eq!(
+            codec
+                .decode_datagram(packet.clone().freeze())
+                .unwrap()
+                .len(),
+            64
+        );
+        assert_eq!(
+            codec
+                .decode_datagram(batch(&[0; 3 * 65]).freeze())
+                .unwrap_err()
+                .code(),
+            "limit_exceeded"
+        );
+        let mut short = packet.clone();
+        short.truncate(short.len() - 1);
+        assert!(codec.decode_datagram(short.freeze()).is_err());
+        let mut long = packet;
+        long.extend_from_slice(&[0]);
+        assert!(codec.decode_datagram(long.freeze()).is_err());
+    }
+
+    #[test]
     fn datagram_preserves_shared_input_and_releases_empty_buffers() {
         let codec = FrameCodec::new(32);
         for body in [b"".as_slice(), b"move"] {
@@ -143,6 +183,34 @@ mod tests {
         assert_eq!(batch[0].session_id, noisy_id);
         assert_eq!(batch[1].session_id, noisy_id);
         assert_eq!(batch[2].session_id, quiet_id);
+    }
+
+    #[test]
+    fn one_frame_ticks_rotate_across_continuously_ready_sessions() {
+        // The tick budget is smaller than the per-session quantum. Every
+        // peer remains ready, so fairness depends on preserving the cursor.
+        let mut table = ConnectionTable::new(3, 3, 2, 4, 1000);
+        let peers = [4000, 4001, 4002].map(|port| {
+            table
+                .admit(([127, 0, 0, 1], port).into(), 100)
+                .expect("admit peer")
+        });
+        let frame = |sequence| WireFrame::new(0, Bytes::from(vec![sequence])).unwrap();
+        for peer in peers {
+            table.push_inbound(peer, frame(0), 100).unwrap();
+            table.push_inbound(peer, frame(1), 100).unwrap();
+        }
+
+        let mut scratch = Vec::with_capacity(1);
+        for sequence in 0..16 {
+            for peer in peers {
+                table.poll_fair_inbound_into(&mut scratch, 1);
+                assert_eq!(scratch.len(), 1);
+                assert_eq!(scratch[0].session_id, peer);
+                assert_eq!(scratch[0].frame.payload.as_ref(), &[sequence]);
+                table.push_inbound(peer, frame(sequence + 2), 100).unwrap();
+            }
+        }
     }
 
     #[test]
