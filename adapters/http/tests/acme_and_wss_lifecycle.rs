@@ -1101,7 +1101,8 @@ ws_allowed_origins = ["https://client.example"]"#,
         let request = format!(
             "GET /ws HTTP/1.1\r\nHost: localhost\r\nOrigin: {origin}\r\n\
              Connection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\n\
-             Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"
+             Sec-WebSocket-Key: {}\r\n\r\n",
+            STANDARD.encode(b"the sample nonce"),
         );
         let response = tokio::time::timeout(Duration::from_secs(5), async {
             let mut stream = tokio::net::TcpStream::connect(gateway.public_addr)
