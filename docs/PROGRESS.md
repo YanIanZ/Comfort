@@ -20,14 +20,22 @@ Added bounded ENet challenge fuzz coverage across sender changes, drains and clo
 
 Reproduced sibling file loss during WAL compaction on abe99b0. The local follow-up uses exclusive creation and retains the original handle during rename. See the [security review](audits/COMFORT_1.3_SECURITY.md). Windows replacement and power-loss behavior still need verification.
 
-**Release held at 1.2.0-rc.1**. No public change authorized.
+**Release held at 1.2.0-rc.1** pending [release gates](roadmap/RELEASE_GATES.md).
+
+## 5K qualification, 2026-12-27
+
+[ADR 0008](adr/0008-qualification-scope.md) freezes features and sets a 5,000
+session loopback target for 1.2. The [Linux preflights](benchmarks/2026-12-27-5k-soak.md)
+passed with and without 250 reconnects. The separate 24-hour hold passed on 28 December with 5,000 active
+sessions, 11.440 ms tick p99, zero reported drops and 301 ms recovery.
+All sessions and players were released.
 
 ## PR #32 review, 2026-12-27
 
-The [CI run for 588fa26](https://github.com/YanIanZ/Comfort/actions/runs/52068310412)
-passed the four platform suites. Cargo could not select a binary for the release
-benchmark. The local fix sets `default-run` in the benchmark package. A fresh
-remote run is required after publication.
+[CI at 588fa26](https://github.com/YanIanZ/Comfort/actions/runs/52068310412)
+failed to select a release benchmark. The package now sets `default-run`.
+[CI at e53e33f](https://github.com/YanIanZ/Comfort/actions/runs/52078225488)
+passed all four platforms and the benchmark.
 
 The CLI test previously redirected only `CARGO_TARGET_DIR`. A global Cargo
 `build-dir` keyed by workspace path left separate caches behind for each
@@ -82,7 +90,7 @@ Reviewed all workspace members, feature wiring, deployment limits, protocols, au
 
 The 18 [backlog trials](benchmarks/2026-12-27-backlog.md) establish a scheduling constraint. With 5 ms spacing the last start is at 4,999 × 5 ms = 24,995 ms. This accounts for almost all of 25,064–25,068 ms. The 500 simultaneous cohort is a different workload. Neither establishes the cause of failed x86_64 trials.
 
-## Qualification contract before split trials
+## Experimental 1.5 qualification contract for 20K
 
 Linux ARM64 isolated loopback, default Shield token rates and 16 connections/IP, eight sockets per source, 128 listen backlog, 20 Hz ticks. Test 1K, 5K, 10K, 15K and 20K with 25K overload. Five requests/s per participant, including gameplay, with 24–256 byte payloads. Use a separate ramp and at least five seconds of full-cohort active traffic. A short screening pass requires the full authenticated cohort, at least 95% of scheduled replies, zero unexpected errors or drops, tick p99 below 40 ms and each I/O operation within 750 ms. Record stress scenarios separately. An idle connection or a rejected action is never a successful move. Longer holds, deployment budgets and the full release matrix remain independent gates.
 

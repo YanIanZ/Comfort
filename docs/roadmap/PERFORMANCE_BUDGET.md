@@ -12,9 +12,10 @@ Baseline: docs/benchmarks/2026-12-25-baseline-1.1.1.md (commit e3d2db5, Apple M2
 | Shield throughput | 36.8M checks/s single run (37.1-44.7M warm historical) | >= 40M warm | 6+ warm trials |
 | FrameCodec | 40.1M fps single run (18.3-50.4M historical) | >= 48M fps | 6+ trials |
 | Minimal binary | 487,856 B | <= 500,000 B | release-minimal stripped |
-| LoadLab 5k tick p99 | 5.82 ms historical | <= 5.5 ms | full LoadLab run |
-| LoadLab 10k | unqualified | experimental tier, report all results | B2 |
-| LoadLab 20k | unqualified | experimental research target | v1.2 roadmap |
+| LoadLab 5k tick p99 | 5.82 ms historical | < 40 ms for the split-process soak, <= 5.5 ms research target | 24h at 5 Hz per connection |
+| LoadLab 10k | experimental | dense interest queries and replication | v1.3 |
+| LoadLab 15k | experimental | scheduler and multicore tail latency | v1.4 |
+| LoadLab 20k | unqualified | isolated Linux ARM64 | v1.5 |
 
 Rules:
 - Never cherry-pick trials. Report every trial; aggregates use median.

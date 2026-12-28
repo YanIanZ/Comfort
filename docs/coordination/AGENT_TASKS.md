@@ -13,6 +13,7 @@ separate gate (`docs/roadmap/RELEASE_GATES.md`).
 | Performance (Carbon 4) | Carbon 4 | 20K LoadLab split-process qualification, opus reactor benchmarks | Partial (macOS host cannot produce the required Linux ARM64 evidence) |
 | Security audit | NEON | Independent component review, N-01 blocker verdict | Delivered (N-01 fixed, awaiting NEON confirmation) |
 | Quality / tooling | DEEPSEEK 1214 | Property/lifecycle/failure-injection tests, fuzz targets, dev tooling | Delivered (`docs/audits/DEEPSEEK_QUALITY_REPORT.md`) |
+| Production prep | ASTRA 6.3 (orchestration) | 5K production plan, hardware profile, deployment/ops runbooks, qualification criteria | Delivered (docs/production/, docs/qualification/) |
 
 ## Current work items
 
@@ -20,16 +21,24 @@ separate gate (`docs/roadmap/RELEASE_GATES.md`).
 |---|---|---|---|---|
 | W-01 | Fix NEON N-01 (idempotency-cache eviction double-credit) + regression test | Principal | Done | `773fca7`, `ac7bd7d`; `crates/comfort-storage/tests/idempotency_eviction.rs` 4/4 pass; disposition note in `docs/audits/NEON_RELEASE_VERDICT.md` §5 |
 | W-02 | NEON verdict confirmation (N-01 closed → APPROVED WITH DOCUMENTED LIMITATIONS) | NEON | Blocked on NEON | `docs/audits/NEON_RELEASE_VERDICT.md` §4 step 4 |
-| W-03 | 20K LoadLab qualification on isolated Linux ARM64 host | Carbon 4 | Open | `docs/PROGRESS.md` qualification contract; needs the Linux guest (macOS loopback results are screening only) |
+| W-03 | 20K isolated Linux ARM64 experiment | Carbon 4 | Deferred to 1.5 | [ADR 0008](../adr/0008-qualification-scope.md) |
 | W-04 | Wureta readiness report + downstream integration example | Principal | Done | `docs/src/wureta-readiness.md`; example compile-verified against the SDK (`cargo build` + run, exit 0) |
 | W-05 | Coordination ledger (`AGENT_TASKS.md`, `INTEGRATION_STATUS.md`) | Principal | Done (this file + sibling) | `docs/coordination/` |
-| W-06 | 24h soak on representative workload | Principal | Blocked (host) | Two attempts on the shared macOS host both lost to host contention: #1 failed at elapsed_s=960 (`[overloaded] client activity gap`, 750ms IO deadline exceeded once); #2 (PID 87873, launched 2026-12-27 ~08:48) was gone by 12:12 with no captured output — pass/fail metrics never recorded. Comfort-side signals were clean both times (tick p99 well under 40ms, zero drops, zero admission rejections). Host is unsuitable: load avg 10–13 during 09:00–09:12 while `release-qualify` built concurrently, ~9–10 again 11:00–11:08 and 11:28–11:29, swap pressure 1348MB/2048MB. Re-run only on a quiet/dedicated host; not a Comfort defect. |
-| W-07 | Cross-platform CI evidence on this revision | Owner | Open (S-07) | [PR #32 CI](https://github.com/YanIanZ/Comfort/actions/runs/52068310412) passed Linux x64, Linux ARM64, macOS and Windows at `588fa26`. The release benchmark failed binary selection. Rerun the full gate after the local fix lands. |
+| W-06 | 5K Linux loopback soak | Principal | Passed on e53e33f | [Preflight and run record](../benchmarks/2026-12-27-5k-soak.md). Neither previous macOS attempt completed. |
+| W-07 | Cross-platform CI evidence | Owner | Passed at `e53e33f` | [PR #32 CI](https://github.com/YanIanZ/Comfort/actions/runs/52078225488) includes all four platforms and the release benchmark. Verify again if the candidate changes. S-07 branch policy remains separate. |
 | W-08 | Non-blocking NEON findings N-02..N-06 | Next cycle | Open | `docs/audits/NEON_RELEASE_VERDICT.md` §2 |
+| W-09 | 5K production preparation documents | ASTRA 6.3 | Done | `docs/production/` (8 documents) + `docs/qualification/` (5 documents); docs gate PASS (59 files); readiness verdict NOT READY pending B-01..B-07 |
+| W-10 | Implement and validate the 5K gameplay workload mix | FABLE + DEEPSEEK | Open | `docs/qualification/GAMEPLAY_WORKLOAD_PROFILE.md`; replaces movement+echo-only synthetic profile |
+| W-11 | Provision the production host and execute the deployment runbook | SOL | Open | `docs/production/DEPLOYMENT_ARCHITECTURE.md`, `docs/production/HARDWARE_REQUIREMENTS.md` |
+
+## Qualification update, 2026-12-28
+
+The 1.2 Linux loopback run passed at e53e33f. Dedicated hardware and
+representative gameplay remain open. See [ADR 0008](../adr/0008-qualification-scope.md).
 
 ## Working agreements
 
-- [PR #32](https://github.com/YanIanZ/Comfort/pull/32) targets `main` from `perf/opus-reactor-engine`. The local follow-up on `perf/opus-tail-latency` shares its base at `588fa26`.
+- [PR #32](https://github.com/YanIanZ/Comfort/pull/32) targets `main` from `perf/opus-reactor-engine`. The soak uses `e53e33f`.
 - Every behavior change updates `CHANGELOG.md` and `docs/PROGRESS.md`; security-relevant
   changes carry a threat-model note in the commit message.
 - Commit discipline: compact-then-fmt; `cargo fmt --all -- --check` and

@@ -1,8 +1,8 @@
 # Current roadmap and historical milestones
 
-The [framework roadmap](https://github.com/YanIanZ/Comfort/blob/main/README.md#roadmap) sets connection targets of 20,000 for v1.2 and 50,000 for v1.3. The [RC.1 TCP loopback tests](benchmarks.md#rc1-tcp-loopback-trials) passed 5,000 concurrent connections across all three configurations. Larger counts remain experimental.
+Comfort 1.2 passed the [24-hour 5K loopback test](benchmarks.md#comfort-12-soak) on e53e33f. The [roadmap](https://github.com/YanIanZ/Comfort/blob/main/README.md#roadmap) targets 10K, 15K and 20K in versions 1.3, 1.4 and 1.5 respectively. The [RC.1 TCP loopback tests](benchmarks.md#rc1-tcp-loopback-trials) passed 5,000 concurrent connections across all three configurations. Larger counts remain experimental.
 
-The 1.2.0-rc.1 workspace records A1–A5, B1–B2 and RC.1 as implemented. RC.1 artifacts were verified on the tagged revision; follow-up compatibility, browser/device, soak and stable release gates remain pending. See the [HyperCore roadmap](https://github.com/YanIanZ/Comfort/blob/main/docs/roadmap/COMFORT_1.2_ROADMAP.md) and [progress ledger](https://github.com/YanIanZ/Comfort/blob/main/docs/roadmap/PROGRESS.md).
+The 1.2.0-rc.1 workspace records A1–A5, B1–B2 and RC.1 as implemented. RC.1 artifacts were verified on the tagged revision; follow-up compatibility, browser/device and stable release gates remain pending. See the [HyperCore roadmap](https://github.com/YanIanZ/Comfort/blob/main/docs/roadmap/COMFORT_1.2_ROADMAP.md) and [progress ledger](https://github.com/YanIanZ/Comfort/blob/main/docs/roadmap/PROGRESS.md).
 
 The [software design document](SDD.md#web-preview-regression-coverage) records the WebSocket handshake and session isolation tests. See the [LoadLab results](benchmarks.md#rc1-tcp-loopback-trials) for per-tier limits on Linux x86_64.
 

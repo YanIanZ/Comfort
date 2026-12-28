@@ -14,11 +14,12 @@ Local WAL compaction hardening follows draft #46. The primary qualification work
 selection, checks spatial observer ordering and fixes receipt replay after
 compaction. See the [engineering ledger](../PROGRESS.md) for the key budget,
 local test results and the remaining qualification work. The release stays
-at RC.1 pending independent review and representative soak evidence.
+at RC.1 pending independent review and remaining release gates. The
+[24-hour 5K loopback hold](../benchmarks/2026-12-27-5k-soak.md) passed on e53e33f.
 
 ## Current connection benchmark
 
-The [RC.1 Linux report](../benchmarks/2026-12-26-rc1-loadlab-linux-x64.md) supports a public benchmark of 5,000 simultaneous TCP loopback connections in 10–30 second trials. The [27 December x86_64 VPS baseline](../benchmarks/2026-12-27-x86_64-vps-baseline.md) holds 20,000 authenticated, traffic-active sessions for 10 seconds with zero errors and holds 25,000 as an overload experiment on a shared 16-vCPU host. The [current roadmap](../../README.md#roadmap) sets goals of 20,000 for v1.2 and 50,000 for v1.3 and supersedes earlier milestone projections below.
+The [RC.1 Linux report](../benchmarks/2026-12-26-rc1-loadlab-linux-x64.md) supports a public benchmark of 5,000 simultaneous TCP loopback connections in 10–30 second trials. The [split-process screens](../benchmarks/2026-12-27-split-process-vps.md) missed the traffic target at 20K and 25K. The [current roadmap](../../README.md#roadmap) prioritizes the [24-hour 5K trial](../benchmarks/2026-12-27-5k-soak.md) for 1.2. Larger tiers are experiments for later releases.
 
 ## Comfort 1.2 gameplay integrity
 
