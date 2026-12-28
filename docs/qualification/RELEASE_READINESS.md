@@ -1,7 +1,7 @@
 # Comfort 1.2.0 Stable Release Readiness
 
 Status: PREPARATION (not ready). This document tracks the release decision.
-Updated as gates close.
+Reviewed 2026-12-28. Evidence from 1.3 development is tracked separately from RC.1.
 
 ## Verdict: NOT READY
 
@@ -15,24 +15,38 @@ close.
 |---|---|---|---|
 | Correctness | GREEN | workspace tests, fmt, clippy, doc tests, rustdoc, `cargo deny`, minimal profile clean at `main` 1792ba9 | C-01..C-10 |
 | Performance | AMBER | Shared-host 24h loopback passed on e53e33f. Dedicated gameplay qualification remains open. | P-01..P-09 |
-| Security | AMBER | N-01 fixed and merged; NEON re-auditing on `main`, confirmation pending; N-02..N-06 non-blocking | S-01..S-09 |
+| Security | AMBER | N-01 fixed and merged; independent confirmation pending; N-02..N-06 non-blocking | S-01..S-09 |
 | Data integrity | AMBER | N-01 remediated with regression tests; failure drills not run at scale | D-01..D-05 |
 | Operational readiness | RED | No production deployment; runbooks are preparation documents | O-01..O-09 |
 | Documentation | GREEN | Production and qualification documents complete (this set) | DOC-01..DOC-05 |
 | Independent review | AMBER | NEON verdict: CHANGES REQUIRED pending re-audit of `main`; N-01 fix merged | R-01 |
-| Owner approval | GREEN | Owner approved PR #32 merge (merged as 1792ba9); tag/release approval still separate | R-02 |
+| Owner approval | AMBER | Owner approved PR #32 merge (merged as 1792ba9); tag/release approval still separate | R-02 |
 
 ## Release blockers (must close)
 
 | ID | Blocker | Owner | Status |
 |---|---|---|---|
-| B-01 | NEON confirmation of N-01 closure | NEON | In progress (re-audit on `main`) |
+| B-01 | NEON confirmation of N-01 closure | NEON | Awaiting independent confirmation |
 | B-02 | 24h 5K soak on dedicated host | CARBON | Open. Shared-host evidence recorded separately. |
-| B-03 | Cross-platform CI on final candidate | Owner | Passed at e53e33f (27/27 checks on PR #32) |
-| B-04 | Reproducible artifacts + SBOM + checksums | SOL | Pending |
+| B-03 | Cross-platform CI on final candidate | Owner | Passed at e53e33f. Repeat for final candidate. |
+| B-04 | Reproducible artifacts + SBOM + checksums | SOL | Repeat on final candidate |
 | B-05 | Production infrastructure provisioned | SOL | Pending |
-| B-06 | Representative gameplay workload implemented and validated | FABLE + DEEPSEEK | Pending |
-| B-07 | Storage failure injection + recovery at scale | SOL | Pending |
+| B-06 | Representative gameplay workload implemented and validated | FABLE + DEEPSEEK | Offline schedule only. Live mixed workload pending. |
+| B-07 | Storage failure injection + recovery at scale | SOL | Local recovery drill only. Scale and seven days of backup evidence pending. |
+
+## Development evidence
+
+[CI](https://github.com/YanIanZ/Comfort/actions/runs/52301674403) and
+[security checks](https://github.com/YanIanZ/Comfort/actions/runs/52301674312)
+passed on d0cd4c0. The [rehearsal](https://github.com/YanIanZ/Comfort/actions/runs/52298828125)
+on 5276319 reproduced 16 checksums and eight SBOMs.
+
+Run `cargo test --locked -p comfort-storage --test loaded_restore -- --nocapture`
+to interrupt a child writer after 128–256 transfers, retry through 5,000,
+compact offline and replay all receipts from a copy. This checks duplicate
+debits after process loss on two accounts. Power loss, multi-client contention
+and the [daily key budget](../production/RESOURCE_BUDGET.md#wal-key-capacity)
+remain outside this test.
 
 ## Non-blocking debt (next cycle)
 

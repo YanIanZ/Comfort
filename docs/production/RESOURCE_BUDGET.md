@@ -20,8 +20,7 @@ Estimates are labeled.
 - Memory: 5.5-6.8 KiB/session (in-process measurement, includes generator;
   server-only split-process RSS of 27.1 MiB / 5,000 = 5.4 KiB/session).
 - Application bandwidth: 24 B x 5 Hz x 2 (request + echo) = 240 B/s/session
-  = 1.2 Mbps for 5K. Protocol overhead (frame headers, TCP, TLS) dominates;
-  **estimate** 10-30 Mbps aggregate at 5K.
+  = 1.2 MB/s or 9.6 Mbit/s for 5K before framing and transport overhead.
 - File descriptors: 1 per session (socket) + listener + WAL + logs.
 
 ## Load generator budget
@@ -49,9 +48,19 @@ Total: 100 GB volume (recommended), 250 GB (headroom).
 
 | Item | Estimate |
 |---|---|
-| Application traffic (5K x 5 Hz x 24 B x 2) | 1.2 Mbps |
-| Protocol overhead (headers, TCP/IP, TLS) | 10-30 Mbps aggregate |
+| Application traffic (5K x 5 Hz x 24 B x 2) | 9.6 Mbit/s |
+| Protocol overhead (headers, TCP/IP, TLS) | measure on wire |
 | Connection churn (reconnect storm) | burst; bounded by admission control |
+
+## WAL key capacity
+
+At 75 successful economy transfers/s with unique keys, the proposed mixed
+profile needs 6,480,000 keys per day. An empty default WAL reaches its
+1,048,576-key lifetime limit in about 3 h 53 min at that rate. Other writes
+can shorten the interval. Compaction retains spent keys to prevent replay.
+Before qualification, budget for retained keys, measure RSS and restart time,
+and track remaining capacity and rejected writes. Avoid deleting spent keys
+or disabling limits. Movement-only trials do not exercise this constraint.
 
 ## CPU allocation
 

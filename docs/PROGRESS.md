@@ -2,6 +2,9 @@
 
 ## 1.3 development · 2026-12-28
 
+- Added an offline 5K workload calculator and a 5,000-transfer WAL recovery
+  test. Live mixed qualification still needs a measured key retention budget.
+
 [Windows on 3abea56](https://github.com/YanIanZ/Comfort/actions/runs/52298740616/job/161741432973)
 rejected UDP binds on TCP-selected ports with WSAEACCES. The shared-hub
 fixture now reserves both sockets before connecting, retries at most 16
