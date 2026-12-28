@@ -246,7 +246,14 @@ impl FrameCodec {
                 "datagram length mismatch against declared frame length",
             ));
         }
-        let payload = datagram.slice(FRAME_HEADER_LEN..);
+        // Consume the owned handle without cloning it into shared storage.
+        // Empty frames must not retain the packet's backing allocation.
+        let mut payload = datagram;
+        if payload_len == 0 {
+            payload = Bytes::new();
+        } else {
+            payload.advance(FRAME_HEADER_LEN);
+        }
         Self::unpack_payload(raw_channel, payload)
     }
 

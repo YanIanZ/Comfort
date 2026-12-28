@@ -40,3 +40,12 @@ separate gate (`docs/roadmap/RELEASE_GATES.md`).
 - The 20K objective is not "achieved" until Carbon 4 produces reproducible Linux ARM64
   evidence; do not relax the 5,000-connection public claim in the meantime.
 - Owner (YanIanZ) approval is required before any public push, merge, or deployment.
+- QA · test/v1.3-qualification · independent WAL replay and split LoadLab smoke in progress on 1792ba9.
+- 1.3 security audit in progress on security/v1.3-shield. Counters are in Shield and challenge logic is in adapters/enet. Storage regression running.
+
+## 1.3 local tracks from 1792ba9
+- Lead engineering/v1.3 owns gates, integration rehearsal and release documentation.
+- Performance perf/v1.3-profiling owns baseline, protocol and measurement.
+- Security security/v1.3-shield owns NEON review and gateway.
+- QA test/v1.3-qualification owns independent WAL and LoadLab checks.
+- Append evidence below. No publication or merge authorized.
