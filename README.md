@@ -6,13 +6,13 @@
 
 A lightweight, modular multiplayer game server framework powered by Rust.
 
-[![Version](https://img.shields.io/badge/version-1.2.0--rc.1-2563eb)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-1.3.0-2563eb)](CHANGELOG.md)
 [![Rust](https://img.shields.io/badge/Rust-1.89%2B-orange)](Cargo.toml)
 [![License: A2NC 1.0](https://img.shields.io/badge/license-A2NC--1.0-red)](LICENSE)
 [![Web](https://img.shields.io/badge/Web-SDK%20Preview-0d9488)](clients/typescript)
 
 - **Repository**: `https://github.com/YanIanZ/Comfort`
-- **Version**: `1.2.0-rc.1` (HyperCore release candidate). See the [1.2 roadmap](docs/roadmap/COMFORT_1.2_ROADMAP.md).
+- **Version**: `1.3.0`
 - **License**: [A2NC 1.0](LICENSE) (custom source-available license)
 
 [Quickstart](#quickstart) · [Architecture](#architecture) · [Performance](#performance) · [Roadmap](#roadmap) · [Documentation](#documentation)
@@ -29,7 +29,7 @@ Comfort is an independent server framework and SDK for authoritative multiplayer
 
 **HyperCore (1.2)** introduces a shared gameplay protocol, scheduler and memory improvements, and the first browser multiplayer preview. Comfort 2.0 aims to unify native and browser game development around the same authoritative engine.
 
-> **Release status:** The current workspace targets 1.2.0-rc.1. Browser APIs remain previews. The RC.1 release artifacts and GitHub packages were verified in the [release qualification report](docs/audits/RELEASE_QUALIFICATION.md); changes on main after that tag require separate verification. Stable 1.2 is not yet qualified.
+> Comfort 1.3.0 · [release notes and migration](https://github.com/YanIanZ/Comfort/blob/v1.3.0/docs/releases/1.3.0.md). Browser APIs remain previews.
 
 ## Capabilities
 
@@ -142,9 +142,9 @@ A1 p99 improvement was inconclusive. Multicore scaling and per-session memory ta
 
 ## Roadmap
 
-Comfort 1.3 is in development. The primary qualification target is 5,000 active connections. Experiments at 10,000–20,000 and overload research at 25,000 or more are optional. The long-term 50,000 objective carries no release gate.
+Comfort 1.3 passed the [24-hour TCP loopback hold](docs/benchmarks/cf13-5k-soak.md) with 5,000 authenticated sessions, 2,159,994,971 replies and zero reported errors or drops. Tick p99 was 10.348 ms. Experiments at 10,000–20,000 and overload research at 25,000 or more are optional. The long-term 50,000 objective carries no release gate.
 
-Comfort 1.2 is feature-frozen. The [RC.1 tests](docs/benchmarks/2026-12-26-rc1-loadlab-linux-x64.md) measured 5,000 simultaneous TCP loopback connections for 10–30 seconds. The separate [24-hour 5K loopback run](docs/benchmarks/2026-12-27-5k-soak.md) passed on e53e33f. Independent review remains open. Longer holds and larger cohorts are qualification goals. Production player capacity remains unmeasured.
+The [RC.1 tests](docs/benchmarks/2026-12-26-rc1-loadlab-linux-x64.md) measured 5,000 simultaneous TCP loopback connections for 10–30 seconds. The separate [24-hour 5K loopback run](docs/benchmarks/2026-12-27-5k-soak.md) passed on e53e33f. Production player capacity remains unmeasured.
 
 | Version | Milestone | Goals |
 | --- | --- | --- |

@@ -136,3 +136,12 @@ with zero errors, drops, or rejections (`5.82 ms` tick p99, `0.31 ms` SQLite p99
 ## HyperCore 1.2 evidence
 
 A1 median simulated tick p50 improved from 7.71 to 5.12 µs (34%); p99 was inconclusive. A5 peak RSS decreased by 272 KiB (4.3%) in a 250-player workload. Beta.1 SDK core is reported at approximately 3.3 KiB gzip. These are separate workload measurements, not a fresh integrated Beta.1 benchmark. The 10,000-session B2 objective and per-session memory/scaling targets remain unverified. See [raw benchmark reports](https://github.com/YanIanZ/Comfort/tree/main/docs/benchmarks).
+
+## Comfort 1.3 soak
+
+The [24-hour report](https://github.com/YanIanZ/Comfort/blob/v1.3.0/docs/benchmarks/cf13-5k-soak.md)
+covers 5,000 authenticated sessions on Linux TCP loopback. The 20 Hz server
+recorded tick p50/p95/p99/p99.9 of 5.606/8.535/10.348/14.557 ms with
+2,159,994,971 replies. Reported errors and drops were zero. All sessions
+departed. Peak server RSS was 29,804 KiB. Hourly means rose late in the run.
+This workload does not qualify real player data or mixed production traffic.

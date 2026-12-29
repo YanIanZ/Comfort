@@ -1,5 +1,7 @@
 # Comfort 1.2 engineering ledger
 
+Comfort 1.3.0 · [release notes and migration](https://github.com/YanIanZ/Comfort/blob/v1.3.0/docs/releases/1.3.0.md). Browser APIs remain previews. Earlier entries reflect the status at the time of testing.
+
 ## 1.3 development · 2026-12-28
 
 - Added an offline 5K workload calculator and a 5,000-transfer WAL recovery

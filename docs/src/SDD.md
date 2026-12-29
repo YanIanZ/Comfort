@@ -1,6 +1,6 @@
 # Software Design Document (SDD)
 
-**Comfort Framework and Comfort Engine** · 1.2.0-rc.1 · 2026-12-26
+**Comfort Framework and Comfort Engine** · 1.3.0 · 2026-12-26
 
 **Baseline** [`2328a38`](https://github.com/YanIanZ/Comfort/tree/2328a38) on `main`. This document includes the [gateway changes](https://github.com/YanIanZ/Comfort/pull/30) and subsequent web sandbox fixes described in [regression coverage](#web-preview-regression-coverage).
 

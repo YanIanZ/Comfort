@@ -6,7 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
-### 1.3 development
+## [1.3.0]
+
+Comfort 1.3.0 · [release notes and migration](https://github.com/YanIanZ/Comfort/blob/v1.3.0/docs/releases/1.3.0.md). Browser APIs remain previews.
+
+### Runtime and protocol changes
 
 - Added an offline 5K workload calculator and a 5,000-transfer WAL recovery
   test. Live mixed qualification still needs a measured key retention budget.
@@ -31,6 +35,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - Verified the 24-hour, 5,000-session Linux loopback hold at e53e33f.
   The release remains at RC.1 pending the other gates. See ADR 0008.
+
+## [1.2.0]
 
 ### Fixed
 
