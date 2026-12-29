@@ -1062,6 +1062,60 @@ impl EngineState {
     }
 }
 
+/// Operator adjudication of a review-only detector observation.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ReviewOutcome {
+    /// The operator confirmed the detector finding.
+    Confirmed,
+    /// The action was legitimate.
+    FalsePositive,
+    /// Insufficient evidence. Excluded from the decided sample.
+    Inconclusive,
+}
+
+/// Constant-space counts for one detector version. These never change enforcement.
+/// Submit each independently adjudicated review once. The caller owns deduplication.
+///
+/// ```
+/// use comfort_engine::integrity::ReviewTally;
+/// let tally = ReviewTally::new(12, 1)?;
+/// assert_eq!(tally.counts(), (0,0,0));
+/// # Ok::<(), comfort_core::ComfortError>(())
+/// ```
+#[derive(Debug)]
+pub struct ReviewTally {
+    detector: (u32, u16),
+    counts: [u64; 3],
+}
+
+impl ReviewTally {
+    /// Use the same nonzero identity as [Integrity::register_signal].
+    pub fn new(rule_id: u32, version: u16) -> ComfortResult<Self> {
+        if rule_id == 0 || version == 0 {
+            return Err(ComfortError::validation("invalid detector identity"));
+        }
+        Ok(Self {
+            detector: (rule_id, version),
+            counts: [0; 3],
+        })
+    }
+    /// Reject unrelated observations without retaining player identity or changing counts.
+    pub fn record(&mut self, review: &Review, outcome: ReviewOutcome) -> ComfortResult<()> {
+        if self.detector != (review.rule_id, review.version) {
+            return Err(ComfortError::validation("detector mismatch"));
+        }
+        let count = &mut self.counts[outcome as usize];
+        *count = count
+            .checked_add(1)
+            .ok_or_else(|| ComfortError::limit_exceeded("review count exhausted"))?;
+        Ok(())
+    }
+    /// Confirmed, false positive and inconclusive counts, in that order.
+    pub fn counts(&self) -> (u64, u64, u64) {
+        (self.counts[0], self.counts[1], self.counts[2])
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1177,59 +1231,5 @@ mod tests {
         s.despawn_player(last).unwrap();
         assert!(s.actions.pages.iter().all(Option::is_none));
         assert!(s.actions.overflow.is_empty());
-    }
-}
-
-/// Operator adjudication of a review-only detector observation.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum ReviewOutcome {
-    /// The operator confirmed the detector finding.
-    Confirmed,
-    /// The action was legitimate.
-    FalsePositive,
-    /// Insufficient evidence. Excluded from the decided sample.
-    Inconclusive,
-}
-
-/// Constant-space counts for one detector version. These never change enforcement.
-/// Submit each independently adjudicated review once. The caller owns deduplication.
-///
-/// ```
-/// use comfort_engine::integrity::ReviewTally;
-/// let tally = ReviewTally::new(12, 1)?;
-/// assert_eq!(tally.counts(), (0,0,0));
-/// # Ok::<(), comfort_core::ComfortError>(())
-/// ```
-#[derive(Debug)]
-pub struct ReviewTally {
-    detector: (u32, u16),
-    counts: [u64; 3],
-}
-
-impl ReviewTally {
-    /// Use the same nonzero identity as [Integrity::register_signal].
-    pub fn new(rule_id: u32, version: u16) -> ComfortResult<Self> {
-        if rule_id == 0 || version == 0 {
-            return Err(ComfortError::validation("invalid detector identity"));
-        }
-        Ok(Self {
-            detector: (rule_id, version),
-            counts: [0; 3],
-        })
-    }
-    /// Reject unrelated observations without retaining player identity or changing counts.
-    pub fn record(&mut self, review: &Review, outcome: ReviewOutcome) -> ComfortResult<()> {
-        if self.detector != (review.rule_id, review.version) {
-            return Err(ComfortError::validation("detector mismatch"));
-        }
-        let count = &mut self.counts[outcome as usize];
-        *count = count
-            .checked_add(1)
-            .ok_or_else(|| ComfortError::limit_exceeded("review count exhausted"))?;
-        Ok(())
-    }
-    /// Confirmed, false positive and inconclusive counts, in that order.
-    pub fn counts(&self) -> (u64, u64, u64) {
-        (self.counts[0], self.counts[1], self.counts[2])
     }
 }

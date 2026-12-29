@@ -776,12 +776,15 @@ impl WalStorage {
     /// # Ok::<(),comfort_core::ComfortError>(())
     /// ```
     pub fn backup_verified(&self, destination: impl AsRef<Path>) -> ComfortResult<String> {
-        let path = destination.as_ref();
-        let source = self
-            .path
-            .as_ref()
-            .ok_or_else(|| ComfortError::config("backup requires WAL"))?;
-        let live = self
+        self.backup_with_writer(destination.as_ref(), |file, bytes| file.write_all(bytes))
+    }
+
+    fn backup_with_writer(
+        &self,
+        path: &Path,
+        mut write_chunk: impl FnMut(&mut File, &[u8]) -> std::io::Result<()>,
+    ) -> ComfortResult<String> {
+        let mut live = self
             .state
             .lock()
             .map_err(|_| ComfortError::storage("storage lock poisoned"))?;
@@ -789,7 +792,10 @@ impl WalStorage {
             return Err(ComfortError::storage("reopen failed WAL before backup"));
         }
         let io_error = |e: std::io::Error| ComfortError::storage(format!("WAL backup failed: {e}"));
-        let mut input = File::open(source).map_err(io_error)?;
+        let input = live
+            .wal_file
+            .as_ref()
+            .ok_or_else(|| ComfortError::config("backup requires WAL"))?;
         if input.metadata().map_err(io_error)?.len() != live.wal_bytes {
             return Err(ComfortError::storage("unexpected WAL length"));
         }
@@ -801,19 +807,32 @@ impl WalStorage {
         let result = (|| {
             let mut hash = Sha256::new();
             let mut buffer = [0; 16384];
-            let mut remaining = live.wal_bytes;
-            while remaining > 0 {
-                let n = remaining.min(buffer.len() as u64) as usize;
-                input.read_exact(&mut buffer[..n]).map_err(io_error)?;
-                output.write_all(&buffer[..n]).map_err(io_error)?;
-                hash.update(&buffer[..n]);
-                remaining -= n as u64;
+            // Windows excludes reads through other handles while the WAL is locked.
+            // Restore the append cursor even if the destination ran out of space.
+            let end = live.wal_bytes;
+            let input = live.wal_file.as_mut().expect("checked under lock");
+            let copied = (|| -> std::io::Result<()> {
+                input.rewind()?;
+                let mut remaining = end;
+                while remaining > 0 {
+                    let n = remaining.min(buffer.len() as u64) as usize;
+                    input.read_exact(&mut buffer[..n])?;
+                    write_chunk(&mut output, &buffer[..n])?;
+                    hash.update(&buffer[..n]);
+                    remaining -= n as u64;
+                }
+                Ok(())
+            })();
+            if let Err(err) = input.seek(SeekFrom::Start(end)) {
+                live.wal_write_failed = true;
+                return Err(io_error(err));
             }
+            copied.map_err(io_error)?;
             output.sync_all().map_err(io_error)?;
             drop(output);
             let restored =
                 Self::open_wal_with_limits(path, live.max_wal_bytes, live.max_idempotency_keys)?;
-            let copy = restored
+            let mut copy = restored
                 .state
                 .lock()
                 .map_err(|_| ComfortError::storage("backup lock poisoned"))?;
@@ -837,14 +856,20 @@ impl WalStorage {
                 return Err(ComfortError::storage("WAL backup replay mismatch"));
             }
             let mut check = Sha256::new();
-            let mut verify = File::open(path).map_err(io_error)?.take(live.wal_bytes);
-            loop {
-                let n = verify.read(&mut buffer).map_err(io_error)?;
-                if n == 0 {
-                    break;
-                }
+            let verify = copy.wal_file.as_mut().expect("replayed from disk");
+            verify.rewind().map_err(io_error)?;
+            let mut remaining = end;
+            while remaining > 0 {
+                let n = remaining.min(buffer.len() as u64) as usize;
+                verify.read_exact(&mut buffer[..n]).map_err(io_error)?;
                 check.update(&buffer[..n]);
+                remaining -= n as u64;
             }
+            if verify.metadata().map_err(io_error)?.len() != end {
+                return Err(ComfortError::storage("unexpected backup length"));
+            }
+            // End the temporary replay lock before returning the backup to callers.
+            verify.unlock().map_err(io_error)?;
             let digest = hash.finalize();
             if check.finalize() != digest {
                 return Err(ComfortError::storage("WAL backup checksum mismatch"));
@@ -1756,9 +1781,17 @@ mod tests {
         let recovered = WalStorage::open_wal_with_limits(&backup, Some(8192), 1).unwrap();
         assert!(credit(&recovered).await.unwrap().replayed);
         assert_eq!(recovered.remaining_idempotency_keys(), 0);
-        let mut bytes = std::fs::read(&source).unwrap();
-        bytes[0] = b'!';
-        std::fs::write(&source, bytes).unwrap();
+        {
+            let mut state = store.state.lock().unwrap();
+            let wal = state.wal_file.as_mut().unwrap();
+            assert_eq!(
+                wal.stream_position().unwrap(),
+                wal.metadata().unwrap().len()
+            );
+            wal.rewind().unwrap();
+            wal.write_all(b"!").unwrap();
+            wal.seek(SeekFrom::End(0)).unwrap();
+        }
         let bad = tmp.path().join("bad");
         assert!(store.backup_verified(&bad).is_err());
         assert!(!bad.exists());
@@ -1795,6 +1828,51 @@ mod tests {
                 .replayed
         );
         assert_eq!(recovered.balance(account).await.unwrap(), 4);
+    }
+
+    #[tokio::test]
+    async fn interrupted_backup_preserves_prior_generation_and_live_append_cursor() {
+        let dir = tempfile::tempdir().unwrap();
+        let live = dir.path().join("live");
+        let first = dir.path().join("first");
+        let next = dir.path().join("next");
+        let store = WalStorage::open_wal(&live).unwrap();
+        let value = Bytes::from(vec![7; 32 * 1024]);
+        let put = |v| store.put_cas(StorageActor::System, "ns", "key", v, None);
+        put(value.clone()).await.unwrap();
+        store.backup_verified(&first).unwrap();
+        let original = std::fs::read(&first).unwrap();
+        assert!(store.backup_verified(&first).is_err());
+        assert!(store.backup_verified(&live).is_err());
+
+        // Fail mid-copy, while the live file cursor is short of the append point.
+        let mut injected = false;
+        let result = store.backup_with_writer(&next, |file, bytes| {
+            assert!(bytes.len() < original.len());
+            file.write_all(&bytes[..8])?;
+            injected = true;
+            Err(std::io::Error::other("injected backup interruption"))
+        });
+        assert!(injected && result.is_err());
+        assert!(!next.exists());
+        assert!(WalStorage::open_wal(&live).is_err());
+        put(Bytes::from_static(b"updated")).await.unwrap();
+        assert!(store.backup_verified(&first).is_err());
+        assert_eq!(std::fs::read(&first).unwrap(), original);
+        store.backup_verified(&next).unwrap();
+        drop(store);
+
+        let prior = WalStorage::open_wal(&first).unwrap();
+        assert_eq!(prior.get("ns", "key").await.unwrap().unwrap().0, value);
+        for path in [&live, &next] {
+            let recovered = WalStorage::open_wal(path).unwrap();
+            assert_eq!(recovered.recovered_records(), 2);
+            assert_eq!(recovered.discarded_corrupt_tail(), 0);
+            assert_eq!(
+                recovered.get("ns", "key").await.unwrap().unwrap().0,
+                Bytes::from_static(b"updated")
+            );
+        }
     }
 
     #[tokio::test]
