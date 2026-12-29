@@ -1,16 +1,28 @@
 # Comfort Framework progress
 
+See the [1.3 local gate record](COMFORT_1.3_GATES.md) and [dependency review](../audits/COMFORT_1.3_DEPENDENCIES.md) for the follow-up to abe99b0.
+
+## 1.3 development, 2026-12-28
+
+- Added an offline 5K workload calculator and a 5,000-transfer WAL recovery
+  test. Live mixed qualification still needs a measured key retention budget.
+
+The gameplay decoder now rejects noncanonical flags and oversized messages. See [wire migration and fuzz evidence](../audits/COMFORT_1.3_SECURITY.md).
+
+PR #46 includes WAL compaction hardening. The primary qualification workload is 5,000 active clients. Larger runs are optional, including the 50,000-client research objective. The shared-host 1.2 soak passed. Independent review and remaining release checks stay open.
+
 ## 1.2 candidate follow-up, 2026-12-27
 
 [PR #32](https://github.com/YanIanZ/Comfort/pull/32) restores benchmark
 selection, checks spatial observer ordering and fixes receipt replay after
 compaction. See the [engineering ledger](../PROGRESS.md) for the key budget,
 local test results and the remaining qualification work. The release stays
-at RC.1 pending independent review and representative soak evidence.
+at RC.1 pending independent review and remaining release gates. The
+[24-hour 5K loopback hold](../benchmarks/2026-12-27-5k-soak.md) passed on e53e33f.
 
 ## Current connection benchmark
 
-The [RC.1 Linux report](../benchmarks/2026-12-26-rc1-loadlab-linux-x64.md) supports a public benchmark of 5,000 simultaneous TCP loopback connections in 10–30 second trials. The [27 December x86_64 VPS baseline](../benchmarks/2026-12-27-x86_64-vps-baseline.md) holds 20,000 authenticated, traffic-active sessions for 10 seconds with zero errors and holds 25,000 as an overload experiment on a shared 16-vCPU host. The [current roadmap](../../README.md#roadmap) sets goals of 20,000 for v1.2 and 50,000 for v1.3 and supersedes earlier milestone projections below.
+The [RC.1 Linux report](../benchmarks/2026-12-26-rc1-loadlab-linux-x64.md) supports a public benchmark of 5,000 simultaneous TCP loopback connections in 10–30 second trials. The [split-process screens](../benchmarks/2026-12-27-split-process-vps.md) missed the traffic target at 20K and 25K. The [current roadmap](../../README.md#roadmap) prioritizes the [24-hour 5K trial](../benchmarks/2026-12-27-5k-soak.md) for 1.2. Larger tiers are experiments for later releases.
 
 ## Comfort 1.2 gameplay integrity
 
@@ -187,3 +199,14 @@ integration constraints and open qualification work.
 128, 1,024 and 4,096 pending TCP connections with 5,000 paced joins or
 500 simultaneous starts. Larger backlogs showed no join advantage.
 The security branch retains the original listener.
+
+## 1.3 development · 2026-12-27
+
+Local patch rehearsal from 1792ba9 covers datagram ownership, listener
+retry pacing, Shield accounting and repeated WAL recovery. See
+[development gates](../roadmap/COMFORT_1.3_GATES.md).
+Hosted qualification and release approval remain open. No version bump.
+
+- 2ea0e65 follow-up passed 93 targeted checks including reactor fairness, datagram boundaries and activity timing. Four short socket reruns passed without concurrent builds. Earlier failures remain open. Draft PRs authorized for CI only.
+
+- PR #46 follow-up through cde4c41. Shared TCP retry pacing, optional ENet challenge budget, serial equivalence through 128 worlds, pooled codec evidence and bounded gap traces. 117 targeted passes. R01 historical cause and R07 budgets still open. See COMFORT_1.3_GATES.md.

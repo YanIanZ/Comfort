@@ -280,3 +280,48 @@ async fn key_budget_rejects_new_transactions_and_undersized_recovery_without_wri
         .unwrap();
     assert_eq!(store.balance(alice()).await.unwrap(), 1);
 }
+
+#[test]
+fn compaction_preserves_existing_sibling_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("players.db");
+    let store = WalStorage::open_wal(&path).unwrap();
+    let legacy = dir.path().join("players.wal.compact.tmp");
+    let stale = dir.path().join("players.db.compact.0");
+    for sibling in [&legacy, &stale] {
+        std::fs::write(sibling, b"unrelated").unwrap();
+    }
+    store.compact().unwrap();
+    for sibling in [&legacy, &stale] {
+        assert_eq!(std::fs::read(sibling).unwrap(), b"unrelated");
+    }
+    assert!(WalStorage::open_wal(&path).is_err());
+}
+
+#[tokio::test]
+async fn occupied_compaction_paths_leave_wal_writable() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("players.db");
+    let store = WalStorage::open_wal(&path).unwrap();
+    for slot in 0..16 {
+        std::fs::write(
+            dir.path().join(format!("players.db.compact.{slot}")),
+            b"occupied",
+        )
+        .unwrap();
+    }
+    assert!(store.compact().is_err());
+    store
+        .credit(
+            StorageActor::System,
+            alice(),
+            10,
+            IdempotencyKey::parse("after-failure").unwrap(),
+            "after",
+        )
+        .await
+        .unwrap();
+    drop(store);
+    let reopened = WalStorage::open_wal(&path).unwrap();
+    assert_eq!(reopened.balance(alice()).await.unwrap(), 10);
+}

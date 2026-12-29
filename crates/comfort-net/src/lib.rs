@@ -32,6 +32,68 @@ mod tests {
     use super::*;
 
     #[test]
+    fn owned_datagram_rejects_invalid_batches_and_length_mismatches() {
+        let codec = FrameCodec::new(512);
+        let batch = |body: &[u8]| {
+            let mut wire = BytesMut::new();
+            codec
+                .encode(
+                    &WireFrame::new(0, Bytes::copy_from_slice(body)).unwrap(),
+                    &mut wire,
+                )
+                .unwrap();
+            wire[3] = CHANNEL_BATCH_FLAG;
+            wire
+        };
+        for body in [&[][..], &[0, 0], &[0, 0, 1], &[CHANNEL_BATCH_FLAG, 0, 0]] {
+            assert!(codec.decode_datagram(batch(body).freeze()).is_err());
+        }
+        let packet = batch(&[0; 3 * 64]);
+        assert_eq!(
+            codec
+                .decode_datagram(packet.clone().freeze())
+                .unwrap()
+                .len(),
+            64
+        );
+        assert_eq!(
+            codec
+                .decode_datagram(batch(&[0; 3 * 65]).freeze())
+                .unwrap_err()
+                .code(),
+            "limit_exceeded"
+        );
+        let mut short = packet.clone();
+        short.truncate(short.len() - 1);
+        assert!(codec.decode_datagram(short.freeze()).is_err());
+        let mut long = packet;
+        long.extend_from_slice(&[0]);
+        assert!(codec.decode_datagram(long.freeze()).is_err());
+    }
+
+    #[test]
+    fn datagram_preserves_shared_input_and_releases_empty_buffers() {
+        let codec = FrameCodec::new(32);
+        for body in [b"".as_slice(), b"move"] {
+            let frame = WireFrame::new(1, Bytes::copy_from_slice(body)).unwrap();
+            let mut wire = BytesMut::with_capacity(256);
+            codec.encode(&frame, &mut wire).unwrap();
+            let packet = wire.freeze();
+            let decoded = codec.decode_datagram(packet.clone()).unwrap();
+            assert_eq!(decoded.as_slice(), &[frame]);
+            assert_eq!(&packet[FRAME_HEADER_LEN..], body);
+            if body.is_empty() {
+                assert!(packet.is_unique());
+            } else {
+                assert_eq!(
+                    decoded[0].payload.as_ptr(),
+                    packet[FRAME_HEADER_LEN..].as_ptr()
+                );
+            }
+        }
+    }
+
+    #[test]
     fn codec_rejects_oversized_header_before_body_and_batches_cleanly() {
         let codec = FrameCodec::new(256);
         let mut bad = BytesMut::new();
@@ -121,6 +183,34 @@ mod tests {
         assert_eq!(batch[0].session_id, noisy_id);
         assert_eq!(batch[1].session_id, noisy_id);
         assert_eq!(batch[2].session_id, quiet_id);
+    }
+
+    #[test]
+    fn one_frame_ticks_rotate_across_continuously_ready_sessions() {
+        // The tick budget is smaller than the per-session quantum. Every
+        // peer remains ready, so fairness depends on preserving the cursor.
+        let mut table = ConnectionTable::new(3, 3, 2, 4, 1000);
+        let peers = [4000, 4001, 4002].map(|port| {
+            table
+                .admit(([127, 0, 0, 1], port).into(), 100)
+                .expect("admit peer")
+        });
+        let frame = |sequence| WireFrame::new(0, Bytes::from(vec![sequence])).unwrap();
+        for peer in peers {
+            table.push_inbound(peer, frame(0), 100).unwrap();
+            table.push_inbound(peer, frame(1), 100).unwrap();
+        }
+
+        let mut scratch = Vec::with_capacity(1);
+        for sequence in 0..16 {
+            for peer in peers {
+                table.poll_fair_inbound_into(&mut scratch, 1);
+                assert_eq!(scratch.len(), 1);
+                assert_eq!(scratch[0].session_id, peer);
+                assert_eq!(scratch[0].frame.payload.as_ref(), &[sequence]);
+                table.push_inbound(peer, frame(sequence + 2), 100).unwrap();
+            }
+        }
     }
 
     #[test]
@@ -314,9 +404,68 @@ mod tests {
         exercise_shared_hub(bind).await;
     }
 
+    // TCP and UDP allocate ephemeral ports independently. Reserve both
+    // before connecting so rejected candidates never create hub sessions.
+    fn shared_source_sockets(
+        bind: std::net::SocketAddr,
+        mut bind_udp: impl FnMut(std::net::SocketAddr) -> std::io::Result<std::net::UdpSocket>,
+    ) -> std::io::Result<(tokio::net::TcpSocket, tokio::net::UdpSocket)> {
+        use tokio::net::{TcpSocket, UdpSocket};
+
+        for attempt in 1..=16 {
+            let tcp = if bind.is_ipv4() {
+                TcpSocket::new_v4()?
+            } else {
+                TcpSocket::new_v6()?
+            };
+            tcp.bind(bind)?;
+            match bind_udp(tcp.local_addr()?) {
+                Ok(udp) => {
+                    udp.set_nonblocking(true)?;
+                    return Ok((tcp, UdpSocket::from_std(udp)?));
+                }
+                Err(err) => {
+                    // Windows may report WSAEACCES for an excluded UDP port.
+                    let conflict = err.kind() == std::io::ErrorKind::AddrInUse
+                        || (cfg!(windows) && err.raw_os_error() == Some(10013));
+                    if !conflict || attempt == 16 {
+                        return Err(err);
+                    }
+                }
+            }
+        }
+        unreachable!("last bind error is returned")
+    }
+
+    #[tokio::test]
+    async fn shared_source_retries_only_port_conflicts_and_stops_at_the_limit() {
+        use std::io::ErrorKind;
+
+        let bind = "127.0.0.1:0".parse().unwrap();
+        let mut attempts = 0;
+        let err = shared_source_sockets(bind, |_| {
+            attempts += 1;
+            if cfg!(windows) && attempts == 1 {
+                return Err(std::io::Error::from_raw_os_error(10013));
+            }
+            Err(ErrorKind::AddrInUse.into())
+        })
+        .unwrap_err();
+        assert_eq!(attempts, 16);
+        assert_eq!(err.kind(), ErrorKind::AddrInUse);
+
+        let mut attempts = 0;
+        let err = shared_source_sockets(bind, |_| {
+            attempts += 1;
+            Err(ErrorKind::InvalidInput.into())
+        })
+        .unwrap_err();
+        assert_eq!(attempts, 1);
+        assert_eq!(err.kind(), ErrorKind::InvalidInput);
+    }
+
     async fn exercise_shared_hub(bind: std::net::SocketAddr) {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        use tokio::net::{TcpStream, UdpSocket};
 
         let config = TransportConfig::default();
         let frame_charge = std::mem::size_of::<WireFrame>() + 3;
@@ -330,10 +479,10 @@ mod tests {
             .await
             .expect("UDP listener");
 
-        let mut tcp = TcpStream::connect(tcp_addr).await.expect("TCP client");
-        let udp = UdpSocket::bind(tcp.local_addr().expect("client address"))
-            .await
-            .expect("UDP client with the same source address");
+        let (tcp, udp) = shared_source_sockets(bind, std::net::UdpSocket::bind)
+            .expect("TCP and UDP clients with the same source address");
+        let mut tcp = tcp.connect(tcp_addr).await.expect("TCP client");
+        assert_eq!(tcp.local_addr().unwrap(), udp.local_addr().unwrap());
         let mut tcp_wire = BytesMut::new();
         let mut udp_wire = BytesMut::new();
         let codec = hub.codec();

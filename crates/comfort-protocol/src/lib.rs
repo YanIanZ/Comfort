@@ -220,6 +220,13 @@ impl Default for GameplayProtocol {
     }
 }
 
+fn gameplay_flags(id: MessageId) -> u8 {
+    match id {
+        MessageId::Handshake | MessageId::HandshakeAck => 0x80,
+        _ => 0,
+    }
+}
+
 impl GameplayProtocol {
     /// Creates a protocol endpoint accepting versions up to `max_version`.
     pub const fn new(max_version: u8) -> Self {
@@ -239,14 +246,7 @@ impl GameplayProtocol {
         }
         let len = u16::try_from(msg.payload.len())
             .map_err(|_| ComfortError::limit_exceeded("gameplay message exceeds u16"))?;
-        let flags = if matches!(
-            msg.message_id,
-            MessageId::Handshake | MessageId::HandshakeAck
-        ) {
-            0x80
-        } else {
-            0x00
-        };
+        let flags = gameplay_flags(msg.message_id);
         dst.reserve(PROTOCOL_HEADER_LEN + msg.payload.len());
         dst.extend_from_slice(&PROTOCOL_MAGIC.to_be_bytes());
         dst.extend_from_slice(&[PROTOCOL_VERSION, flags]);
@@ -283,7 +283,12 @@ impl GameplayProtocol {
                 "gameplay message length mismatch against declared payload length",
             ));
         }
-        let payload = bytes::Bytes::copy_from_slice(&src[PROTOCOL_HEADER_LEN..]);
+        if payload_len > MAX_MESSAGE_BYTES {
+            return Err(ComfortError::limit_exceeded(
+                "gameplay message exceeds MAX_MESSAGE_BYTES",
+            ));
+        }
+        let payload = &src[PROTOCOL_HEADER_LEN..];
         if payload_len < 2 {
             return Err(ComfortError::validation(
                 "gameplay message missing message id",
@@ -292,17 +297,16 @@ impl GameplayProtocol {
         let raw_id = u16::from_be_bytes([payload[0], payload[1]]);
         let message_id = MessageId::from_u16(raw_id)
             .ok_or_else(|| ComfortError::validation("unknown gameplay message id"))?;
-        if flags & 0x80 == 0 && matches!(message_id, MessageId::Handshake | MessageId::HandshakeAck)
-        {
+        if flags != gameplay_flags(message_id) {
             return Err(ComfortError::validation(
-                "handshake message without handshake flag",
+                "invalid gameplay flags for message id",
             ));
         }
         Ok(GameplayMessage {
             session_id,
             sequence,
             message_id,
-            payload: payload.slice(2..),
+            payload: bytes::Bytes::copy_from_slice(&payload[2..]),
         })
     }
 
@@ -379,6 +383,30 @@ mod tests {
         assert_eq!(decoded.message_id, MessageId::PlayerInput);
         // decode strips the 2-byte message ID prefix.
         assert_eq!(decoded.payload, bytes::Bytes::from_static(&[1, 2, 3, 4]));
+    }
+
+    #[test]
+    fn gameplay_flags_and_length_must_roundtrip() {
+        let protocol = GameplayProtocol::default();
+        // Original 26-byte libFuzzer input, seed 1301.
+        let mut frame = vec![
+            67, 80, 71, 0, 1, 177, 10, 0, 0, 148, 0, 212, 0, 0, 0, 10, 0, 2, 35, 0, 67, 80, 0, 71,
+            0, 0,
+        ];
+        assert!(protocol.decode(&frame).is_err());
+        for (id, expected) in [(1, 0x80), (2, 0x80), (0x20, 0)] {
+            frame[17] = id;
+            for flags in 0..=u8::MAX {
+                frame[5] = flags;
+                assert_eq!(protocol.decode(&frame).is_ok(), flags == expected);
+            }
+        }
+        frame[5] = 0;
+        for len in [MAX_MESSAGE_BYTES, MAX_MESSAGE_BYTES + 1] {
+            frame.resize(PROTOCOL_HEADER_LEN + len, 0);
+            frame[14..16].copy_from_slice(&(len as u16).to_be_bytes());
+            assert_eq!(protocol.decode(&frame).is_ok(), len == MAX_MESSAGE_BYTES);
+        }
     }
 
     #[test]

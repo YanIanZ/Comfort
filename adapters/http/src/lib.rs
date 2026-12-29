@@ -24,7 +24,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use base64::Engine as _;
 use bytes::{Buf, BufMut, Bytes, BytesMut};
 use comfort_core::{ComfortError, ComfortResult, ErrorKind, GatewayConfig, GatewayLimits};
-use comfort_net::ShutdownController;
+use comfort_net::{transport::accept_with_retry, ShutdownController};
 use comfort_security::auth::{AuthGuardVault, Permission};
 use comfort_security::firewall::AppFirewallFallback;
 use comfort_security::metrics::SentinelMetrics;
@@ -457,10 +457,7 @@ pub async fn spawn_gateway_with_limits_and_origins(
                     pub_ctx.metrics.set_ready(false);
                     break;
                 }
-                accepted = public_listener.accept() => {
-                    let Ok((stream, peer_addr)) = accepted else {
-                        continue;
-                    };
+                (stream, peer_addr) = accept_with_retry(&public_listener) => {
                     let _ = stream.set_nodelay(true);
                     let now = now_ms();
                     if pub_ctx.firewall_fallback.is_blocked(peer_addr.ip(), now) {
@@ -580,10 +577,7 @@ pub async fn spawn_gateway_with_limits_and_origins(
             tokio::select! {
                 biased;
                 () = adm_shutdown.cancelled() => break,
-                accepted = admin_listener.accept() => {
-                    let Ok((stream, _peer)) = accepted else {
-                        continue;
-                    };
+                (stream, _peer) = accept_with_retry(&admin_listener) => {
                     let Ok(permit) = Arc::clone(&adm_permits).try_acquire_owned() else {
                         drop(stream);
                         continue;

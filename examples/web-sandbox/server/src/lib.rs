@@ -55,6 +55,9 @@ impl WorldState {
     }
 }
 
+/// Demo only. WebSocket upgrades do not authenticate accounts. Server-assigned
+/// session IDs identify connections only. Do not proxy this listener publicly.
+///
 /// Starts the browser sandbox on IPv4 loopback. Pass port zero for an ephemeral
 /// test listener accepting browser origins from the development port (8080).
 ///

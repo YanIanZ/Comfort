@@ -124,6 +124,29 @@ impl Default for EnetConfig {
     }
 }
 
+// One challenge costs 1000 units. Millisecond refills retain fractional
+// credit across calls without floating-point rounding or per-address state.
+struct ChallengeBudget {
+    per_second: u32,
+    capacity: u64,
+    credit: u64,
+    last_ms: u64,
+}
+
+impl ChallengeBudget {
+    fn take(&mut self, now_ms: u64) -> bool {
+        let elapsed = now_ms.saturating_sub(self.last_ms);
+        self.last_ms = self.last_ms.max(now_ms);
+        let refill = elapsed.saturating_mul(u64::from(self.per_second));
+        self.credit = self.capacity.min(self.credit.saturating_add(refill));
+        if self.credit < 1000 {
+            return false;
+        }
+        self.credit -= 1000;
+        true
+    }
+}
+
 /// Deterministic, I/O-decoupled ENet-style protocol endpoint (usable over real `UdpSocket` or `SimulatedNetwork`).
 pub struct EnetEndpoint {
     cfg: EnetConfig,
@@ -135,6 +158,7 @@ pub struct EnetEndpoint {
     outbound_wire: Vec<(SocketAddr, Bytes)>,
     outbound_limit: usize,
     queued_challenges: usize,
+    challenge_budget: Option<ChallengeBudget>,
     amplification_blocked: u64,
     invalid_cookies: u64,
     retransmits_total: u64,
@@ -171,10 +195,40 @@ impl EnetEndpoint {
             outbound_wire: Vec::new(),
             outbound_limit,
             queued_challenges: 0,
+            challenge_budget: None,
             amplification_blocked: 0,
             invalid_cookies: 0,
             retransmits_total: 0,
         }
+    }
+
+    /// Sets an endpoint-wide token bucket for cookie challenges before serving traffic.
+    /// The bucket starts full. Both arguments must be positive. By default only the
+    /// existing queue limit applies. Calling this builder again resets the bucket.
+    ///
+    /// Supply trusted monotonic milliseconds to [`Self::handle_datagram`]. Clock
+    /// rollback grants no credit. Drains release queue slots without refilling
+    /// the bucket. Over-budget hellos return `rate_limited` without a reply.
+    ///
+    /// ```
+    /// use comfort_adapter_enet::{EnetConfig, EnetEndpoint};
+    /// let endpoint = EnetEndpoint::new(EnetConfig::default())
+    ///     .with_challenge_rate_limit(100, 25).unwrap();
+    /// ```
+    pub fn with_challenge_rate_limit(mut self, per_second: u32, burst: u32) -> ComfortResult<Self> {
+        if per_second == 0 || burst == 0 {
+            return Err(ComfortError::validation(
+                "challenge rate and burst must be positive",
+            ));
+        }
+        let capacity = u64::from(burst) * 1000;
+        self.challenge_budget = Some(ChallengeBudget {
+            per_second,
+            capacity,
+            credit: capacity,
+            last_ms: 0,
+        });
+        Ok(self)
     }
 
     /// Builds a padded `ClientHello` packet (`>= 48` bytes to prevent amplification).
@@ -263,6 +317,9 @@ impl EnetEndpoint {
     }
 
     /// Processes an inbound UDP datagram at `now_ms`, returning zero or more ordered [`EnetMessage`] items.
+    /// The challenge queue reserves at most a quarter of the outbound slots.
+    /// Either drain releases those slots. See [`Self::with_challenge_rate_limit`]
+    /// for a time budget. Apply ingress policing before processing untrusted datagrams.
     pub fn handle_datagram(
         &mut self,
         from: SocketAddr,
@@ -291,6 +348,13 @@ impl EnetEndpoint {
                     || self.outbound_wire.len() >= self.outbound_limit
                 {
                     return Err(ComfortError::overloaded("ENet challenge queue full"));
+                }
+                if self
+                    .challenge_budget
+                    .as_mut()
+                    .is_some_and(|budget| !budget.take(now_ms))
+                {
+                    return Err(ComfortError::rate_limited("ENet challenge rate exhausted"));
                 }
                 let nonce = u64::from_be_bytes([
                     datagram[3],
@@ -838,6 +902,103 @@ mod tests {
                 count
             );
         }
+    }
+
+    #[test]
+    fn challenge_rate_survives_drains_address_changes_and_clock_rollback() {
+        let mut server = EnetEndpoint::with_secret(EnetConfig::default(), [7; 32])
+            .with_challenge_rate_limit(2, 2)
+            .unwrap();
+        let addr = "203.0.113.10:54321".parse().unwrap();
+        let other = "203.0.113.11:54321".parse().unwrap();
+        let hello = EnetEndpoint::build_client_hello(1);
+        server.handle_datagram(addr, hello.clone(), 1000).unwrap();
+        let challenge = server.drain_outbound_datagrams().remove(0).1;
+        server.handle_datagram(addr, hello.clone(), 1000).unwrap();
+        assert_eq!(server.drain_fair_outbound_datagrams(1).len(), 1);
+        for t in [1000, 1250, 0, 1499] {
+            let err = server.handle_datagram(other, hello.clone(), t).unwrap_err();
+            assert_eq!(err.code(), "rate_limited");
+            assert!(server.drain_outbound_datagrams().is_empty());
+            assert_eq!(server.active_peers(), 0);
+        }
+        // An outstanding cookie can still complete while the bucket is empty.
+        let confirm = EnetEndpoint::build_connect_confirm_from_challenge(&challenge).unwrap();
+        server.handle_datagram(addr, confirm, 1499).unwrap();
+        assert_eq!(server.active_peers(), 1);
+        server.handle_datagram(other, hello.clone(), 1500).unwrap();
+        assert!(server.handle_datagram(other, hello.clone(), 1500).is_err());
+        // Even a saturated refill grants at most a burst.
+        for _ in 0..2 {
+            server
+                .handle_datagram(other, hello.clone(), u64::MAX)
+                .unwrap();
+        }
+        assert!(server.handle_datagram(other, hello, u64::MAX).is_err());
+    }
+
+    #[test]
+    fn challenge_rate_rejects_zero_policy_and_only_charges_queued_replies() {
+        let endpoint = || {
+            EnetEndpoint::with_secret(
+                EnetConfig {
+                    max_peers: 1,
+                    ..EnetConfig::default()
+                },
+                [7; 32],
+            )
+        };
+        assert!(endpoint().with_challenge_rate_limit(0, 1).is_err());
+        assert!(endpoint().with_challenge_rate_limit(1, 0).is_err());
+        let mut server = endpoint().with_challenge_rate_limit(1, 17).unwrap();
+        let addr = "203.0.113.10:54321".parse().unwrap();
+        let hello = EnetEndpoint::build_client_hello(1);
+        assert!(server.handle_datagram(addr, hello.slice(..8), 0).is_err());
+        for _ in 0..16 {
+            server.handle_datagram(addr, hello.clone(), 0).unwrap();
+        }
+        assert_eq!(
+            server
+                .handle_datagram(addr, hello.clone(), 0)
+                .unwrap_err()
+                .code(),
+            "overloaded"
+        );
+        assert_eq!(server.drain_outbound_datagrams().len(), 16);
+        server.handle_datagram(addr, hello.clone(), 0).unwrap();
+        assert!(server.handle_datagram(addr, hello, 0).is_err());
+    }
+
+    #[test]
+    fn challenge_queue_is_bounded_per_drain() {
+        let mut server = EnetEndpoint::with_secret(
+            EnetConfig {
+                max_peers: 1,
+                ..EnetConfig::default()
+            },
+            [7; 32],
+        );
+        let addr = "203.0.113.10:54321".parse().expect("addr");
+        let hello = EnetEndpoint::build_client_hello(1);
+        for fair in [false, true] {
+            for _ in 0..16 {
+                server
+                    .handle_datagram(addr, hello.clone(), 1000)
+                    .expect("hello");
+            }
+            assert!(server.handle_datagram(addr, hello.clone(), 1000).is_err());
+            let replies = if fair {
+                server.drain_fair_outbound_datagrams(1)
+            } else {
+                server.drain_outbound_datagrams()
+            };
+            assert_eq!(replies.len(), 16);
+            assert!(replies.iter().all(|(_, reply)| reply.len() <= hello.len()));
+            assert_eq!(server.active_peers(), 0);
+        }
+        server
+            .handle_datagram(addr, hello, 1000)
+            .expect("released slots");
     }
 
     #[test]

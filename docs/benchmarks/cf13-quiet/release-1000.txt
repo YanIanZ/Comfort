@@ -1,0 +1,6 @@
+20:33  up 2 days,  2:36, 4 users, load averages: 5.99 17.41 44.08
+shared_io_workers=1
+elapsed_s=30 held_s=0 active=600 authenticated=600 tick_p99_us=0 peak_rss_kib=9472 cpu_pct=7.8
+ready=1000 ramp_ms=50051 hold_s=5
+ramp_tick_p99_us=1073
+clients=1000 completed=1000 peak_sessions=1000 min_active=1000 held_ms=5000 responses=24867 min_responses=24 ticks=100 tick_p50_us=305 tick_p95_us=584 tick_p99_us=1361 tick_p999_us=2859 sqlite_p99_us=406 peak_rss_kib=12848 peak_cpu_pct=17.3 inbound_drops=0 outbound_drops=0 event_drops=0 admission_rejections=0 errors=0 first_error=none

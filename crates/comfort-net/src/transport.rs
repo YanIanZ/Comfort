@@ -217,6 +217,46 @@ impl TransportHub {
     }
 }
 
+/// Accepts one TCP connection, retrying listener errors until success or cancellation.
+///
+/// The first interrupted, reset or aborted connection is retried immediately.
+/// Other failures back off from 10 to 50 ms. Drop this future to stop retrying.
+/// Use a shutdown branch because permanent errors are retried indefinitely.
+///
+/// ```no_run
+/// # async fn example(listener: tokio::net::TcpListener, mut stop: comfort_net::ShutdownController) {
+/// tokio::select! {
+///     () = stop.cancelled() => (),
+///     (stream, _) = comfort_net::transport::accept_with_retry(&listener) => drop(stream),
+/// }
+/// # }
+/// ```
+pub async fn accept_with_retry(listener: &tokio::net::TcpListener) -> (TcpStream, SocketAddr) {
+    retry_accept(|| listener.accept()).await
+}
+
+async fn retry_accept<T, F>(mut accept: impl FnMut() -> F) -> T
+where
+    F: std::future::Future<Output = std::io::Result<T>>,
+{
+    use std::io::ErrorKind::{ConnectionAborted, ConnectionReset, Interrupted};
+    let mut delay_ms = 10;
+    let mut first = true;
+    loop {
+        match accept().await {
+            Ok(connection) => return connection,
+            Err(e)
+                if first
+                    && matches!(e.kind(), Interrupted | ConnectionAborted | ConnectionReset) => {}
+            Err(_) => {
+                tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+                delay_ms = (delay_ms * 2).min(50);
+            }
+        }
+        first = false;
+    }
+}
+
 /// Spawns a bounded, graceful-shutdown TCP framed transport listener.
 ///
 /// Returns the bound local [`SocketAddr`] (useful when binding port `0` in tests).
@@ -273,10 +313,7 @@ pub async fn spawn_tcp_listener_on(
             tokio::select! {
                 biased;
                 () = shutdown.cancelled() => break,
-                accepted = listener.accept() => {
-                    let Ok((stream, peer_addr)) = accepted else {
-                        continue;
-                    };
+                (stream, peer_addr) = accept_with_retry(&listener) => {
                     let worker = if workers.is_empty() {
                         tokio::runtime::Handle::current()
                     } else {
@@ -564,5 +601,57 @@ impl FramedTcpClient {
         })
         .await
         .map_err(|_| ComfortError::transport("TCP recv timed out"))?
+    }
+}
+
+#[cfg(test)]
+mod accept_tests {
+    use super::*;
+    use std::io::ErrorKind;
+    use tokio::time::Instant;
+
+    #[tokio::test(start_paused = true)]
+    async fn transient_retry_is_immediate_but_repeated_failures_are_paced() {
+        for (kind, expected) in [
+            (ErrorKind::Interrupted, [0, 0, 10, 30, 70, 120, 170]),
+            (ErrorKind::ConnectionAborted, [0, 0, 10, 30, 70, 120, 170]),
+            (ErrorKind::ConnectionReset, [0, 0, 10, 30, 70, 120, 170]),
+            (ErrorKind::Other, [0, 10, 30, 70, 120, 170, 220]),
+        ] {
+            let start = Instant::now();
+            let mut calls = 0;
+            let recovered = retry_accept(|| {
+                assert_eq!(start.elapsed().as_millis(), expected[calls]);
+                calls += 1;
+                std::future::ready(if calls == expected.len() {
+                    Ok(42)
+                } else {
+                    Err(kind.into())
+                })
+            })
+            .await;
+            assert_eq!(recovered, 42);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn shutdown_interrupts_an_active_retry_timer() {
+        let mut stop = ShutdownController::new();
+        let trigger = stop.clone();
+        let mut attempts = 0;
+        let start = Instant::now();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(15)).await;
+            trigger.trigger();
+        });
+        tokio::select! {
+            () = retry_accept(|| {
+                attempts += 1;
+                std::future::ready(Err(ErrorKind::Other.into()))
+            }) => panic!("unexpected connection"),
+            () = stop.cancelled() => {}
+        }
+        assert_eq!(attempts, 2);
+        assert_eq!(start.elapsed(), Duration::from_millis(15));
     }
 }

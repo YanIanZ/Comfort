@@ -1,0 +1,5 @@
+20:34  up 2 days,  2:36, 4 users, load averages: 6.37 15.57 41.72
+shared_io_workers=1
+ready=100 ramp_ms=5005 hold_s=5
+ramp_tick_p99_us=1210
+clients=100 completed=100 peak_sessions=100 min_active=100 held_ms=5000 responses=2500 min_responses=25 ticks=100 tick_p50_us=392 tick_p95_us=821 tick_p99_us=1346 tick_p999_us=2947 sqlite_p99_us=1090 peak_rss_kib=7216 peak_cpu_pct=6.7 inbound_drops=0 outbound_drops=0 event_drops=0 admission_rejections=0 errors=0 first_error=none

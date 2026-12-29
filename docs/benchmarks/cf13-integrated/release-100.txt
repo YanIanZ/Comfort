@@ -1,0 +1,4 @@
+shared_io_workers=1
+ramp_tick_p99_us=3945
+clients=100 completed=0 peak_sessions=94 min_active=0 held_ms=0 responses=0 min_responses=0 ticks=0 tick_p50_us=0 tick_p95_us=0 tick_p99_us=0 tick_p999_us=0 sqlite_p99_us=0 peak_rss_kib=5408 peak_cpu_pct=2.3 inbound_drops=0 outbound_drops=0 event_drops=0 admission_rejections=0 errors=1 first_error=[overloaded] client activity gap
+[overloaded] qualification failed at 100 clients

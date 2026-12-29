@@ -6,6 +6,32 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### 1.3 development
+
+- Added an offline 5K workload calculator and a 5,000-transfer WAL recovery
+  test. Live mixed qualification still needs a measured key retention budget.
+
+- Gameplay v1 migration for custom clients. Send exactly `0x80` for Handshake and HandshakeAck and `0x00` otherwise. Rust and TypeScript now reject reserved bits and lengths above 65,507 bytes including the ID.
+
+- Preserve the browser encoder’s ArrayBuffer type for WebSocket sends while keeping the public Uint8Array contract.
+
+- WAL compaction now preserves existing sibling files and retains the original locked handle on replacement failure.
+
+- Report client scheduling and exchange durations on LoadLab activity gaps. Keep the 750 ms deadline.
+- Check scheduling fairness, world ordering and rejection of malformed datagram batches.
+
+- Consume the owned datagram buffer during frame decode and release empty payloads.
+- Count successful pre-auth checks in Shield admission metrics. Authenticated messages no longer increase this counter.
+- Retry an initial interrupted, aborted or reset TCP accept immediately. Pace repeated failures with a cancellable delay up to 50 ms across gameplay and HTTP listeners.
+- Add optional ENet challenge rate and burst limits that persist across queue drains.
+- Keep 32 coordinator timings in LoadLab for diagnosing failed runs.
+- Exercise repeated WAL compaction at the spent-key limit, session roaming and both ENet challenge drain paths.
+
+### 1.2 qualification
+
+- Verified the 24-hour, 5,000-session Linux loopback hold at e53e33f.
+  The release remains at RC.1 pending the other gates. See ADR 0008.
+
 ### Fixed
 
 - Restore the `comfort-bench` default for `cargo run -p comfort-benches` so the
@@ -42,6 +68,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Documentation
 
 - Limit the public benchmark claim to 5,000 concurrent TCP connections in short RC.1 loopback trials. Mark higher tiers as experimental and update the [roadmap](README.md#roadmap) through v2.5.
+- Add the 5K production preparation set: hardware requirements, deployment
+  architecture, resource budget, monitoring, backup/recovery, incident
+  response, rollback procedure, 5K acceptance criteria, gameplay workload
+  profile, load test plan, 24-hour soak plan and release readiness
+  (docs/production/, docs/qualification/). Preparation only; no runtime
+  change and no capacity claim beyond the existing 5,000-connection loopback
+  result.
 
 ### Performance and qualification
 
@@ -51,6 +84,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Avoid full player-map scans below the per-world budget and redundant spatial bucket scans on entry.
 - Add experimental LoadLab tiers above 5,000 through 20,000, per-client reply checks, a full-cohort hold clock, bounded latency histograms and Linux process CPU deltas. Report incomplete runs as failures.
 - Allow the minimal facade test suite to run independently of optional ENet, HTTP and SQLite adapters. See the [migration guide](docs/src/migrating-1.2.md).
+
+### Measurement (2026-12-27)
+
+- The [split-process screens](docs/benchmarks/2026-12-27-split-process-vps.md)
+  on a shared x86_64 VPS passed at 5K, 10K and 15K for ten seconds.
+  All sessions connected at 20K, but only 78.75% of scheduled requests
+  received replies. The 25K overload experiment recorded 326,616 drops.
 
 ### Added
 

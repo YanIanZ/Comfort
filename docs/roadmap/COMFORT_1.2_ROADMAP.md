@@ -5,8 +5,8 @@ The Stable Foundation milestone targets 1.2.0 (HyperCore). Its priorities are bu
 ## Connection targets
 
 - **Measured in RC.1** — All three [Linux TCP loopback trials](../benchmarks/2026-12-26-rc1-loadlab-linux-x64.md) passed 5,000 concurrent connections for 10–30 seconds. Production player capacity remains unverified.
-- **v1.2 research goal** — Test up to 20,000 connections. Every tier above 5,000 remains experimental. Preserve the security checks and report failed trials.
-- **v1.3 performance goal** — Target 50,000 connections through memory and network engine improvements.
+- **v1.2 qualification** — Freeze features and verify 5,000 authenticated TCP loopback connections for 24 continuous hours. Keep fixes, security reviews, tooling and evidence work in scope. See [ADR 0008](../adr/0008-qualification-scope.md).
+- **v1.3–1.5 experiments** — Profile dense observer queries and replication at 10K, scheduling at 15K and networking at 20K on isolated Linux ARM64. Keep the same security checks and publish failed trials. None of these tiers blocks 1.2.
 
 The [framework roadmap](../../README.md#roadmap) covers v1.2 through v2.5. The [release gates](RELEASE_GATES.md) track qualification separately.
 

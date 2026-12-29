@@ -60,3 +60,12 @@ For PostgreSQL, create a logical backup with `pg_dump --format=custom` and resto
 with `pg_restore --exit-on-error` into a fresh database before validating the result.
 In either backend, verify expected record versions, ledger totals and receipt replay
 before switching an application to the restored database.
+
+### WAL compaction files
+
+Use a private directory and leave filename space for the suffix
+`.compact.15`. Compaction skips existing siblings named `<wal>.compact.0`
+through `<wal>.compact.15`. If all slots are occupied, compaction returns
+a storage error. The original WAL remains open and its byte budget still
+applies. After stopping writers, verify the WAL and identify stale snapshots
+before moving them aside. Never assume an occupied path belongs to Comfort.

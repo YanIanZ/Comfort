@@ -448,6 +448,8 @@ mod tests {
         assert!(shield.snapshot().mode_shedding);
 
         // Authenticated session continues during shedding up to its own per-session burst (2 * 4 = 8):
+        let admissions = shield.snapshot().admitted_total;
+        assert!(admissions > 0);
         let sess = SessionId::new(88).expect("sess");
         for _ in 0..8 {
             shield
@@ -455,8 +457,9 @@ mod tests {
                 .expect("authenticated session survives pre-auth shedding");
         }
         assert!(shield
-            .check_authenticated_session(sess, peer, 1, 3000)
+            .check_authenticated_session(sess, v6_seventh, 1, 3000)
             .is_err());
+        assert_eq!(shield.snapshot().admitted_total, admissions);
         let (snapshot, sessions) = shield.snapshot_with_session_metrics();
         let legacy = crate::shield::ShieldSnapshot {
             mode_shedding: snapshot.mode_shedding,

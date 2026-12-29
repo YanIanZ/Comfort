@@ -73,7 +73,7 @@ Keep blocking work outside the tick. Capture an immutable command or snapshot, r
 | Interface | Big-endian header, in wire order | Receiver contract |
 | --- | --- | --- |
 | `FrameCodec` in `comfort-net` | 8 bytes. Magic `0x4346` (2), version (1), channel (1), length (4) | Enforce `max_frame_bytes`. Channel bit 7 indicates a batch. Application channels use 0–127. |
-| `GameplayProtocol` in `comfort-protocol` | 16 bytes. Magic `0x43504700` (4), version (1), flags (1), session (4), sequence (4), length (2) | Require one complete message with a known two-byte message ID at the start of the declared payload. Handshake messages require flag `0x80`. |
+| `GameplayProtocol` in `comfort-protocol` | 16 bytes. Magic `0x43504700` (4), version (1), flags (1), session (4), sequence (4), length (2) | Require one complete message with a known two-byte message ID at the start of the declared payload. Handshake and HandshakeAck require exactly `0x80`. Other IDs require `0x00`. The length including the ID is 2–65,507 bytes. |
 
 For gameplay v1, include the message ID **exactly once** in the wire payload. Rust `GameplayProtocol::encode` writes the supplied payload verbatim. Its `decode` extracts the ID and returns the remaining bytes. The TypeScript `encodeMessage` helper adds the ID itself. The Rust `encode_handshake` helper builds the entire frame.
 
@@ -128,4 +128,36 @@ Run `cargo test --locked -p comfort-example-web-sandbox` on a machine that permi
 
 Each session owns its socket. A bounded Tokio broadcast channel retains the latest 256 world events. A subscriber that misses retained events disconnects instead of processing an incomplete history. Application writes time out after five seconds. Receiving broadcasts leaves the 30-second input deadline unchanged. If a pending WebSocket control reply is interrupted, the HTTP adapter refuses another write on that socket to avoid mixing frame bytes.
 
-The JavaScript client and TypeScript SDK exchanged positions over loopback with Node.js and a simulated DOM. Two tabs in headless Chrome 159 on macOS also completed the handshake and showed latency, both players, a chat message and the peer departure. Track the remaining browser/device coverage, native and browser shared-world play, and the 24-hour soak in the [release checklist](https://github.com/YanIanZ/Comfort/blob/main/docs/roadmap/RELEASE_GATES.md).
+### Desktop browser and native interoperability, 28 December 2026
+
+Automated loopback smoke tests passed on macOS at `72f16b2`. Build with
+`cargo build --locked -p comfort-example-web-sandbox`, start the debug
+binary and open two isolated automation tabs at `http://127.0.0.1:8080/`.
+
+| Browser | Automation | Result |
+|---|---|---|
+| Chrome 159.0.8154.113 | Puppeteer Core 26.3.0 | Pass |
+| Edge 159.0.4402.72 | Puppeteer Core 26.3.0 | Pass |
+| Firefox 162.0.2 | Puppeteer Core 26.3.0 | Pass |
+| Firefox 162.0.1 | Playwright browser build 1589 | Pass |
+| Safari 27.0.1 | SafariDriver WebDriver session | Pass |
+
+1. Wait for both tabs to receive a session ID. Bring each to the foreground
+   and hold D briefly to trigger authoritative EntityState broadcasts.
+2. Check both tabs show two online players and a measured ping time.
+3. Send a unique chat message in the second tab and confirm delivery in the first.
+4. Close the second tab and verify the first returns to one player.
+
+The initial Chrome and Edge probes timed out while idle. The counter uses
+observed entity states, so it cannot count stationary peers before their
+first move. The successful probes exercised movement. Firefox initially
+failed to find its profile. A temporary isolated home and profile resolved
+startup. Android and iOS Safari were not device-tested.
+
+A separate local Rust integration probe reused the loopback regression
+client with Chrome connected to the same WebSocket listener. Rust sent a
+movement of +1.0 on X and checked the server-clamped result of 16.5 from
+16.0, then sent chat. Chrome received the chat, moved and replied. Rust
+verified the peer state and reply from a distinct session before dropping
+the socket. Chrome returned to one player. This covers the sandbox on
+loopback only. Mobile, public authentication and load testing are separate.

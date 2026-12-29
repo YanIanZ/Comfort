@@ -1,0 +1,4 @@
+shared_io_workers=1
+ready=250 ramp_ms=12551 hold_s=5
+ramp_tick_p99_us=1958
+clients=250 completed=250 peak_sessions=250 min_active=250 held_ms=5000 responses=6248 min_responses=24 ticks=99 tick_p50_us=167 tick_p95_us=1151 tick_p99_us=3721 tick_p999_us=3721 sqlite_p99_us=1963 peak_rss_kib=7264 peak_cpu_pct=8.2 inbound_drops=0 outbound_drops=0 event_drops=0 admission_rejections=0 errors=0 first_error=none
