@@ -66,6 +66,18 @@ impl ShutdownController {
     }
 }
 
+/// Transport-level delivery. No variant implies application commit or receipt.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum Delivery {
+    /// Ordered byte stream until failure or disconnect.
+    OrderedStream,
+    /// Packets can be lost, duplicated or reordered.
+    Datagram,
+    /// Manually managed queue. Consult the owning adapter for guarantees.
+    External,
+}
+
 /// Shared thread-safe transport hub backed by [`ConnectionTable`] and [`BufferPool`].
 #[derive(Clone, Debug)]
 pub struct TransportHub {
@@ -164,6 +176,40 @@ impl TransportHub {
     /// Polls fair-scheduled inbound frames into a reusable caller-owned buffer.
     pub fn poll_fair_inbound_into(&self, out: &mut Vec<SessionEnvelope>, max_frames: usize) {
         self.with_table(|table| table.poll_fair_inbound_into(out, max_frames));
+    }
+
+    /// Describes the delivery available on a live route. External sessions
+    /// carry no implicit reliability guarantee.
+    pub fn delivery(&self, id: SessionId) -> ComfortResult<Delivery> {
+        self.with_table(|t| match t.route(id) {
+            Some(SessionRoute::Tcp(_)) => Ok(Delivery::OrderedStream),
+            Some(SessionRoute::Udp(_)) => Ok(Delivery::Datagram),
+            Some(SessionRoute::External) => Ok(Delivery::External),
+            None => Err(ComfortError::not_found("session not found")),
+        })
+    }
+
+    /// Queue a complete, independently usable snapshot for an authenticated peer.
+    /// Returns true only when replacing a pending snapshot of the same key
+    /// and channel at the FIFO tail. Never use for deltas, receipts or commands.
+    /// Use a stable server-owned key per entity and state generation.
+    ///
+    /// ```
+    /// use comfort_net::{TransportHub, WireFrame};
+    /// let hub=TransportHub::from_config(&Default::default(),2);
+    /// let id=hub.with_table(|t|t.admit(([127,0,0,1],9000).into(),0)).unwrap();
+    /// hub.with_table(|t|t.mark_authenticated(id,None)).unwrap();
+    /// for (state,replaced) in [("position1",false),("position2",true)]{
+    ///     assert_eq!(hub.send_latest(id,42,WireFrame::new(1,state).unwrap()).unwrap(),replaced);
+    /// }
+    /// ```
+    pub fn send_latest(&self, id: SessionId, key: u64, frame: WireFrame) -> ComfortResult<bool> {
+        if frame.payload.len() > self.max_frame_bytes {
+            return Err(ComfortError::limit_exceeded(
+                "snapshot exceeds max_frame_bytes",
+            ));
+        }
+        self.with_table(|t| t.enqueue(id, Some(key), frame))
     }
 
     /// Queues an outbound frame to `session_id`.
@@ -653,5 +699,69 @@ mod accept_tests {
         }
         assert_eq!(attempts, 2);
         assert_eq!(start.elapsed(), Duration::from_millis(15));
+    }
+}
+
+#[cfg(test)]
+mod hypernet_tests {
+    use super::*;
+    use bytes::Bytes;
+
+    fn frame(channel: u8, len: usize) -> WireFrame {
+        WireFrame::new(channel, Bytes::from(vec![3; len])).unwrap()
+    }
+
+    #[test]
+    fn fifo_barriers_and_transport_limits_survive_replacement() {
+        let hub = TransportHub::from_config(&Default::default(), 4);
+        let addr = SocketAddr::from(([127, 0, 0, 1], 8080));
+        for (route, delivery) in [
+            (SessionRoute::External, Delivery::External),
+            (SessionRoute::Tcp(addr), Delivery::OrderedStream),
+            (SessionRoute::Udp(addr), Delivery::Datagram),
+        ] {
+            let id = hub.with_table(|t| t.admit_on(route, addr, 0)).unwrap();
+            assert_eq!(hub.delivery(id).unwrap(), delivery);
+            assert!(hub.send_latest(id, 1, frame(1, 1)).is_err());
+            hub.with_table(|t| t.mark_authenticated(id, None)).unwrap();
+            assert!(!hub.send_latest(id, 1, frame(1, 1)).unwrap());
+            assert!(hub.send_latest(id, 1, frame(1, 2)).unwrap());
+            if delivery == Delivery::Datagram {
+                assert!(hub.send_latest(id, 1, frame(1, UDP_PACKET_BYTES)).is_err());
+            }
+            hub.send_to(id, frame(1, 3)).unwrap();
+            for (key, ch, n) in [(1, 1, 4), (2, 1, 5), (2, 2, 6)] {
+                assert!(!hub.send_latest(id, key, frame(ch, n)).unwrap());
+            }
+            let queued = hub.with_table(|t| t.drain_outbound(id, 10));
+            assert_eq!(
+                queued.iter().map(|f| f.payload.len()).collect::<Vec<_>>(),
+                [2, 3, 4, 5, 6]
+            );
+            assert!(!hub.send_latest(id, 2, frame(2, 1)).unwrap());
+            hub.with_table(|t| t.disconnect(id));
+            assert_eq!(hub.queued_frame_bytes(), 0);
+            assert!(hub.delivery(id).is_err());
+        }
+    }
+
+    #[test]
+    fn byte_pressure_retains_old_snapshot_and_receipt() {
+        let cap = 2 * size_of::<WireFrame>() + 4;
+        let hub = TransportHub::with_queue_byte_limit(&Default::default(), 2, cap);
+        let id = hub
+            .with_table(|t| t.admit(([127, 0, 0, 1], 8080).into(), 0))
+            .unwrap();
+        hub.with_table(|t| t.mark_authenticated(id, None)).unwrap();
+        hub.send_to(id, frame(1, 1)).unwrap();
+        hub.send_latest(id, 3, frame(1, 3)).unwrap();
+        assert!(hub.send_latest(id, 3, frame(1, 4)).is_err());
+        assert_eq!(hub.metrics().outbound_backpressure_drops, 1);
+        assert_eq!(hub.queued_frame_bytes(), cap);
+        assert_eq!(
+            hub.with_table(|t| t.drain_outbound(id, 2)),
+            [frame(1, 1), frame(1, 3)]
+        );
+        assert_eq!(hub.queued_frame_bytes(), 0);
     }
 }

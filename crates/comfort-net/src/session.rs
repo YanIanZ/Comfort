@@ -61,6 +61,9 @@ pub struct SessionEntry {
     route: SessionRoute,
     inbound: VecDeque<WireFrame>,
     outbound: VecDeque<WireFrame>,
+    latest_tail: Option<u64>,
+    inbound_bytes: usize,
+    outbound_bytes: usize,
     writer: Option<Arc<Notify>>,
     auth_deadline: Option<tokio::time::Instant>,
     dropped_inbound: u64,
@@ -81,6 +84,9 @@ impl SessionEntry {
             route,
             inbound: VecDeque::new(),
             outbound: VecDeque::new(),
+            latest_tail: None,
+            inbound_bytes: 0,
+            outbound_bytes: 0,
             writer: None,
             auth_deadline: None,
             dropped_inbound: 0,
@@ -93,6 +99,17 @@ impl SessionEntry {
     /// Number of queued inbound frames waiting for engine consumption.
     pub fn inbound_len(&self) -> usize {
         self.inbound.len()
+    }
+
+    /// Pending inbound payload and frame metadata charged to this session.
+    pub fn queued_inbound_bytes(&self) -> usize {
+        self.inbound_bytes
+    }
+
+    /// Bytes charged to this session's pending outbound frames, excluding
+    /// batches already taken by a transport worker.
+    pub fn queued_outbound_bytes(&self) -> usize {
+        self.outbound_bytes
     }
 
     /// Number of queued outbound frames waiting to flush to socket.
@@ -150,6 +167,8 @@ pub struct ConnectionTable {
     departures: Option<VecDeque<(SessionId, PlayerId)>>,
     metrics: TransportMetrics,
     queue_byte_limit: Option<usize>,
+    inbound_limit: usize,
+    outbound_limit: usize,
     queued_bytes: usize,
 }
 
@@ -165,7 +184,11 @@ fn drain_outbound_frames(
     entry
         .outbound
         .drain(..count)
-        .inspect(|frame| *queued_bytes -= frame_queue_bytes(frame))
+        .inspect(|frame| {
+            let bytes = frame_queue_bytes(frame);
+            entry.outbound_bytes -= bytes;
+            *queued_bytes -= bytes;
+        })
         .collect()
 }
 
@@ -248,6 +271,8 @@ impl ConnectionTable {
             departures: None,
             metrics: TransportMetrics::default(),
             queue_byte_limit: None,
+            inbound_limit: usize::MAX,
+            outbound_limit: usize::MAX,
             queued_bytes: 0,
         }
     }
@@ -342,6 +367,8 @@ impl ConnectionTable {
     }
 
     /// Marks a session as authenticated and binds an optional [`PlayerId`].
+    /// A player binding can be established once. Disconnect before changing
+    /// identities so queued frames and cleanup retain their original owner.
     pub fn mark_authenticated(
         &mut self,
         session_id: SessionId,
@@ -359,12 +386,43 @@ impl ConnectionTable {
                 "authentication deadline elapsed",
             ));
         }
+        if matches!(
+            entry.state,
+            ConnectionState::Draining | ConnectionState::Closed
+        ) || (entry.player_id.is_some() && entry.player_id != player_id)
+        {
+            return Err(ComfortError::conflict("session owner cannot change"));
+        }
         entry.auth_deadline = None;
         if entry.state != ConnectionState::Authenticated {
             entry.state = ConnectionState::Authenticated;
             self.metrics.authenticated_sessions += 1;
         }
         entry.player_id = player_id;
+        Ok(())
+    }
+
+    /// Bound each sender within the shared queue budget before admitting peers.
+    /// Rejected frames consume no queue space. Surface the error to the sender.
+    ///
+    /// ```
+    /// let hub = comfort_net::TransportHub::from_config(&Default::default(), 16);
+    /// hub.with_table(|t| t.set_inbound_byte_limit(64 * 1024))?;
+    /// # Ok::<(),comfort_core::ComfortError>(())
+    /// ```
+    pub fn set_inbound_byte_limit(&mut self, bytes: usize) -> ComfortResult<()> {
+        if bytes < size_of::<WireFrame>() || self.queue_byte_limit.is_none_or(|total| bytes > total)
+        {
+            return Err(ComfortError::config(
+                "inbound limit must fit the shared byte budget",
+            ));
+        }
+        if !self.sessions.is_empty() {
+            return Err(ComfortError::conflict(
+                "configure inbound budget before admission",
+            ));
+        }
+        self.inbound_limit = bytes;
         Ok(())
     }
 
@@ -402,6 +460,14 @@ impl ConnectionTable {
                 "per-session inbound queue full (backpressure)",
             ));
         }
+        let bytes = frame_queue_bytes(&frame);
+        if bytes > self.inbound_limit.saturating_sub(entry.inbound_bytes) {
+            entry.dropped_inbound += 1;
+            self.metrics.inbound_backpressure_drops += 1;
+            return Err(ComfortError::overloaded(
+                "session inbound byte budget reached",
+            ));
+        }
         let was_empty = entry.inbound.is_empty();
         match prepare_queued_frame(frame, &mut self.queued_bytes, self.queue_byte_limit) {
             Ok(frame) => entry.inbound.push_back(frame),
@@ -411,6 +477,7 @@ impl ConnectionTable {
                 return Err(err);
             }
         }
+        entry.inbound_bytes += bytes;
         entry.debt_milli = debt;
         entry.last_seen_ms = entry.last_seen_ms.max(now_ms);
         if was_empty {
@@ -457,6 +524,7 @@ impl ConnectionTable {
             let budget = self.fair_quantum.min(max_frames - out.len());
             for _ in 0..budget {
                 if let Some(frame) = entry.inbound.pop_front() {
+                    entry.inbound_bytes -= frame_queue_bytes(&frame);
                     self.queued_bytes -= frame_queue_bytes(&frame);
                     out.push(SessionEnvelope {
                         session_id,
@@ -482,8 +550,49 @@ impl ConnectionTable {
         }
     }
 
+    pub(crate) fn route(&self, id: SessionId) -> Option<SessionRoute> {
+        self.sessions.get(&id).map(|e| e.route)
+    }
+
+    /// Limit each receiver's pending payload plus frame metadata before
+    /// admitting any sessions. Existing aggregate and frame count limits apply.
+    /// Rejections preserve queued frames. The caller must handle backpressure.
+    ///
+    /// ```
+    /// let hub=comfort_net::TransportHub::from_config(&Default::default(),16);
+    /// hub.with_table(|t|t.set_outbound_byte_limit(64*1024))?;
+    /// # Ok::<(),comfort_core::ComfortError>(())
+    /// ```
+    pub fn set_outbound_byte_limit(&mut self, bytes: usize) -> ComfortResult<()> {
+        if bytes < size_of::<WireFrame>() || self.queue_byte_limit.is_none_or(|total| bytes > total)
+        {
+            return Err(ComfortError::config(
+                "outbound limit requires a bounded hub and must fit its byte budget",
+            ));
+        }
+        if !self.sessions.is_empty() {
+            return Err(ComfortError::conflict(
+                "configure outbound budget before admission",
+            ));
+        }
+        self.outbound_limit = bytes;
+        Ok(())
+    }
+
     /// Enqueues an outbound frame destined for `session_id`.
     pub fn push_outbound(&mut self, session_id: SessionId, frame: WireFrame) -> ComfortResult<()> {
+        self.enqueue(session_id, None, frame).map(|_| ())
+    }
+
+    pub(crate) fn enqueue(
+        &mut self,
+        session_id: SessionId,
+        key: Option<u64>,
+        frame: WireFrame,
+    ) -> ComfortResult<bool> {
+        if frame.channel & crate::CHANNEL_BATCH_FLAG != 0 {
+            return Err(ComfortError::validation("reserved channel"));
+        }
         let entry = self
             .sessions
             .get_mut(&session_id)
@@ -494,6 +603,38 @@ impl ConnectionTable {
             return Err(ComfortError::limit_exceeded(
                 "outbound frame exceeds UDP packet size",
             ));
+        }
+        if key.is_some() && entry.state != ConnectionState::Authenticated {
+            return Err(ComfortError::unauthorized(
+                "snapshot requires authenticated session",
+            ));
+        }
+        // Only the tail can be superseded. A drained queue has no candidate,
+        // even if its old key is still present. Normal pushes clear the key.
+        let tail = entry
+            .outbound
+            .back_mut()
+            .filter(|f| key.is_some() && entry.latest_tail == key && f.channel == frame.channel);
+        let replaced = tail.as_deref().map_or(0, frame_queue_bytes);
+        let next = (entry.outbound_bytes - replaced)
+            .checked_add(frame_queue_bytes(&frame))
+            .filter(|&n| n <= self.outbound_limit)
+            .ok_or_else(|| {
+                entry.dropped_outbound += 1;
+                self.metrics.outbound_backpressure_drops += 1;
+                ComfortError::overloaded("receiver queue byte limit reached")
+            })?;
+        if let Some(old) = tail {
+            let mut charged = self.queued_bytes - replaced;
+            let replacement = prepare_queued_frame(frame, &mut charged, self.queue_byte_limit)
+                .inspect_err(|_| {
+                    entry.dropped_outbound += 1;
+                    self.metrics.outbound_backpressure_drops += 1;
+                })?;
+            *old = replacement;
+            entry.outbound_bytes = next;
+            self.queued_bytes = charged;
+            return Ok(true);
         }
         // A standalone frame is an upper bound on its share of a batched
         // datagram. Charge only after the queue actually accepts the frame.
@@ -521,6 +662,8 @@ impl ConnectionTable {
             Ok(frame) => {
                 entry.udp_credit -= charge;
                 let first = entry.outbound.is_empty();
+                entry.outbound_bytes = next;
+                entry.latest_tail = key;
                 entry.outbound.push_back(frame);
                 if first {
                     if let Some(writer) = &entry.writer {
@@ -534,7 +677,7 @@ impl ConnectionTable {
                 return Err(err);
             }
         }
-        Ok(())
+        Ok(false)
     }
 
     // Install before releasing the admission lock. Notify retains a permit even
@@ -558,7 +701,9 @@ impl ConnectionTable {
         dst.clear();
         let n = entry.outbound.len().min(32);
         for frame in entry.outbound.drain(..n) {
-            self.queued_bytes -= frame_queue_bytes(&frame);
+            let bytes = frame_queue_bytes(&frame);
+            self.queued_bytes -= bytes;
+            entry.outbound_bytes -= bytes;
             dst.push(frame);
         }
         if !entry.outbound.is_empty() {
@@ -657,12 +802,8 @@ impl ConnectionTable {
         }
         entry.state = ConnectionState::Closed;
         self.by_addr.remove(&(entry.route, entry.peer_addr));
-        self.queued_bytes -= entry
-            .inbound
-            .iter()
-            .chain(&entry.outbound)
-            .map(frame_queue_bytes)
-            .sum::<usize>();
+        // Charges already track fair polls, partial drains and tail replacement.
+        self.queued_bytes -= entry.inbound_bytes + entry.outbound_bytes;
         let ip = entry.peer_addr.ip().to_canonical();
         if let Some(count) = self.ip_counts.get_mut(&ip) {
             *count = count.saturating_sub(1);
@@ -751,6 +892,28 @@ mod writer_tests {
     use super::*;
 
     #[test]
+    fn authenticated_owner_survives_rebinding_attempts() {
+        let mut t = ConnectionTable::new(1, 1, 1, 1, 1000);
+        t.track_departures();
+        let id = t.admit(([127, 0, 0, 1], 42).into(), 0).unwrap();
+        let owner = PlayerId::new(1).unwrap();
+        t.mark_authenticated(id, None).unwrap();
+        for _ in 0..2 {
+            t.mark_authenticated(id, Some(owner)).unwrap();
+        }
+        assert!(t.mark_authenticated(id, None).is_err());
+        assert!(t
+            .mark_authenticated(id, Some(PlayerId::new(2).unwrap()))
+            .is_err());
+        assert_eq!(t.metrics().authenticated_sessions, 1);
+        t.disconnect(id);
+        let mut departed = Vec::new();
+        t.drain_departures(&mut departed);
+        assert_eq!(departed, [(id, owner)]);
+        assert_eq!(t.metrics().authenticated_sessions, 0);
+    }
+
+    #[test]
     fn departures_reserve_capacity_and_expired_handshakes_fail_closed() {
         let mut table = ConnectionTable::new(1, 1, 8, 4, 1000);
         table.track_departures();
@@ -781,6 +944,102 @@ mod writer_tests {
         assert!(table.admit(peer, 1700).is_ok());
         table.drain_departures(&mut departed);
         assert!(departed.is_empty());
+    }
+
+    #[test]
+    fn inbound_isolation_survives_rejection_poll_and_disconnect() {
+        let frame = WireFrame::new(1, "bounded").unwrap();
+        let cap = frame_queue_bytes(&frame);
+        let mut t = ConnectionTable::new(2, 2, 8, 1, 1000).with_queue_byte_limit(2 * cap);
+        assert!(t.set_inbound_byte_limit(0).is_err());
+        assert!(t.set_inbound_byte_limit(2 * cap + 1).is_err());
+        t.set_inbound_byte_limit(cap).unwrap();
+        let a = t.admit(([127, 0, 0, 1], 9001).into(), 0).unwrap();
+        let b = t.admit(([127, 0, 0, 1], 9002).into(), 0).unwrap();
+        assert!(t.set_inbound_byte_limit(cap).is_err());
+        t.push_inbound(a, frame.clone(), 1).unwrap();
+        assert!(t.push_inbound(a, frame.clone(), 1).is_err());
+        t.push_inbound(b, frame.clone(), 1).unwrap();
+        assert_eq!(t.queued_bytes(), 2 * cap);
+        assert_eq!(t.poll_fair_inbound(1)[0].session_id, a);
+        assert_eq!(t.get(a).unwrap().queued_inbound_bytes(), 0);
+        t.push_inbound(a, frame, 2).unwrap();
+        assert_eq!(t.poll_fair_inbound(1)[0].session_id, b);
+        t.disconnect(a);
+        assert_eq!(t.queued_bytes(), 0);
+        assert_eq!(t.metrics().inbound_backpressure_drops, 1);
+    }
+
+    #[test]
+    fn disconnect_refunds_only_the_remaining_duplex_charge() {
+        let mut t = ConnectionTable::new(2, 2, 64, 1, 1000).with_queue_byte_limit(65536);
+        let other = t.admit(([127, 0, 0, 1], 9002).into(), 0).unwrap();
+        t.push_outbound(other, WireFrame::new(1, "keep").unwrap())
+            .unwrap();
+        let baseline = t.queued_bytes();
+        for n in 1..32 {
+            let id = t.admit(([127, 0, 0, 1], 9001).into(), 0).unwrap();
+            t.mark_authenticated(id, None).unwrap();
+            for size in 1..=n {
+                let f = WireFrame::new(1, Bytes::from(vec![1; size])).unwrap();
+                t.push_inbound(id, f.clone(), 1).unwrap();
+                t.push_outbound(id, f).unwrap();
+            }
+            t.enqueue(id, Some(3), WireFrame::new(1, "longer").unwrap())
+                .unwrap();
+            assert!(t
+                .enqueue(id, Some(3), WireFrame::new(1, "x").unwrap())
+                .unwrap());
+            t.poll_fair_inbound(n / 2);
+            t.drain_outbound(id, n / 3);
+            let entry = t.disconnect(id).unwrap();
+            assert_eq!(
+                entry.inbound_bytes + entry.outbound_bytes,
+                entry
+                    .inbound
+                    .iter()
+                    .chain(&entry.outbound)
+                    .map(frame_queue_bytes)
+                    .sum::<usize>()
+            );
+            assert_eq!(t.queued_bytes(), baseline);
+        }
+    }
+
+    #[test]
+    fn slow_peer_does_not_consume_another_receivers_budget() {
+        let frame = |n| WireFrame::new(1, Bytes::from(vec![7; n])).unwrap();
+        let cap = 2 * frame_queue_bytes(&frame(8));
+        let mut t = ConnectionTable::new(2, 2, 8, 4, 1000).with_queue_byte_limit(cap * 2);
+        assert!(t.set_outbound_byte_limit(0).is_err());
+        assert!(t.set_outbound_byte_limit(cap * 2 + 1).is_err());
+        t.set_outbound_byte_limit(cap).unwrap();
+        let slow = t.admit(([127, 0, 0, 1], 9001).into(), 0).unwrap();
+        let fast = t.admit(([127, 0, 0, 1], 9002).into(), 0).unwrap();
+        t.mark_authenticated(slow, None).unwrap();
+        assert!(t.set_outbound_byte_limit(cap * 2).is_err());
+        let receipt = WireFrame::new(1, "receipt!").unwrap();
+        t.push_outbound(slow, receipt.clone()).unwrap();
+        assert!(!t.enqueue(slow, Some(2), frame(8)).unwrap());
+        for _ in 0..1000 {
+            assert!(t.enqueue(slow, Some(2), frame(9)).is_err());
+            assert!(t.push_outbound(slow, frame(1)).is_err());
+            t.push_outbound(fast, receipt.clone()).unwrap();
+            assert_eq!(t.drain_outbound(fast, 1), std::slice::from_ref(&receipt));
+            assert_eq!(t.queued_bytes(), cap);
+        }
+        assert_eq!(t.metrics().outbound_backpressure_drops, 2000);
+        assert_eq!(t.get(slow).unwrap().queued_outbound_bytes(), cap);
+        assert!(t.enqueue(slow, Some(2), frame(4)).unwrap());
+        assert_eq!(t.queued_bytes(), cap - 4);
+        assert_eq!(t.drain_all_outbound(1)[0].1, [receipt]);
+        assert_eq!(
+            t.get(slow).unwrap().queued_outbound_bytes(),
+            frame_queue_bytes(&frame(4))
+        );
+        t.push_outbound(slow, frame(12)).unwrap();
+        t.disconnect(slow);
+        assert_eq!(t.queued_bytes(), 0);
     }
 
     #[test]
@@ -823,6 +1082,10 @@ mod writer_tests {
                 .unwrap();
             assert!(table.take_tcp_batch(id, &mut batch));
             assert_eq!(batch.len(), n);
+            assert_eq!(
+                table.get(id).unwrap().queued_outbound_bytes(),
+                table.queued_bytes()
+            );
         }
         assert_eq!(batch[0].payload[0], 32);
         assert_eq!(table.queued_bytes(), 0);

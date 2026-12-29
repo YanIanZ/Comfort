@@ -85,20 +85,57 @@ fn ticks_are_monotonic() {
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn run_until_shutdown_stops_cleanly() {
-    let mut e = engine();
+    let mut cfg = ComfortConfig::default();
+    cfg.engine.tick_rate_hz = 60;
+    let mut e = ComfortEngine::new(cfg).unwrap();
     let shutdown = e.shutdown_controller();
-    let task = tokio::spawn(async move {
-        // Give the loop a few ticks, then trigger cooperative shutdown.
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    let (result, ()) = tokio::join!(e.run_until_shutdown(), async {
+        tokio::time::sleep(std::time::Duration::from_millis(995)).await;
         shutdown.trigger();
     });
-    let _ = task.await;
-    let result = e.run_until_shutdown().await;
-    // The loop may end before any tick errors; shutdown must still be clean.
-    assert!(result.is_ok() || result.is_err());
+    result.unwrap();
     assert!(e.is_stopped());
+    assert_eq!(e.state().current_tick.0, 60);
+}
+
+#[tokio::test]
+async fn failed_tick_still_stops_services() {
+    use comfort_core::{ComfortError, ComfortResult, Module, TickNumber, TypedRegistry};
+    struct Broken;
+    impl Module for Broken {
+        fn name(&self) -> &'static str {
+            "broken"
+        }
+        fn on_tick(&mut self, _: TickNumber, _: &mut TypedRegistry) -> ComfortResult<()> {
+            Err(ComfortError::internal("failed tick"))
+        }
+    }
+    let mut e = engine();
+    e.register_module(Broken).unwrap();
+    assert!(e.run_until_shutdown().await.is_err());
+    assert!(e.is_stopped());
+    assert!(e.shutdown_controller().is_triggered());
+    assert!(!e.metrics().is_ready());
+}
+
+#[test]
+fn sentinel_tracks_authentication_and_departure() {
+    let mut e = engine();
+    let hub = e.transport().clone();
+    let id = hub
+        .with_table(|t| t.admit(([127, 0, 0, 1], 5555).into(), 0))
+        .unwrap();
+    hub.with_table(|t| t.mark_authenticated(id, None)).unwrap();
+    e.step_tick(0).unwrap();
+    let text = e.metrics().render_prometheus(None);
+    assert!(text.contains("comfort_authenticated_sessions 1\n"));
+    assert!(text.contains("comfort_connections_accepted_total 1\n"));
+    e.step_tick(1_000_000).unwrap();
+    let text = e.metrics().render_prometheus(None);
+    assert!(text.contains("comfort_authenticated_sessions 0\n"));
+    assert!(text.contains("comfort_connections_accepted_total 1\n"));
 }
 
 #[test]

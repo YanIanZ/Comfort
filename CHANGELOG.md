@@ -6,6 +6,50 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### 1.6 runtime update
+
+Runtime crates and the PostgreSQL adapter only. The SQLite, HTTP, ENet and Lua adapters,
+the TypeScript SDK and the examples are unchanged. The package version is unchanged and
+this is not a release.
+
+#### Migration required
+
+- WAL stores keep the highest deleted version and advance beyond it. After a key was
+  deleted and the log compacted, older builds refuse the file. Never downgrade in
+  place. Stop all writers and keep a verified backup of the old file first.
+- The PostgreSQL adapter keeps the same floor in the new table `comfort_kv_floor` and
+  audits deletes in the same transaction. Back it up and restore it together with
+  `comfort_kv`. Do not run older writers against a migrated database.
+- The SQLite adapter does not have this floor yet.
+
+#### Changed
+
+- Unknown configuration fields and configuration files above 1 MiB are rejected.
+- Handshakes with malformed capabilities, mismatched message IDs, chat that is not
+  UTF-8 and invalid deserialized identifiers are rejected.
+- A session cannot take over the player of another one. Disconnect it first.
+- `IDEMPOTENCY_KEY_EXPIRED` now tells callers to reconcile the original transaction.
+  Never create a replacement key for a transfer with an unknown result.
+- Writes to a WAL stop after a failed directory sync until the store is opened again.
+- Tick periods keep the configured frequency, and a failed module tick stops the engine.
+- World snapshots with impossible geometry are rejected.
+
+#### Added
+
+- Verified WAL backups with `WalStorage::backup_verified`, background compaction with
+  at most one job per store, and an example for restoring a backup.
+- One-use game tickets that end with their parent session.
+- Optional byte limits for each receiver and each sender, and replacement of queued
+  snapshots by newer ones.
+- Position updates against acknowledged baselines, and checked travel between worlds.
+- Review-only detectors in `Integrity`, validation helpers for application messages,
+  client certificates for private TLS services, and further Shield and tick metrics.
+
+#### Fixed
+
+- PostgreSQL waits are bounded. Inconsistent receipts and invalid balances are refused.
+- Invalid identities of trusted proxies are rejected before they are counted.
+
 ### 1.3 development
 
 - Added an offline 5K workload calculator and a 5,000-transfer WAL recovery

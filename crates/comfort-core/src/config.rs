@@ -9,7 +9,7 @@ use crate::error::{ComfortError, ComfortResult};
 
 /// Top-level server configuration with secure, bounded defaults.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct ComfortConfig {
     /// Human-readable server instance name.
     pub server_name: String,
@@ -181,9 +181,7 @@ impl ComfortConfig {
                 "shield hysteresis requires overload_exit_utilization_pct < overload_enter_utilization_pct <= 100",
             ));
         }
-        if self.world.chunk_size == 0 || self.world.chunk_size > 128 {
-            return Err(ComfortError::config("world.chunk_size must be 1..=128"));
-        }
+        self.world.validate_geometry()?;
         resource_budget.validate()?;
         let estimated_mib = self.estimate_admission_memory_mib(resource_budget, gateway_limits);
         if estimated_mib > resource_budget.max_deployment_memory_mib {
@@ -230,9 +228,17 @@ impl ComfortConfig {
 }
 
 fn read_config(path: &Path) -> ComfortResult<String> {
-    std::fs::read_to_string(path).map_err(|err| {
-        ComfortError::config(format!("failed to read config {}: {err}", path.display()))
-    })
+    use std::io::Read;
+    let mut content = String::new();
+    std::fs::File::open(path)
+        .and_then(|file| file.take(1_048_577).read_to_string(&mut content))
+        .map_err(|err| {
+            ComfortError::config(format!("failed to read config {}: {err}", path.display()))
+        })?;
+    if content.len() > 1_048_576 {
+        return Err(ComfortError::limit_exceeded("configuration exceeds 1 MiB"));
+    }
+    Ok(content)
 }
 
 /// A server configuration together with the additional resource and gateway limits.
@@ -269,9 +275,12 @@ impl DeploymentConfig {
     /// ```
     pub fn from_toml_str(raw: &str) -> ComfortResult<Self> {
         fn invalid_toml(err: toml::de::Error) -> ComfortError {
-            ComfortError::config(format!("invalid TOML: {err}"))
+            ComfortError::config(format!("invalid TOML at byte range {:?}", err.span()))
         }
 
+        if raw.len() > 1_048_576 {
+            return Err(ComfortError::limit_exceeded("configuration exceeds 1 MiB"));
+        }
         let mut root: toml::Table = toml::from_str(raw).map_err(invalid_toml)?;
         let resource_budget = root
             .remove("resource_budget")
@@ -320,7 +329,7 @@ impl DeploymentConfig {
 /// Additional configured limits for HTTP response buffering and WebSocket upgrades.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct GatewayLimits {
     /// Maximum buffered HTTP response body size in bytes.
     pub max_response_body_bytes: usize,
@@ -356,7 +365,7 @@ impl GatewayLimits {
 
 /// Authoritative simulation loop parameters.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct EngineConfig {
     /// Simulation ticks per second (default: `20` Hz = 50 ms/tick).
     pub tick_rate_hz: u32,
@@ -381,7 +390,7 @@ impl Default for EngineConfig {
 
 /// Transport bind addresses and frame/queue limits.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct TransportConfig {
     /// Generic TCP transport bind address.
     pub tcp_bind: SocketAddr,
@@ -428,7 +437,7 @@ impl Default for TransportConfig {
 
 /// HTTPS/HTTP gateway and management plane configuration.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct GatewayConfig {
     /// Public HTTP/HTTPS bind address.
     pub public_bind: SocketAddr,
@@ -492,7 +501,7 @@ impl Default for GatewayConfig {
 
 /// Anti-DDoS Shield rate limits, NAT subnet budgets, and hysteresis thresholds.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct ShieldConfig {
     /// Bounded maximum entries in per-source rate-limiter table (prevents RAM exhaustion).
     pub limiter_table_capacity: usize,
@@ -535,7 +544,7 @@ impl Default for ShieldConfig {
 
 /// World and spatial interest configuration.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct WorldConfig {
     /// Width/height of each square chunk in tiles.
     pub chunk_size: u16,
@@ -547,6 +556,24 @@ pub struct WorldConfig {
     pub interest_radius_chunks: u16,
     /// Default player inventory slot count.
     pub default_inventory_slots: usize,
+}
+
+impl WorldConfig {
+    /// Checks allocation and observer search limits before materializing a world.
+    pub fn validate_geometry(&self) -> ComfortResult<()> {
+        let chunks = u64::from(self.default_width_chunks) * u64::from(self.default_height_chunks);
+        let edge = u64::from(self.chunk_size);
+        if !(1..=128).contains(&edge)
+            || !(1..=65536).contains(&chunks)
+            || chunks * edge * edge > 1_048_576
+            || self.interest_radius_chunks > 64
+        {
+            return Err(ComfortError::config(
+                "world geometry exceeds chunk, tile or observer bounds",
+            ));
+        }
+        Ok(())
+    }
 }
 
 impl Default for WorldConfig {
@@ -563,7 +590,7 @@ impl Default for WorldConfig {
 
 /// Persistence backend configuration.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct StorageConfig {
     /// Backend selector (`memory`, `wal`, `sqlite`, `postgres`).
     pub backend: String,
@@ -585,7 +612,7 @@ impl Default for StorageConfig {
 
 /// Deployment-wide memory, world, session, and password-hashing resource caps.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct ResourceBudgetConfig {
     /// Ceiling for the admission buffer allowance estimated during configuration validation.
     pub max_deployment_memory_mib: usize,
@@ -646,6 +673,18 @@ impl ResourceBudgetConfig {
 #[cfg(test)]
 mod listener_tests {
     use super::*;
+    #[test]
+    fn unknown_security_fields_fail_without_echoing_secrets() {
+        for raw in [
+            "[shield]\nper_ip_rpz=10",
+            "[gateway]\nunknown='sensitive-value'",
+            "unknown=1",
+        ] {
+            let err = DeploymentConfig::from_toml_str(raw).unwrap_err();
+            assert!(!err.to_string().contains("sensitive-value"));
+        }
+    }
+
     #[test]
     fn admission_requires_two_tokens_even_on_an_empty_listener() {
         let mut config = ComfortConfig::default();

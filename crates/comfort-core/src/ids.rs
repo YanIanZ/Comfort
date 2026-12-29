@@ -9,9 +9,15 @@ use crate::error::{ComfortError, ComfortResult};
 macro_rules! define_u64_id {
     ($(#[$meta:meta])* $name:ident, $prefix:literal) => {
         $(#[$meta])*
-        #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
         #[repr(transparent)]
         pub struct $name(u64);
+
+        impl<'de> Deserialize<'de> for $name {
+            fn deserialize<D:serde::Deserializer<'de>>(d:D)->Result<Self,D::Error> {
+                Self::new(u64::deserialize(d)?).ok_or_else(||serde::de::Error::custom("zero ID"))
+            }
+        }
 
         impl $name {
             /// Creates a new typed identifier from a raw `u64` (must be non-zero).
@@ -101,8 +107,18 @@ impl VersionToken {
 }
 
 /// Validated ASCII identifier for worlds, quests, activities, and idempotency keys.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
 pub struct SlugId(String);
+
+impl<'de> Deserialize<'de> for SlugId {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let v = String::deserialize(d)?;
+        if v.trim() != v {
+            return Err(serde::de::Error::custom("noncanonical identifier"));
+        }
+        Self::parse(v).map_err(serde::de::Error::custom)
+    }
+}
 
 impl SlugId {
     /// Maximum byte length for a slug identifier.
@@ -250,8 +266,18 @@ impl fmt::Display for WorldId {
 }
 
 /// Caller-supplied idempotency key for atomic storage and economy mutations.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
 pub struct IdempotencyKey(String);
+
+impl<'de> Deserialize<'de> for IdempotencyKey {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let v = String::deserialize(d)?;
+        if v.trim() != v {
+            return Err(serde::de::Error::custom("noncanonical identifier"));
+        }
+        Self::parse(v).map_err(serde::de::Error::custom)
+    }
+}
 
 impl IdempotencyKey {
     /// Maximum byte length of an idempotency key.
@@ -294,3 +320,11 @@ pub type QuestId = SlugId;
 
 /// Typed activity identifier alias.
 pub type ActivityId = SlugId;
+
+#[test]
+fn deserialize_checks_identity_invariants() {
+    assert!(serde_json::from_str::<AccountId>("0").is_err());
+    assert!(serde_json::from_str::<IdempotencyKey>(r#"" key""#).is_err());
+    assert!(serde_json::from_str::<SlugId>(r#""a/b""#).is_err());
+    assert_eq!(serde_json::from_str::<AccountId>("1").unwrap().get(), 1);
+}

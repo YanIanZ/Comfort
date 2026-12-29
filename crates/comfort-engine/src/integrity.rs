@@ -95,6 +95,18 @@ impl IntegrityConfig {
             ..Self::default()
         }
     }
+    /// Strict fixed-cadence enforcement for hosts that never batch movement.
+    /// Allows one action per tick and no banked movement. Review-only signals
+    /// stay advisory. Use observation first to calibrate against legitimate lag.
+    pub fn strict() -> Self {
+        Self {
+            fixed_step: true,
+            jitter_ticks: 0,
+            actions_per_tick: 1,
+            ..Self::hardened()
+        }
+    }
+
     /// Tighter limits for slower games, without automatic disconnections.
     pub fn hardened() -> Self {
         Self {
@@ -187,6 +199,38 @@ pub struct ViolationEvent {
     pub throttle_until: TickNumber,
     /// Explicitly configured operator advice.
     pub recommendation: Option<Recommendation>,
+}
+
+/// One retained decision including the rule weight before decay or saturation.
+/// The event carries authoritative tick, position, attempted input, reason,
+/// rejection, resulting hold and any advisory recommendation.
+#[derive(Clone, Copy, Debug)]
+pub struct Decision {
+    /// Existing decision context. Recommendations are never applied automatically.
+    pub event: ViolationEvent,
+    /// Rule severity points, even when scoring is disabled.
+    pub severity: u16,
+    /// Policy active when the decision was made.
+    pub mode: Mode,
+}
+
+impl Decision {
+    /// Stable built-in identifiers for policy version 1. IDs 256 and above
+    /// denote legacy callback slots and require a pinned registration order.
+    pub fn rule_id(&self) -> u16 {
+        match self.event.reason {
+            Violation::Ownership => 1,
+            Violation::Stale => 2,
+            Violation::Movement => 3,
+            Violation::Frequency => 4,
+            Violation::Cooldown => 5,
+            Violation::Reach => 6,
+            Violation::Inventory => 7,
+            Violation::Economy => 8,
+            Violation::Throttled => 9,
+            Violation::Rule(index) => 256 + u16::from(index),
+        }
+    }
 }
 
 /// Fixed-size replay, budget and detection state. Drop on despawn.
@@ -425,6 +469,66 @@ const MAX_RULES: usize = 8;
 enum Rule {
     Input(fn(&Context) -> u16),
     History(fn(&Context, &ActionState) -> u16),
+    Signal(u32, u16, fn(&Context, &ActionState) -> Option<Signal>),
+}
+
+/// Review-only heuristic. Confidence never changes gameplay permissions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Signal {
+    /// Operator-defined impact rating.
+    pub severity: u8,
+    /// Estimated confidence percentage, capped at 100 when recorded.
+    pub confidence: u8,
+}
+
+/// Identity scoped to a server entity lifetime. Keep in protected operator storage.
+#[derive(Debug, Clone, Copy)]
+pub struct Review {
+    /// Stable server-assigned detector identifier.
+    pub rule_id: u32,
+    /// Detector revision.
+    pub version: u16,
+    /// Entity at observation.
+    pub player: PlayerId,
+    /// Authoritative simulation time.
+    pub tick: TickNumber,
+    /// Bounded classification.
+    pub signal: Signal,
+}
+
+/// Checks velocity and acceleration against server-defined limits in 2D or 3D.
+/// Use authoritative time in seconds and reset the baseline on server impulses.
+///
+/// ```
+/// assert!(comfort_engine::integrity::motion_allowed([0.;3],[1.,0.,0.],0.5,2.,2.));
+/// ```
+pub fn motion_allowed<const N: usize>(
+    previous: [f32; N],
+    velocity: [f32; N],
+    seconds: f32,
+    max_speed: f32,
+    max_accel: f32,
+) -> bool {
+    if !matches!(N, 2 | 3)
+        || !seconds.is_finite()
+        || seconds <= 0.
+        || !max_speed.is_finite()
+        || max_speed < 0.
+        || !max_accel.is_finite()
+        || max_accel < 0.
+    {
+        return false;
+    }
+    let mut speed = 0.;
+    let mut change = 0.;
+    for (prev, v) in previous.into_iter().zip(velocity) {
+        let v = f64::from(v);
+        let delta = v - f64::from(prev);
+        speed += v * v;
+        change += delta * delta;
+    }
+    speed <= f64::from(max_speed).powi(2)
+        && change <= (f64::from(max_accel) * f64::from(seconds)).powi(2)
 }
 
 /// Server policy with bounded FIFO telemetry and ordered rule registration.
@@ -433,7 +537,8 @@ pub struct Integrity {
     config: IntegrityConfig,
     capacity: f64,
     rules: Vec<Rule>,
-    events: VecDeque<ViolationEvent>,
+    events: VecDeque<Decision>,
+    reviews: VecDeque<Review>,
     history: usize,
     dropped: u64,
 }
@@ -451,6 +556,7 @@ impl Integrity {
             config,
             rules: Vec::new(),
             events: VecDeque::new(),
+            reviews: VecDeque::new(),
             history,
             dropped: 0,
         }
@@ -513,6 +619,41 @@ impl Integrity {
         self.add_rule(Rule::History(rule))
     }
 
+    /// Adds a Guardian detector to the shared eight-rule budget. Signals only
+    /// enter a bounded review channel, even in enforcement mode.
+    ///
+    /// ```
+    /// use comfort_engine::integrity::*;
+    /// let mut policy=Integrity::default();
+    /// policy.register_signal(100,1,|_,state| (state.actions_this_tick()>5)
+    ///     .then_some(Signal{severity:1,confidence:40}))?;
+    /// # Ok::<(),comfort_core::ComfortError>(())
+    /// ```
+    pub fn register_signal(
+        &mut self,
+        id: u32,
+        version: u16,
+        rule: fn(&Context, &ActionState) -> Option<Signal>,
+    ) -> ComfortResult<()> {
+        if id == 0
+            || version == 0
+            || self
+                .rules
+                .iter()
+                .any(|r| matches!(r,Rule::Signal(existing,..) if *existing==id))
+        {
+            return Err(ComfortError::validation(
+                "invalid or duplicate detector ID or version",
+            ));
+        }
+        self.add_rule(Rule::Signal(id, version, rule))
+    }
+
+    /// Drains review-only signals in observation order.
+    pub fn drain_reviews(&mut self) -> impl Iterator<Item = Review> + '_ {
+        self.reviews.drain(..)
+    }
+
     fn add_rule(&mut self, rule: Rule) -> ComfortResult<()> {
         if self.rules.len() >= MAX_RULES {
             return Err(ComfortError::limit_exceeded("integrity rule limit"));
@@ -522,6 +663,16 @@ impl Integrity {
     }
     /// Drains retained events (up to 256) in insertion order.
     pub fn drain(&mut self) -> impl Iterator<Item = ViolationEvent> + '_ {
+        self.drain_decisions().map(|d| d.event)
+    }
+    /// Drains the same bounded FIFO as drain, retaining severity and mode.
+    /// Consume one view per tick. Keep evidence in private operator storage.
+    ///
+    /// ```
+    /// let mut guard=comfort_engine::integrity::Integrity::default();
+    /// assert_eq!(guard.drain_decisions().count(),0);
+    /// ```
+    pub fn drain_decisions(&mut self) -> impl Iterator<Item = Decision> + '_ {
         self.events.drain(..)
     }
     /// Number of events evicted or skipped because history was disabled.
@@ -552,17 +703,21 @@ impl Integrity {
             }
             self.events.pop_front();
         }
-        self.events.push_back(ViolationEvent {
-            context: ctx,
-            reason,
-            score: state.score,
-            rejected: !matches!(reason, Violation::Rule(_)),
-            throttle_until: if state.hold == 0 {
-                TickNumber(0)
-            } else {
-                TickNumber(state.last_tick.saturating_add(u64::from(state.hold)))
+        self.events.push_back(Decision {
+            severity: points,
+            mode: cfg.mode,
+            event: ViolationEvent {
+                context: ctx,
+                reason,
+                score: state.score,
+                rejected: !matches!(reason, Violation::Rule(_)),
+                throttle_until: if state.hold == 0 {
+                    TickNumber(0)
+                } else {
+                    TickNumber(state.last_tick.saturating_add(u64::from(state.hold)))
+                },
+                recommendation: advice,
             },
-            recommendation: advice,
         });
     }
 
@@ -704,6 +859,26 @@ impl Integrity {
             let points = match self.rules[index] {
                 Rule::Input(f) => f(&ctx),
                 Rule::History(f) => f(&ctx, state),
+                Rule::Signal(rule_id, version, f) => {
+                    if let Some(mut signal) = f(&ctx, state) {
+                        signal.confidence = signal.confidence.min(100);
+                        if self.reviews.len() == self.history {
+                            self.dropped = self.dropped.saturating_add(1);
+                            if self.history == 0 {
+                                continue;
+                            }
+                            self.reviews.pop_front();
+                        }
+                        self.reviews.push_back(Review {
+                            rule_id,
+                            version,
+                            player: ctx.intent.player,
+                            tick: ctx.tick,
+                            signal,
+                        });
+                    }
+                    continue;
+                }
             };
             if points != 0 {
                 self.record(state, ctx, Violation::Rule(index as u8), points);
@@ -930,7 +1105,7 @@ mod tests {
             })
             .sum();
         let pages = table.pages.capacity() * size_of::<Option<Page>>();
-        let events = guard.events.capacity() * size_of::<ViolationEvent>();
+        let events = guard.events.capacity() * size_of::<Decision>();
         let rules = guard.rules.capacity() * size_of::<Rule>();
         let fixed = size_of::<Integrity>() + size_of::<ActionTable>();
         let bytes = slots + pages + events + rules + fixed;
@@ -1002,5 +1177,59 @@ mod tests {
         s.despawn_player(last).unwrap();
         assert!(s.actions.pages.iter().all(Option::is_none));
         assert!(s.actions.overflow.is_empty());
+    }
+}
+
+/// Operator adjudication of a review-only detector observation.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ReviewOutcome {
+    /// The operator confirmed the detector finding.
+    Confirmed,
+    /// The action was legitimate.
+    FalsePositive,
+    /// Insufficient evidence. Excluded from the decided sample.
+    Inconclusive,
+}
+
+/// Constant-space counts for one detector version. These never change enforcement.
+/// Submit each independently adjudicated review once. The caller owns deduplication.
+///
+/// ```
+/// use comfort_engine::integrity::ReviewTally;
+/// let tally = ReviewTally::new(12, 1)?;
+/// assert_eq!(tally.counts(), (0,0,0));
+/// # Ok::<(), comfort_core::ComfortError>(())
+/// ```
+#[derive(Debug)]
+pub struct ReviewTally {
+    detector: (u32, u16),
+    counts: [u64; 3],
+}
+
+impl ReviewTally {
+    /// Use the same nonzero identity as [Integrity::register_signal].
+    pub fn new(rule_id: u32, version: u16) -> ComfortResult<Self> {
+        if rule_id == 0 || version == 0 {
+            return Err(ComfortError::validation("invalid detector identity"));
+        }
+        Ok(Self {
+            detector: (rule_id, version),
+            counts: [0; 3],
+        })
+    }
+    /// Reject unrelated observations without retaining player identity or changing counts.
+    pub fn record(&mut self, review: &Review, outcome: ReviewOutcome) -> ComfortResult<()> {
+        if self.detector != (review.rule_id, review.version) {
+            return Err(ComfortError::validation("detector mismatch"));
+        }
+        let count = &mut self.counts[outcome as usize];
+        *count = count
+            .checked_add(1)
+            .ok_or_else(|| ComfortError::limit_exceeded("review count exhausted"))?;
+        Ok(())
+    }
+    /// Confirmed, false positive and inconclusive counts, in that order.
+    pub fn counts(&self) -> (u64, u64, u64) {
+        (self.counts[0], self.counts[1], self.counts[2])
     }
 }
