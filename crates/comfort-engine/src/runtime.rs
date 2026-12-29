@@ -11,8 +11,8 @@ use comfort_core::{
     TypedRegistry, WorldId,
 };
 use comfort_net::{SessionEnvelope, ShutdownController, TransportHub};
-use comfort_security::metrics::SentinelMetrics;
-use comfort_security::shield::ShieldEngine;
+use comfort_security::metrics::{SecurityEvent, SentinelMetrics};
+use comfort_security::shield::{DefenseState, PressureSample, ShieldEngine};
 
 use crate::gameplay::{
     ActivityPhase, CommandRouter, EventBus, GameEvent, QuestTracker, ScheduledActivity,
@@ -356,6 +356,67 @@ impl EngineState {
         Ok(())
     }
 
+    /// Move an existing player to a different, already loaded world.
+    /// The host authorizes travel. Session, inventory and replay state survive.
+    /// All checks precede edits. Invalidate old replication baselines on success.
+    ///
+    /// ```
+    /// # use comfort_engine::ComfortEngine;
+    /// # use comfort_core::{SessionId, WorldId};
+    /// let mut engine = ComfortEngine::new(Default::default())?;
+    /// let state = engine.state_mut();
+    /// let player = state.spawn_player(SessionId::new(1).unwrap(), WorldId::parse("A")?, 2., 2.)?;
+    /// let target = WorldId::parse("B")?;
+    /// state.try_ensure_world(target.clone())?;
+    /// state.transfer_world(player, target, 3., 4.)?;
+    /// # Ok::<(), comfort_core::ComfortError>(())
+    /// ```
+    pub fn transfer_world(
+        &mut self,
+        player: PlayerId,
+        target: WorldId,
+        x: f32,
+        y: f32,
+    ) -> ComfortResult<()> {
+        let p = self
+            .players
+            .get(&player)
+            .ok_or_else(|| ComfortError::not_found("player not found"))?;
+        if p.world_id == target {
+            return Err(ComfortError::conflict("use teleport within a world"));
+        }
+        let limit = self.resource_budget.max_players_per_world;
+        if self.players.len() > limit
+            && self
+                .players
+                .values()
+                .filter(|p| p.world_id == target)
+                .take(limit)
+                .count()
+                >= limit
+        {
+            return Err(ComfortError::limit_exceeded("destination world full"));
+        }
+        let [Some(source), Some(dest)] = self.worlds.get_disjoint_mut([&p.world_id, &target])
+        else {
+            return Err(ComfortError::not_found("world not loaded"));
+        };
+        let body = Aabb2D::new(x, y, p.body.width, p.body.height)?;
+        if dest.intersects_solid(body) {
+            return Err(ComfortError::validation("invalid world destination"));
+        }
+        let p = self.players.get_mut(&player).expect("validated player");
+        source.interest_mut().remove_player(player);
+        dest.interest_mut().upsert_player(player, x, y);
+        p.world_id = target.clone();
+        p.body = body;
+        let _ = self.events.publish(GameEvent::PlayerJoinedWorld {
+            player_id: player,
+            world_id: target,
+        });
+        Ok(())
+    }
+
     /// Executes trusted simulation movement (never raw network input) & spatial-interest updates across multiple independent worlds in
     /// parallel using scoped worker threads, committing entity positions and `PlayerMoved` events
     /// in deterministic caller input order. Invalid batches leave the world state unchanged.
@@ -415,22 +476,36 @@ impl EngineState {
         let workers = std::thread::available_parallelism()
             .map_or(1, |count| count.get().min(MAX_PARALLEL_WORKERS))
             .min(task_count);
+        let run_worker = |worker: usize, count: usize| -> ComfortResult<Vec<MoveResult>> {
+            let width = tasks.len().div_ceil(count).min(MAX_WORLDS_PER_TASK);
+            let mut chunks = tasks.chunks(width).skip(worker).step_by(count);
+            let mut results = calculate(chunks.next().expect("one chunk per worker"))?;
+            for chunk in chunks {
+                results.extend(calculate(chunk)?);
+            }
+            Ok(results)
+        };
         let mut flat = if workers <= 1 || moves.len() < PARALLEL_THRESHOLD {
-            calculate(&tasks)?
+            run_worker(0, 1)?
         } else {
             std::thread::scope(|scope| {
-                let handles: Vec<_> = tasks
-                    .chunks(tasks.len().div_ceil(workers))
-                    .map(|chunk| scope.spawn(move || calculate(chunk)))
-                    .collect();
-                let mut results = Vec::with_capacity(moves.len());
-                for handle in handles {
-                    let batch = handle
-                        .join()
-                        .map_err(|_| ComfortError::internal("world worker panicked"))??;
-                    results.extend(batch);
+                let mut handles = Vec::with_capacity(workers);
+                for worker in 0..workers {
+                    let handle = std::thread::Builder::new()
+                        .spawn_scoped(scope, move || run_worker(worker, workers))
+                        .map_err(|_| ComfortError::overloaded("world worker unavailable"))?;
+                    handles.push(handle);
                 }
-                Ok::<_, ComfortError>(results)
+                let mut results = Vec::with_capacity(moves.len());
+                let mut failure = None;
+                for handle in handles {
+                    match handle.join() {
+                        Ok(Ok(batch)) => results.extend(batch),
+                        Ok(Err(err)) => failure = Some(err),
+                        Err(_) => failure = Some(ComfortError::internal("world worker panicked")),
+                    }
+                }
+                failure.map_or(Ok(results), Err)
             })?
         };
         flat.sort_unstable_by_key(|item| item.0);
@@ -462,6 +537,9 @@ pub struct ComfortEngine {
     state: EngineState,
     modules: ModuleManager,
     transport: TransportHub,
+    shed_incident: bool,
+    host_memory_pct: u8,
+    unhealthy: bool,
     shield: Arc<ShieldEngine>,
     metrics: Arc<SentinelMetrics>,
     logger: Arc<BoundedLogger>,
@@ -544,6 +622,9 @@ impl ComfortEngine {
             },
             modules: ModuleManager::new(),
             transport,
+            shed_incident: false,
+            host_memory_pct: 0,
+            unhealthy: false,
             shield,
             metrics,
             logger,
@@ -581,6 +662,13 @@ impl ComfortEngine {
     /// Shared [`TransportHub`].
     pub fn transport(&self) -> &TransportHub {
         &self.transport
+    }
+
+    /// Supplies host memory budget utilization and health for subsequent ticks.
+    /// Refresh from trusted monitoring. Values persist until explicitly replaced.
+    pub fn set_host_pressure(&mut self, memory_pct: u8, unhealthy: bool) {
+        self.host_memory_pct = memory_pct.min(100);
+        self.unhealthy = unhealthy;
     }
 
     /// Shared [`ShieldEngine`].
@@ -702,7 +790,13 @@ impl ComfortEngine {
         let tick = self.state.current_tick;
 
         let util = self.transport.utilization_pct();
-        self.shield.update_utilization(util);
+        let queued = self.transport.queued_frame_bytes();
+        let budget = self
+            .state
+            .config
+            .transport
+            .queued_frame_budget_bytes()
+            .max(1);
 
         self.transport.poll_fair_inbound_into(
             &mut self.inbound_scratch,
@@ -714,6 +808,17 @@ impl ComfortEngine {
             for env in self.inbound_scratch.drain(..) {
                 if let Err(err) = (handler)(&mut self.state, env) {
                     self.metrics.record_error(err.kind());
+                    let event = match err.kind() {
+                        comfort_core::ErrorKind::Unauthorized
+                        | comfort_core::ErrorKind::Forbidden => Some(SecurityEvent::AuthDenied),
+                        comfort_core::ErrorKind::Storage => Some(SecurityEvent::Storage),
+                        comfort_core::ErrorKind::Script => Some(SecurityEvent::Script),
+                        comfort_core::ErrorKind::Conflict => Some(SecurityEvent::Conflict),
+                        _ => None,
+                    };
+                    if let Some(event) = event {
+                        self.metrics.record_security(event, now_ms);
+                    }
                 }
             }
         } else {
@@ -744,16 +849,54 @@ impl ComfortEngine {
         self.modules.tick_all(tick, &mut self.state.registry)?;
 
         let emitted = self.state.events.len();
+        let _ = self.transport.reap_idle(now_ms);
         let t_metrics = self.transport.metrics();
         self.metrics
             .set_active_connections(t_metrics.active_sessions as u64);
         self.metrics.set_queue_depth(emitted as u64);
 
-        let _ = self.transport.reap_idle(now_ms);
+        self.metrics.sample_transport(
+            t_metrics.authenticated_sessions as u64,
+            t_metrics.accepted_total,
+            queued as u64,
+            t_metrics.inbound_backpressure_drops,
+            t_metrics.outbound_backpressure_drops,
+        );
         self.state.current_tick = tick.next();
 
         let duration_us = u64::try_from(t0.elapsed().as_micros()).unwrap_or(u64::MAX);
+        let latency =
+            duration_us.saturating_mul(u64::from(self.state.config.engine.tick_rate_hz)) / 10_000;
+        let defense = self.shield.update_pressure(
+            PressureSample {
+                connections: util,
+                queue: (queued.saturating_mul(100) / budget).min(100) as u8,
+                latency: latency.min(100) as u8,
+                memory: self.host_memory_pct,
+                unhealthy: self.unhealthy,
+            },
+            now_ms,
+        );
+        let alarm = matches!(
+            defense,
+            DefenseState::Critical | DefenseState::Emergency | DefenseState::Recovery
+        );
+        if alarm != self.shed_incident {
+            self.metrics.record_security(
+                if alarm {
+                    SecurityEvent::Pressure
+                } else {
+                    SecurityEvent::Recovery
+                },
+                now_ms,
+            );
+            self.shed_incident = alarm;
+        }
         self.metrics.observe_tick_duration_us(duration_us);
+        if duration_us.saturating_mul(u64::from(self.state.config.engine.tick_rate_hz)) > 1_000_000
+        {
+            self.metrics.inc_tick_overrun();
+        }
 
         Ok(TickReport {
             tick,
@@ -767,12 +910,13 @@ impl ComfortEngine {
     /// then performs graceful reverse-order module shutdown.
     pub async fn run_until_shutdown(&mut self) -> ComfortResult<()> {
         self.start()?;
-        let interval_ms = (1000 / self.state.config.engine.tick_rate_hz.max(1)).max(1);
-        let mut ticker = tokio::time::interval(Duration::from_millis(u64::from(interval_ms)));
+        // Integer milliseconds turn 60 Hz into 62.5 Hz. Round once to ns.
+        let hz = u64::from(self.state.config.engine.tick_rate_hz.clamp(1, 240));
+        let mut ticker = tokio::time::interval(Duration::from_nanos((1_000_000_000 + hz / 2) / hz));
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
         let mut shutdown_rx = self.shutdown.clone();
-        let start_instant = Instant::now();
+        let start_instant = tokio::time::Instant::now();
 
         loop {
             tokio::select! {
@@ -780,7 +924,12 @@ impl ComfortEngine {
                 () = shutdown_rx.cancelled() => break,
                 _ = ticker.tick() => {
                     let elapsed_ms = u64::try_from(start_instant.elapsed().as_millis()).unwrap_or(0);
-                    self.step_tick(elapsed_ms)?;
+                    if let Err(err)=self.step_tick(elapsed_ms){
+                        if let Err(cleanup)=self.shutdown(){
+                            self.metrics.record_error(cleanup.kind());
+                        }
+                        return Err(err);
+                    }
                     // Clear consumed tick events after module processing without heap allocation:
                     self.state.events.clear();
                 }

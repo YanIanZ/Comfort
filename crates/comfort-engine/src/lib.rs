@@ -32,6 +32,7 @@
 pub mod gameplay;
 pub mod integrity;
 pub mod inventory;
+pub mod replication;
 pub mod runtime;
 pub mod world;
 
@@ -303,7 +304,7 @@ mod tests {
 
     #[test]
     fn parallel_multi_world_stepping_is_bit_equivalent_to_serial_execution() {
-        for worlds in [6, 33, 64, 128] {
+        for worlds in [6, 33, 64, 128, 257] {
             assert_serial_equivalence(worlds);
         }
     }

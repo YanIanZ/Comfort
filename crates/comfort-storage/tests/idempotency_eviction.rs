@@ -247,8 +247,10 @@ async fn durable_index_survives_restart_and_compaction() {
         .await
         .unwrap_err();
     assert_eq!(err.code(), "limit_exceeded");
+    let copy = dir.path().join("verified.wal");
+    store.backup_verified(&copy).unwrap();
     drop(store);
-    let store = WalStorage::open_wal(&path).unwrap();
+    let store = WalStorage::open_wal(&copy).unwrap();
     check(&store, alice, bob).await;
     // A checkpoint must not consume a user key or evict a real receipt.
     let fresh = store

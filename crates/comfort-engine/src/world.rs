@@ -108,8 +108,16 @@ impl Chunk {
             return Err(ComfortError::validation("local chunk tile out of bounds"));
         }
         let idx = usize::from(ly) * usize::from(self.size) + usize::from(lx);
-        self.tiles[idx] = cell;
-        self.revision = self.revision.saturating_add(1);
+        let tile = self
+            .tiles
+            .get_mut(idx)
+            .ok_or_else(|| ComfortError::storage("missing tile"))?;
+        let revision = self
+            .revision
+            .checked_add(1)
+            .ok_or_else(|| ComfortError::storage("chunk revision exhausted"))?;
+        *tile = cell;
+        self.revision = revision;
         Ok(())
     }
 }
@@ -217,6 +225,15 @@ impl SpatialInterestGrid {
         out.clear();
         let (cx, cy) = self.tile_to_cell(tile_x, tile_y);
         let r = self.radius_chunks;
+        if r > 64 {
+            for (&(x, y), bucket) in &self.cells {
+                if x.abs_diff(cx) <= r as u32 && y.abs_diff(cy) <= r as u32 {
+                    out.extend_from_slice(bucket);
+                }
+            }
+            out.sort_unstable();
+            return;
+        }
         let mut runs = 0;
         for dy in -r..=r {
             for dx in -r..=r {
@@ -262,6 +279,7 @@ impl SpatialInterestGrid {
 
 /// Authoritative chunked world instance with collision solver, spatial interest, and snapshot persistence.
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(try_from = "WorldSnapshot")]
 pub struct WorldInstance {
     /// Normalized world ID.
     pub id: WorldId,
@@ -276,6 +294,34 @@ pub struct WorldInstance {
     chunks: Vec<Chunk>,
     #[serde(skip)]
     interest: SpatialInterestGrid,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WorldSnapshot {
+    id: WorldId,
+    chunk_size: u16,
+    width_chunks: u16,
+    height_chunks: u16,
+    version: VersionToken,
+    chunks: Vec<Chunk>,
+}
+
+impl TryFrom<WorldSnapshot> for WorldInstance {
+    type Error = ComfortError;
+    fn try_from(data: WorldSnapshot) -> ComfortResult<Self> {
+        let world = Self {
+            id: data.id,
+            chunk_size: data.chunk_size,
+            width_chunks: data.width_chunks,
+            height_chunks: data.height_chunks,
+            version: data.version,
+            chunks: data.chunks,
+            interest: SpatialInterestGrid::new(data.chunk_size, 0),
+        };
+        world.validate_snapshot()?;
+        Ok(world)
+    }
 }
 
 impl WorldInstance {
@@ -350,7 +396,10 @@ impl WorldInstance {
         let lx = (tx % cs) as u16;
         let ly = (ty % cs) as u16;
         let idx = cy * usize::from(self.width_chunks) + cx;
-        self.chunks[idx].set(lx, ly, cell)
+        self.chunks
+            .get_mut(idx)
+            .ok_or_else(|| ComfortError::storage("missing chunk"))?
+            .set(lx, ly, cell)
     }
 
     /// Mutable borrow of the world's [`SpatialInterestGrid`].
@@ -442,16 +491,52 @@ impl WorldInstance {
         Ok((body, collided))
     }
 
+    fn validate_snapshot(&self) -> ComfortResult<()> {
+        WorldConfig {
+            chunk_size: self.chunk_size,
+            default_width_chunks: self.width_chunks,
+            default_height_chunks: self.height_chunks,
+            ..WorldConfig::default()
+        }
+        .validate_geometry()?;
+        let width = usize::from(self.width_chunks);
+        if self.chunks.len() != width * usize::from(self.height_chunks)
+            || self.chunks.iter().enumerate().any(|(i, c)| {
+                usize::from(c.cx) != i % width
+                    || usize::from(c.cy) != i / width
+                    || c.size != self.chunk_size
+                    || c.tiles.len() != usize::from(self.chunk_size).pow(2)
+                    || c.revision == 0
+            })
+        {
+            return Err(ComfortError::storage(
+                "invalid snapshot geometry or revision",
+            ));
+        }
+        Ok(())
+    }
+
     /// Serializes the entire world deterministically to JSON snapshot bytes.
     pub fn to_snapshot_bytes(&self) -> ComfortResult<Vec<u8>> {
+        self.validate_snapshot()?;
         serde_json::to_vec(self)
             .map_err(|e| ComfortError::storage(format!("world snapshot encode failed: {e}")))
     }
 
     /// Restores a world instance from snapshot bytes.
     pub fn from_snapshot_bytes(bytes: &[u8], interest_radius_chunks: u16) -> ComfortResult<Self> {
-        let mut world: Self = serde_json::from_slice(bytes)
-            .map_err(|e| ComfortError::storage(format!("world snapshot decode failed: {e}")))?;
+        if bytes.len() > 64 * 1024 * 1024 || interest_radius_chunks > 64 {
+            return Err(ComfortError::limit_exceeded(
+                "snapshot byte or radius limit exceeded",
+            ));
+        }
+        let mut world: Self = serde_json::from_slice(bytes).map_err(|e| {
+            ComfortError::storage(format!(
+                "world snapshot decode failed at {}:{}",
+                e.line(),
+                e.column()
+            ))
+        })?;
         world.rebuild_interest_config(interest_radius_chunks);
         Ok(world)
     }
@@ -524,4 +609,39 @@ pub fn filter_entities_within_radius_soa_into(
             matches.push(i);
         }
     }
+}
+
+#[test]
+fn snapshots_validate_geometry_before_world_access() {
+    let cfg = WorldConfig {
+        chunk_size: 2,
+        default_width_chunks: 2,
+        default_height_chunks: 1,
+        ..Default::default()
+    };
+    let world = WorldInstance::new(WorldId::parse("SAFE").unwrap(), &cfg);
+    let clean = serde_json::to_value(&world).unwrap();
+    for (path, value) in [
+        ("/width_chunks", serde_json::json!(0)),
+        ("/chunks/1/cx", serde_json::json!(0)),
+        ("/chunks/0/tiles", serde_json::json!([])),
+        ("/chunks/0/revision", serde_json::json!(0)),
+    ] {
+        let mut bad = clean.clone();
+        *bad.pointer_mut(path).unwrap() = value;
+        assert!(WorldInstance::from_snapshot_bytes(&serde_json::to_vec(&bad).unwrap(), 1).is_err());
+        assert!(serde_json::from_value::<WorldInstance>(bad).is_err());
+    }
+    let mut chunk = Chunk::new(0, 0, 1);
+    chunk.revision = u64::MAX;
+    assert!(chunk
+        .set(0, 0, TileCell::solid(ItemId::new(1).unwrap()))
+        .is_err());
+    assert_eq!(chunk.get(0, 0), Some(TileCell::AIR));
+    let huge = WorldConfig {
+        default_width_chunks: u16::MAX,
+        default_height_chunks: u16::MAX,
+        ..Default::default()
+    };
+    assert!(huge.validate_geometry().is_err());
 }

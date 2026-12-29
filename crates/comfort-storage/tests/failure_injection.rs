@@ -325,3 +325,91 @@ async fn occupied_compaction_paths_leave_wal_writable() {
     let reopened = WalStorage::open_wal(&path).unwrap();
     assert_eq!(reopened.balance(alice()).await.unwrap(), 10);
 }
+
+#[tokio::test]
+async fn recovery_rejects_duplicate_frames_and_preserves_key_budget() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("bounded.wal");
+    let open = || WalStorage::open_wal_with_limits(&path, Some(8192), 2);
+    let store = open().unwrap();
+    let key = IdempotencyKey::parse("a").unwrap();
+    assert!(store
+        .credit(
+            StorageActor::System,
+            alice(),
+            1,
+            key.clone(),
+            &"x".repeat(4097)
+        )
+        .await
+        .is_err());
+    assert_eq!(store.remaining_idempotency_keys(), 2);
+    store
+        .credit(StorageActor::System, alice(), 1, key, "ok")
+        .await
+        .unwrap();
+    store.compact().unwrap();
+    drop(store);
+    assert_eq!(open().unwrap().remaining_idempotency_keys(), 1);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().permissions().mode() & 0o077,
+            0
+        );
+    }
+    let bytes = std::fs::read(&path).unwrap();
+    std::fs::write(&path, bytes.repeat(2)).unwrap();
+    assert!(open().is_err());
+    assert_eq!(std::fs::read(&path).unwrap(), bytes.repeat(2));
+}
+
+#[test]
+fn oversized_wal_tail_is_preserved_for_operator_recovery() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tail.wal");
+    std::fs::write(&path, vec![b' '; 8 * 1024 * 1024 + 1]).unwrap();
+    assert!(WalStorage::open_wal(&path).is_err());
+    assert_eq!(std::fs::metadata(&path).unwrap().len(), 8 * 1024 * 1024 + 1);
+}
+
+#[tokio::test]
+async fn stale_writer_cannot_replace_a_recreated_key_after_compacted_restore() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("state");
+    let copy = dir.path().join("copy");
+    let actor = StorageActor::System;
+    let store = WalStorage::open_wal(&path).unwrap();
+    let old = store
+        .put_cas(actor.clone(), "ns", "k", Bytes::from_static(b"old"), None)
+        .await
+        .unwrap();
+    assert!(store.delete(actor.clone(), "ns", "k").await.unwrap());
+    drop(store);
+    let store = WalStorage::open_wal(&path).unwrap();
+    store.compact().unwrap();
+    store.backup_verified(&copy).unwrap();
+    drop(store);
+    let store = WalStorage::open_wal(&copy).unwrap();
+    let fresh = store
+        .put_cas(
+            actor.clone(),
+            "ns",
+            "k",
+            Bytes::from_static(b"new"),
+            Some(VersionToken::INITIAL),
+        )
+        .await
+        .unwrap();
+    assert_ne!(fresh, old);
+    let err = store
+        .put_cas(actor, "ns", "k", Bytes::from_static(b"stale"), Some(old))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code(), "conflict");
+    assert_eq!(
+        store.get("ns", "k").await.unwrap().unwrap().0,
+        Bytes::from_static(b"new")
+    );
+}

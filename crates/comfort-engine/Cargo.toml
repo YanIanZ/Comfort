@@ -26,3 +26,4 @@ tokio.workspace = true
 [dev-dependencies]
 comfort-testkit.workspace = true
 proptest = "1.12.0"
+tokio = { workspace = true, features = ["test-util"] }
