@@ -1,10 +1,10 @@
 # 1.3 development review
 
-Base 1792ba9. Version remains 1.2.0-rc.1. Apply RELEASE_GATES.md.
+Base 1792ba9. Release line 1.3.0. Apply RELEASE_GATES.md.
 
 ## C7 local follow-up · 2026-12-28
 
-[1.3 Linux 5K preflights](../benchmarks/cf13-5k-soak.md) passed with fixed sessions and 250 reconnects. The separate shared-host 24-hour hold is pending.
+[1.3 Linux 5K preflights](../benchmarks/cf13-5k-soak.md) passed with fixed sessions and 250 reconnects. The separate shared-host 24-hour TCP hold passed.
 
 [Linux VPS paired benchmark](../benchmarks/cf13-linux-vps.md) completed 14 runs.
 Tick p99 and minimal binary size remain above their objectives. The concurrent

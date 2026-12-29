@@ -5,7 +5,7 @@ TypeScript client SDK for Comfort Framework gameplay servers over WebSocket.
 ## Install
 
 ```bash
-npm install @yanianz/comfort-client@1.2.0-rc.1 --registry=https://npm.pkg.github.com
+npm install @yanianz/comfort-client@1.3.0 --registry=https://npm.pkg.github.com
 ```
 
 ## Usage
