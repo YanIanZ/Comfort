@@ -12,7 +12,6 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 VERSION = "1.2.0"
-CANDIDATE = "1.2.0-rc.1"
 NIGHTLY = "nightly-2026-12-20"
 MSRV = "1.89.0"
 SDK = Path("clients/typescript")
@@ -48,8 +47,7 @@ def stage():
                  SDK / "package.json", SDK / "package-lock.json"):
         file = dest / path
         text = file.read_text()
-        require(CANDIDATE in text, f"Expected {CANDIDATE} in {path}")
-        file.write_text(text.replace(CANDIDATE, VERSION))
+        require(VERSION in text, f"Expected {VERSION} in {path}")
     return dest
 
 
@@ -116,7 +114,7 @@ def binaries():
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--stage-only", action="store_true", help="copy and rewrite versions only")
+    parser.add_argument("--stage-only", action="store_true", help="copy and validate versions only")
     args = parser.parse_args()
     os.chdir(stage())
     if args.stage_only:

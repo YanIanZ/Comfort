@@ -6,13 +6,13 @@
 
 A lightweight, modular multiplayer game server framework powered by Rust.
 
-[![Version](https://img.shields.io/badge/version-1.2.0--rc.1-2563eb)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-1.2.0-2563eb)](CHANGELOG.md)
 [![Rust](https://img.shields.io/badge/Rust-1.89%2B-orange)](Cargo.toml)
 [![License: A2NC 1.0](https://img.shields.io/badge/license-A2NC--1.0-red)](LICENSE)
 [![Web](https://img.shields.io/badge/Web-SDK%20Preview-0d9488)](clients/typescript)
 
 - **Repository**: `https://github.com/YanIanZ/Comfort`
-- **Version**: `1.2.0-rc.1` (HyperCore release candidate). See the [1.2 roadmap](docs/roadmap/COMFORT_1.2_ROADMAP.md).
+- **Version**: `1.2.0`
 - **License**: [A2NC 1.0](LICENSE) (custom source-available license)
 
 [Quickstart](#quickstart) · [Architecture](#architecture) · [Performance](#performance) · [Roadmap](#roadmap) · [Documentation](#documentation)
@@ -29,7 +29,7 @@ Comfort is an independent server framework and SDK for authoritative multiplayer
 
 **HyperCore (1.2)** introduces a shared gameplay protocol, scheduler and memory improvements, and the first browser multiplayer preview. Comfort 2.0 aims to unify native and browser game development around the same authoritative engine.
 
-> **Release status:** The current workspace targets 1.2.0-rc.1. Browser APIs remain previews. The RC.1 release artifacts and GitHub packages were verified in the [release qualification report](docs/audits/RELEASE_QUALIFICATION.md); changes on main after that tag require separate verification. Stable 1.2 is not yet qualified.
+> Comfort 1.2.0 · [release notes and migration](https://github.com/YanIanZ/Comfort/blob/v1.2.0/docs/releases/1.2.0.md). Browser APIs remain previews.
 
 ## Capabilities
 

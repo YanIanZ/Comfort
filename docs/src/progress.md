@@ -1,5 +1,7 @@
 # Current roadmap and historical milestones
 
+Comfort 1.2.0 · [release notes and migration](https://github.com/YanIanZ/Comfort/blob/v1.2.0/docs/releases/1.2.0.md). Browser APIs remain previews. Earlier entries reflect the status at the time of testing.
+
 The [framework roadmap](https://github.com/YanIanZ/Comfort/blob/main/README.md#roadmap) sets connection targets of 20,000 for v1.2 and 50,000 for v1.3. The [RC.1 TCP loopback tests](benchmarks.md#rc1-tcp-loopback-trials) passed 5,000 concurrent connections across all three configurations. Larger counts remain experimental.
 
 The 1.2.0-rc.1 workspace records A1–A5, B1–B2 and RC.1 as implemented. RC.1 artifacts were verified on the tagged revision; follow-up compatibility, browser/device, soak and stable release gates remain pending. See the [HyperCore roadmap](https://github.com/YanIanZ/Comfort/blob/main/docs/roadmap/COMFORT_1.2_ROADMAP.md) and [progress ledger](https://github.com/YanIanZ/Comfort/blob/main/docs/roadmap/PROGRESS.md).

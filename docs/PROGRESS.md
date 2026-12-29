@@ -1,5 +1,7 @@
 # Comfort 1.2 engineering ledger
 
+Comfort 1.2.0 · [release notes and migration](https://github.com/YanIanZ/Comfort/blob/v1.2.0/docs/releases/1.2.0.md). Browser APIs remain previews. Earlier entries reflect the status at the time of testing.
+
 **Release held at 1.2.0-rc.1**. No public change authorized.
 
 ## PR #32 review, 2026-12-27

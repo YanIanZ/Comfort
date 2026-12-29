@@ -1,5 +1,7 @@
 # Comfort Framework progress
 
+Comfort 1.2.0 · [release notes and migration](https://github.com/YanIanZ/Comfort/blob/v1.2.0/docs/releases/1.2.0.md). Browser APIs remain previews. Earlier entries reflect the status at the time of testing.
+
 ## 1.2 candidate follow-up, 2026-12-27
 
 [PR #32](https://github.com/YanIanZ/Comfort/pull/32) restores benchmark

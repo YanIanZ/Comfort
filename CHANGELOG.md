@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.2.0]
+
+Comfort 1.2.0 · [release notes and migration](https://github.com/YanIanZ/Comfort/blob/v1.2.0/docs/releases/1.2.0.md). Browser APIs remain previews.
+
 ### Fixed
 
 - Restore the `comfort-bench` default for `cargo run -p comfort-benches` so the
