@@ -8,6 +8,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [1.4.0]
 
+- Corrected spent-key conflict guidance to prevent unsafe retries. The conflict code remains unchanged.
+
 - Added scoped single-use game tickets, Shield budgets, Guardian review signals and Sentinel incident counters.
 - Hardened plaintext listener policy, trusted proxy handling, application packet validation, WAL compaction and ledger checks.
 - Limited script execution and enforced registered capabilities.

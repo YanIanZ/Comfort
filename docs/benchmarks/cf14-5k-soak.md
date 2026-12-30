@@ -34,8 +34,9 @@ and 140,692.8 bytes respectively. This test does not establish mixed
 gameplay capacity, security coverage, storage durability or 15K support.
 
 Tested source identifier 418e75ed4737acd5c3f8c304ab103724640cbf5a.
-The release branch carries the Rust sources on public 1.3 history with
-updated manifests and documentation. The tested binary was built before
+The release branch carries the tested runtime on public 1.3 history.
+Post-run changes include the expired-key diagnostic and regression test,
+updated manifests and documentation. No load generator or TCP path changed. The tested binary was built before
 release versioning. SHA-256 digests below are for the qualification run.
 
 - Server `09891b7bd080f9e55547ed0bb3849cc8b5f2316cfe73576a4816986350baf6d8`

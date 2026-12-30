@@ -96,7 +96,9 @@ pub struct LedgerReceipt {
 
 /// Error returned when an idempotency key is known to have been used but its receipt
 /// has aged out of the bounded replay window (`ErrorKind::Conflict`, non-retryable as-is).
-pub const IDEMPOTENCY_KEY_EXPIRED: &str = "idempotency key expired; submit a new key";
+/// Reconcile the committed transaction. Changing the key would create a distinct operation.
+pub const IDEMPOTENCY_KEY_EXPIRED: &str =
+    "idempotency key expired. Reconcile the original transaction. Do not retry under a different key.";
 
 impl LedgerReceipt {
     /// Marks a receipt as replayed if the retry matches the committed operation.
