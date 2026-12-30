@@ -76,6 +76,13 @@ impl Default for ScriptSandboxConfig {
     }
 }
 
+fn check_deadline(deadline: std::time::Instant) -> ComfortResult<()> {
+    if std::time::Instant::now() >= deadline {
+        return Err(ComfortError::script("script deadline exceeded"));
+    }
+    Ok(())
+}
+
 fn validate_script_input(
     config: &ScriptSandboxConfig,
     source: &str,
@@ -142,6 +149,27 @@ impl ComfortScriptVm {
         source: &str,
         inputs: &HashMap<String, i64>,
     ) -> ComfortResult<ScriptExecutionOutcome> {
+        self.execute_until(
+            source,
+            inputs,
+            std::time::Instant::now() + std::time::Duration::from_millis(500),
+        )
+    }
+
+    /// Runs with a cooperative monotonic deadline and the configured fuel cap.
+    /// Use the subprocess sandbox for a hard wall-clock bound.
+    ///
+    /// ```
+    /// let vm=comfort_adapter_lua::ComfortScriptVm::new(Default::default());
+    /// assert!(vm.execute_until("",&Default::default(),std::time::Instant::now()).is_err());
+    /// ```
+    pub fn execute_until(
+        &self,
+        source: &str,
+        inputs: &HashMap<String, i64>,
+        deadline: std::time::Instant,
+    ) -> ComfortResult<ScriptExecutionOutcome> {
+        check_deadline(deadline)?;
         validate_script_input(&self.cfg, source, inputs)?;
         let lines: Vec<&str> = source
             .lines()
@@ -160,7 +188,8 @@ impl ComfortScriptVm {
             ));
         }
 
-        self.exec_block(&lines, 0, lines.len(), 0, &mut outcome)?;
+        self.exec_block(&lines, 0, lines.len(), 0, &mut outcome, deadline)?;
+        check_deadline(deadline)?;
         Ok(outcome)
     }
 
@@ -206,7 +235,7 @@ impl ComfortScriptVm {
         }
         vars.get(token)
             .copied()
-            .ok_or_else(|| ComfortError::script(format!("undefined script variable '{token}'")))
+            .ok_or_else(|| ComfortError::script("undefined script variable"))
     }
 
     fn find_matching_brace(lines: &[&str], open_idx: usize, end: usize) -> ComfortResult<usize> {
@@ -231,18 +260,20 @@ impl ComfortScriptVm {
         end: usize,
         depth: usize,
         outcome: &mut ScriptExecutionOutcome,
+        deadline: std::time::Instant,
     ) -> ComfortResult<()> {
-        if depth > self.cfg.max_depth {
+        if depth > self.cfg.max_depth.min(64) {
             return Err(ComfortError::script("script nesting depth limit exceeded"));
         }
         let mut pc = start;
         while pc < end {
+            check_deadline(deadline)?;
             self.consume_fuel(outcome)?;
             let line = lines[pc];
             if line == "}" {
                 return Err(ComfortError::script("unexpected '}'"));
             }
-            let parts: Vec<&str> = line.split_whitespace().collect();
+            let parts: Vec<&str> = line.split_whitespace().take(5).collect();
             match parts.as_slice() {
                 ["set", name, expr] => {
                     self.require_cap(ScriptCapability::StateVars)?;
@@ -283,7 +314,7 @@ impl ComfortScriptVm {
                     let lhs = Self::resolve_val(lhs_tok, &outcome.vars)?;
                     let rhs = Self::resolve_val(rhs_tok, &outcome.vars)?;
                     if lhs > rhs {
-                        self.exec_block(lines, pc + 1, close_idx, depth + 1, outcome)?;
+                        self.exec_block(lines, pc + 1, close_idx, depth + 1, outcome, deadline)?;
                     }
                     pc = close_idx + 1;
                 }
@@ -292,7 +323,7 @@ impl ComfortScriptVm {
                     let lhs = Self::resolve_val(lhs_tok, &outcome.vars)?;
                     let rhs = Self::resolve_val(rhs_tok, &outcome.vars)?;
                     if lhs == rhs {
-                        self.exec_block(lines, pc + 1, close_idx, depth + 1, outcome)?;
+                        self.exec_block(lines, pc + 1, close_idx, depth + 1, outcome, deadline)?;
                     }
                     pc = close_idx + 1;
                 }
@@ -303,8 +334,9 @@ impl ComfortScriptVm {
                         return Err(ComfortError::script("repeat count must be >= 0"));
                     }
                     for _ in 0..count {
+                        check_deadline(deadline)?;
                         self.consume_fuel(outcome)?;
-                        self.exec_block(lines, pc + 1, close_idx, depth + 1, outcome)?;
+                        self.exec_block(lines, pc + 1, close_idx, depth + 1, outcome, deadline)?;
                     }
                     pc = close_idx + 1;
                 }
@@ -323,14 +355,16 @@ impl ComfortScriptVm {
                     if !(0..=100_000).contains(&amt) {
                         return Err(ComfortError::script("grant_score outside allowed bounds"));
                     }
-                    outcome.score_awarded = outcome.score_awarded.saturating_add(amt);
+                    outcome.score_awarded = outcome
+                        .score_awarded
+                        .checked_add(amt)
+                        .filter(|n| *n <= 100_000)
+                        .ok_or_else(|| {
+                            ComfortError::limit_exceeded("script score budget exceeded")
+                        })?;
                     pc += 1;
                 }
-                _ => {
-                    return Err(ComfortError::script(format!(
-                        "invalid script syntax: '{line}'"
-                    )))
-                }
+                _ => return Err(ComfortError::script("invalid script syntax")),
             }
         }
         Ok(())
@@ -380,6 +414,27 @@ pub mod luau_vm {
             luau_source: &str,
             inputs: &HashMap<String, i64>,
         ) -> ComfortResult<ScriptExecutionOutcome> {
+            self.execute_until(
+                luau_source,
+                inputs,
+                std::time::Instant::now() + std::time::Duration::from_millis(500),
+            )
+        }
+
+        /// Checks the deadline on entry, Luau interrupts and before returning output.
+        /// Native callbacks and compilation are not preemptible.
+        ///
+        /// ```
+        /// let vm=comfort_adapter_lua::luau_vm::LuauSandbox::new(Default::default());
+        /// assert!(vm.execute_until("",&Default::default(),std::time::Instant::now()).is_err());
+        /// ```
+        pub fn execute_until(
+            &self,
+            luau_source: &str,
+            inputs: &HashMap<String, i64>,
+            deadline: std::time::Instant,
+        ) -> ComfortResult<ScriptExecutionOutcome> {
+            super::check_deadline(deadline)?;
             validate_script_input(&self.cfg, luau_source, inputs)?;
             let lua = Lua::new();
 
@@ -451,6 +506,9 @@ pub mod luau_vm {
             let steps_hook = Arc::clone(&steps);
             lua.set_interrupt(move |_| {
                 let cur = steps_hook.fetch_add(1, Ordering::Relaxed) + 1;
+                if std::time::Instant::now() >= deadline {
+                    return Err(mlua::Error::RuntimeError("script deadline exceeded".into()));
+                }
                 if cur > max_steps {
                     Err(mlua::Error::RuntimeError(
                         "Luau instruction fuel exhausted".into(),
@@ -500,6 +558,7 @@ pub mod luau_vm {
                 )));
             }
 
+            super::check_deadline(deadline)?;
             Ok(ScriptExecutionOutcome {
                 instructions_used: steps.load(Ordering::Relaxed),
                 memory_bytes_used: accounted,
@@ -514,6 +573,15 @@ pub mod luau_vm {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cumulative_award_is_limited() {
+        let mut cfg = ScriptSandboxConfig::default();
+        cfg.capabilities.insert(ScriptCapability::GrantScore);
+        assert!(ComfortScriptVm::new(cfg)
+            .execute("grant_score 100000\ngrant_score 1", &HashMap::new())
+            .is_err());
+    }
 
     #[test]
     fn sandbox_executes_valid_script_and_aborts_infinite_or_unprivileged_scripts() {

@@ -7,7 +7,7 @@
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fs::{File, OpenOptions};
 use std::future::Future;
-use std::io::{BufRead, BufReader, Seek, SeekFrom, Write};
+use std::io::{BufRead, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::Mutex;
@@ -96,7 +96,9 @@ pub struct LedgerReceipt {
 
 /// Error returned when an idempotency key is known to have been used but its receipt
 /// has aged out of the bounded replay window (`ErrorKind::Conflict`, non-retryable as-is).
-pub const IDEMPOTENCY_KEY_EXPIRED: &str = "idempotency key expired; submit a new key";
+/// Reconcile the committed transaction. Changing the key would create a distinct operation.
+pub const IDEMPOTENCY_KEY_EXPIRED: &str =
+    "idempotency key expired. Reconcile the original transaction. Do not retry under a different key.";
 
 impl LedgerReceipt {
     /// Marks a receipt as replayed if the retry matches the committed operation.
@@ -225,7 +227,8 @@ pub trait EconomyLedger: Send + Sync {
     fn recent_audits(&self, limit: usize) -> BoxFuture<'_, ComfortResult<Vec<StorageAuditEntry>>>;
 }
 
-fn validate_namespace_key(namespace: &str, key: &str) -> ComfortResult<()> {
+/// Shared key bounds applied before copying into a storage worker.
+pub fn validate_namespace_key(namespace: &str, key: &str) -> ComfortResult<()> {
     if namespace.is_empty() || namespace.len() > 64 {
         return Err(ComfortError::validation("namespace length must be 1..=64"));
     }
@@ -234,6 +237,29 @@ fn validate_namespace_key(namespace: &str, key: &str) -> ComfortResult<()> {
     }
     Ok(())
 }
+
+/// Validates the reason byte budget before queueing a ledger command.
+pub fn validate_reason(reason: &str) -> ComfortResult<()> {
+    if reason.len() > 4096 {
+        return Err(ComfortError::limit_exceeded(
+            "ledger reason exceeds 4096 bytes",
+        ));
+    }
+    Ok(())
+}
+
+fn private_file() -> OpenOptions {
+    let mut options = OpenOptions::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    options.read(true).write(true);
+    options
+}
+
+const MAX_LINE: usize = 8 * 1024 * 1024;
 
 fn short_sha256_hex(data: &[u8]) -> String {
     let digest = Sha256::digest(data);
@@ -364,6 +390,9 @@ impl CoreState {
         let mut line = serde_json::to_vec(&env)
             .map_err(|e| ComfortError::storage(format!("WAL envelope encode failed: {e}")))?;
         line.push(b'\n');
+        if line.len() > MAX_LINE {
+            return Err(ComfortError::limit_exceeded("WAL frame exceeds 8 MiB"));
+        }
         Ok(line)
     }
 
@@ -461,7 +490,7 @@ impl CoreState {
                 receipt,
                 reason,
             } => {
-                self.check_key_capacity(&receipt.idempotency_key)?;
+                self.require_fresh_key(&receipt.idempotency_key)?;
                 if let (Some(from), Some(bal)) = (receipt.from_account, receipt.from_balance_after)
                 {
                     self.balances.insert(from, bal);
@@ -491,7 +520,8 @@ impl CoreState {
                 idempotency_key,
                 tx_seq,
             } => {
-                self.check_key_capacity(&idempotency_key)?;
+                self.require_fresh_key(&idempotency_key)?;
+                self.next_tx_seq = self.next_tx_seq.max(tx_seq);
                 self.idempotency_seq
                     .entry(idempotency_key)
                     .and_modify(|existing| *existing = (*existing).min(tx_seq))
@@ -584,7 +614,7 @@ impl WalStorage {
         let mut recovered = 0usize;
         let mut discarded_tail = 0usize;
 
-        let mut file = OpenOptions::new()
+        let mut file = private_file()
             .create(true)
             .truncate(false)
             .read(true)
@@ -601,8 +631,15 @@ impl WalStorage {
         loop {
             line.clear();
             let read = reader
+                .by_ref()
+                .take(MAX_LINE as u64 + 1)
                 .read_until(b'\n', &mut line)
                 .map_err(|err| ComfortError::storage(format!("failed reading WAL: {err}")))?;
+            if read > MAX_LINE
+                || max_wal_bytes.is_some_and(|cap| offset.saturating_add(read as u64) > cap)
+            {
+                return Err(ComfortError::limit_exceeded("WAL exceeds recovery budget"));
+            }
             if read == 0 {
                 break;
             }
@@ -634,13 +671,20 @@ impl WalStorage {
                 }
                 let payload: WalRecordPayload = serde_json::from_str(&env.payload_json)
                     .map_err(|err| ComfortError::storage(format!("invalid WAL payload: {err}")))?;
-                core.next_wal_seq = core.next_wal_seq.max(env.seq);
+                if core.next_wal_seq.checked_add(1) != Some(env.seq) {
+                    return Err(ComfortError::storage("non-contiguous WAL sequence"));
+                }
+                core.next_wal_seq = env.seq;
                 core.apply_replayed_payload(payload)?;
                 recovered += 1;
             }
             offset += read as u64;
         }
 
+        if needs_separator && discarded_tail == 0 && max_wal_bytes.is_some_and(|cap| offset >= cap)
+        {
+            return Err(ComfortError::limit_exceeded("no room for WAL separator"));
+        }
         let mut final_bytes = offset;
         file.seek(SeekFrom::Start(offset))
             .and_then(|_| {
@@ -664,6 +708,15 @@ impl WalStorage {
             discarded_corrupt_tail: discarded_tail,
             state: Mutex::new(core),
         })
+    }
+
+    /// Remaining distinct ledger operations before the retained key cap.
+    /// Compaction preserves spent keys. Replays do not consume capacity.
+    pub fn remaining_idempotency_keys(&self) -> usize {
+        let guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        guard
+            .max_idempotency_keys
+            .saturating_sub(guard.idempotency_seq.len())
     }
 
     /// Current durable WAL byte length on disk (`0` for in-memory instances).
@@ -693,77 +746,15 @@ impl WalStorage {
             ));
         }
 
-        let mut lines = Vec::new();
         let mut seq = 0u64;
-        for ((namespace, key), (value, version)) in &guard.kv {
-            seq += 1;
-            let rec = WalRecordPayload::KvPut {
-                actor: StorageActor::System,
-                namespace: namespace.clone(),
-                key: key.clone(),
-                value_b64: base64::engine::general_purpose::STANDARD.encode(value),
-                version: *version,
-            };
-            lines.extend_from_slice(&CoreState::encode_wal_line(seq, &rec)?);
-        }
-
-        // Replay receipts in transaction order. Each account's last retained
-        // receipt already carries its current balance. Older receipts are immutable.
-        let mut receipt_accounts = std::collections::HashSet::new();
-        let mut index_keys: Vec<(&IdempotencyKey, u64)> =
-            guard.idempotency_seq.iter().map(|(k, s)| (k, *s)).collect();
-        index_keys.sort_by_key(|(_, s)| *s);
-        for (key, tx_seq) in index_keys {
-            if let Some(receipt) = guard.receipts.get(key) {
-                receipt_accounts.extend(receipt.from_account);
-                receipt_accounts.extend(receipt.to_account);
-                seq += 1;
-                let rec = WalRecordPayload::EconomyTx {
-                    actor: StorageActor::System,
-                    receipt: receipt.clone(),
-                    reason: "compacted_receipt".to_owned(),
-                };
-                lines.extend_from_slice(&CoreState::encode_wal_line(seq, &rec)?);
-            } else {
-                seq += 1;
-                let rec = WalRecordPayload::IdempotencyMarker {
-                    idempotency_key: key.clone(),
-                    tx_seq,
-                };
-                lines.extend_from_slice(&CoreState::encode_wal_line(seq, &rec)?);
-            }
-        }
-
-        let mut accounts: Vec<_> = guard.balances.iter().collect();
-        accounts.sort_by_key(|(acct, _)| acct.get());
-        for (account, balance) in accounts {
-            if *balance == 0 || receipt_accounts.contains(account) {
-                continue;
-            }
-            seq += 1;
-            let rec = WalRecordPayload::BalanceCheckpoint {
-                account: *account,
-                balance: *balance,
-            };
-            lines.extend_from_slice(&CoreState::encode_wal_line(seq, &rec)?);
-        }
-
-        let new_bytes = u64::try_from(lines.len()).unwrap_or(u64::MAX);
-        if let Some(limit) = guard.max_wal_bytes {
-            if new_bytes > limit {
-                return Err(ComfortError::limit_exceeded(format!(
-                    "compacted WAL snapshot ({new_bytes} bytes) exceeds max_wal_bytes ({limit} bytes)"
-                )));
-            }
-        }
-
+        let mut new_bytes = 0u64;
         // Never truncate an existing sibling, even after a crashed compaction.
         let mut staging = None;
         for slot in 0..16 {
             let mut name = wal_path.as_os_str().to_owned();
             name.push(format!(".compact.{slot}"));
             let path = PathBuf::from(name);
-            match OpenOptions::new()
+            match private_file()
                 .create_new(true)
                 .read(true)
                 .write(true)
@@ -789,12 +780,82 @@ impl WalStorage {
             tmp_file.try_lock().map_err(|e| {
                 ComfortError::storage(format!("failed locking compact WAL temp: {e}"))
             })?;
+            {
+                let mut writer = BufWriter::with_capacity(64 * 1024, &mut tmp_file);
+                let mut append = |seq, rec: &WalRecordPayload| -> ComfortResult<()> {
+                    let line = CoreState::encode_wal_line(seq, rec)?;
+                    new_bytes = new_bytes
+                        .checked_add(line.len() as u64)
+                        .ok_or_else(|| ComfortError::storage("snapshot size overflow"))?;
+                    if guard.max_wal_bytes.is_some_and(|limit| new_bytes > limit) {
+                        return Err(ComfortError::limit_exceeded(
+                            "compacted WAL exceeds byte budget",
+                        ));
+                    }
+                    writer
+                        .write_all(&line)
+                        .map_err(|e| ComfortError::storage(format!("snapshot write failed: {e}")))
+                };
+                for ((namespace, key), (value, version)) in &guard.kv {
+                    seq += 1;
+                    let rec = WalRecordPayload::KvPut {
+                        actor: StorageActor::System,
+                        namespace: namespace.clone(),
+                        key: key.clone(),
+                        value_b64: base64::engine::general_purpose::STANDARD.encode(value),
+                        version: *version,
+                    };
+                    append(seq, &rec)?;
+                }
+
+                // Replay receipts in transaction order. Each account's last retained
+                // receipt already carries its current balance. Older receipts are immutable.
+                let mut receipt_accounts = std::collections::HashSet::new();
+                let mut index_keys: Vec<(&IdempotencyKey, u64)> =
+                    guard.idempotency_seq.iter().map(|(k, s)| (k, *s)).collect();
+                index_keys.sort_by_key(|(_, s)| *s);
+                for (key, tx_seq) in index_keys {
+                    if let Some(receipt) = guard.receipts.get(key) {
+                        receipt_accounts.extend(receipt.from_account);
+                        receipt_accounts.extend(receipt.to_account);
+                        seq += 1;
+                        let rec = WalRecordPayload::EconomyTx {
+                            actor: StorageActor::System,
+                            receipt: receipt.clone(),
+                            reason: "compacted_receipt".to_owned(),
+                        };
+                        append(seq, &rec)?;
+                    } else {
+                        seq += 1;
+                        let rec = WalRecordPayload::IdempotencyMarker {
+                            idempotency_key: key.clone(),
+                            tx_seq,
+                        };
+                        append(seq, &rec)?;
+                    }
+                }
+
+                let mut accounts: Vec<_> = guard.balances.iter().collect();
+                accounts.sort_by_key(|(acct, _)| acct.get());
+                for (account, balance) in accounts {
+                    if *balance == 0 || receipt_accounts.contains(account) {
+                        continue;
+                    }
+                    seq += 1;
+                    let rec = WalRecordPayload::BalanceCheckpoint {
+                        account: *account,
+                        balance: *balance,
+                    };
+                    append(seq, &rec)?;
+                }
+
+                writer
+                    .flush()
+                    .map_err(|e| ComfortError::storage(format!("snapshot flush failed: {e}")))?;
+            }
             tmp_file
-                .write_all(&lines)
-                .and_then(|()| tmp_file.sync_all())
-                .map_err(|e| {
-                    ComfortError::storage(format!("failed writing compact WAL temp: {e}"))
-                })?;
+                .sync_all()
+                .map_err(|e| ComfortError::storage(format!("snapshot sync failed: {e}")))?;
             std::fs::rename(&tmp_path, wal_path)
                 .map_err(|e| ComfortError::storage(format!("failed renaming compact WAL: {e}")))
         };
@@ -881,7 +942,12 @@ impl KeyValueStore for WalStorage {
                     )));
                 }
             }
-            let new_ver = current_ver.increment();
+            let new_ver = VersionToken(
+                current_ver
+                    .0
+                    .checked_add(1)
+                    .ok_or_else(|| ComfortError::storage("KV version exhausted"))?,
+            );
             let wal_rec = WalRecordPayload::KvPut {
                 actor: actor.clone(),
                 namespace: namespace.to_owned(),
@@ -990,6 +1056,7 @@ impl EconomyLedger for WalStorage {
     ) -> BoxFuture<'a, ComfortResult<LedgerReceipt>> {
         Box::pin(async move {
             actor.authorize_credit()?;
+            validate_reason(reason)?;
             if amount == 0 {
                 return Err(ComfortError::validation("credit amount must be > 0"));
             }
@@ -1007,7 +1074,10 @@ impl EconomyLedger for WalStorage {
             let next = prev
                 .checked_add(amount)
                 .ok_or_else(|| ComfortError::limit_exceeded("account balance overflow"))?;
-            let tx_seq = guard.next_tx_seq + 1;
+            let tx_seq = guard
+                .next_tx_seq
+                .checked_add(1)
+                .ok_or_else(|| ComfortError::storage("transaction sequence exhausted"))?;
             let ts = now_unix_ms();
             let receipt = LedgerReceipt {
                 tx_seq,
@@ -1051,6 +1121,7 @@ impl EconomyLedger for WalStorage {
     ) -> BoxFuture<'a, ComfortResult<LedgerReceipt>> {
         Box::pin(async move {
             actor.authorize_debit(from_account)?;
+            validate_reason(reason)?;
             if amount == 0 {
                 return Err(ComfortError::validation("debit amount must be > 0"));
             }
@@ -1068,7 +1139,10 @@ impl EconomyLedger for WalStorage {
             let next = prev
                 .checked_sub(amount)
                 .ok_or_else(|| ComfortError::conflict("insufficient funds"))?;
-            let tx_seq = guard.next_tx_seq + 1;
+            let tx_seq = guard
+                .next_tx_seq
+                .checked_add(1)
+                .ok_or_else(|| ComfortError::storage("transaction sequence exhausted"))?;
             let ts = now_unix_ms();
             let receipt = LedgerReceipt {
                 tx_seq,
@@ -1113,6 +1187,7 @@ impl EconomyLedger for WalStorage {
     ) -> BoxFuture<'a, ComfortResult<LedgerReceipt>> {
         Box::pin(async move {
             actor.authorize_debit(from_account)?;
+            validate_reason(reason)?;
             if amount == 0 {
                 return Err(ComfortError::validation("transfer amount must be > 0"));
             }
@@ -1143,7 +1218,10 @@ impl EconomyLedger for WalStorage {
                 .checked_add(amount)
                 .ok_or_else(|| ComfortError::limit_exceeded("recipient balance overflow"))?;
 
-            let tx_seq = guard.next_tx_seq + 1;
+            let tx_seq = guard
+                .next_tx_seq
+                .checked_add(1)
+                .ok_or_else(|| ComfortError::storage("transaction sequence exhausted"))?;
             let ts = now_unix_ms();
             let receipt = LedgerReceipt {
                 tx_seq,

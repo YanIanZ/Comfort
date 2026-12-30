@@ -150,6 +150,7 @@ pub struct PluginRegistry {
     granted: HashSet<ScriptCapability>,
     plugins: HashMap<String, RegisteredPlugin>,
     total_hooks: usize,
+    failures: HashMap<String, u8>,
 }
 
 impl PluginRegistry {
@@ -160,6 +161,7 @@ impl PluginRegistry {
             granted,
             plugins: HashMap::new(),
             total_hooks: 0,
+            failures: HashMap::new(),
         }
     }
 
@@ -254,12 +256,71 @@ impl PluginRegistry {
         Ok(())
     }
 
+    /// Revokes a capability for all current and future registrations.
+    /// Affected plugins stay disabled until removed and reconfigured.
+    pub fn revoke(&mut self, capability: ScriptCapability) -> usize {
+        self.granted.remove(&capability);
+        let mut count = 0;
+        for plugin in self.plugins.values_mut() {
+            if plugin.manifest.requested_capabilities.contains(&capability) {
+                plugin.status = PluginStatus::Disabled;
+                count += 1;
+            }
+        }
+        count
+    }
+
+    /// Runs the built-in interpreter with exactly the manifest grants.
+    /// Three consecutive guest failures disable execution until operator review.
+    /// Native hook functions are trusted host code outside this sandbox.
+    ///
+    /// ```
+    /// use comfort_adapter_lua::plugin::PluginRegistry;
+    /// let mut registry=PluginRegistry::new(Default::default(),Default::default());
+    /// assert!(registry.execute_script("unknown","",&Default::default()).is_err());
+    /// ```
+    pub fn execute_script(
+        &mut self,
+        plugin: &str,
+        source: &str,
+        inputs: &HashMap<String, i64>,
+    ) -> ComfortResult<ScriptExecutionOutcome> {
+        let entry = self
+            .plugins
+            .get_mut(plugin)
+            .ok_or_else(|| ComfortError::not_found("unknown plugin"))?;
+        if entry.status != PluginStatus::Active {
+            return Err(ComfortError::forbidden("inactive plugin"));
+        }
+        let mut cfg = entry.manifest.sandbox.clone();
+        cfg.capabilities
+            .clone_from(&entry.manifest.requested_capabilities);
+        let result = crate::ComfortScriptVm::new(cfg).execute(source, inputs);
+        if result.is_err() {
+            let failures = self
+                .failures
+                .entry(entry.manifest.name.clone())
+                .or_default();
+            *failures = failures.saturating_add(1);
+            if *failures >= 3 {
+                entry.status = PluginStatus::Disabled;
+            }
+        } else {
+            self.failures.remove(plugin);
+        }
+        result
+    }
+
     /// Enables or disables a plugin. Unknown plugins are an error.
     pub fn set_status(&mut self, plugin: &str, status: PluginStatus) -> ComfortResult<()> {
         let registered = self
             .plugins
             .get_mut(plugin)
             .ok_or_else(|| ComfortError::not_found(format!("plugin {plugin} not registered")))?;
+        if status == PluginStatus::Active {
+            registered.manifest.validate(&self.granted)?;
+            self.failures.remove(plugin);
+        }
         registered.status = status;
         Ok(())
     }
@@ -270,6 +331,7 @@ impl PluginRegistry {
             .plugins
             .remove(plugin)
             .ok_or_else(|| ComfortError::not_found(format!("plugin {plugin} not registered")))?;
+        self.failures.remove(plugin);
         self.total_hooks -= removed.hooks.len();
         Ok(())
     }
@@ -299,9 +361,19 @@ impl PluginRegistry {
                 ComfortError::not_found(format!("hook {hook} not installed on plugin {plugin}"))
             })?;
         let events = (hook_entry.handler)(outcome)?;
-        let mut bytes = 0usize;
+        if !events.is_empty()
+            && !registered
+                .manifest
+                .requested_capabilities
+                .contains(&ScriptCapability::EmitEvents)
+        {
+            return Err(ComfortError::forbidden("hook lacks EmitEvents"));
+        }
+        let mut bytes = events
+            .len()
+            .saturating_mul(std::mem::size_of::<GameEvent>());
         for event in &events {
-            bytes += estimate_event_bytes(event);
+            bytes = bytes.saturating_add(estimate_event_bytes(event));
         }
         if bytes > self.limits.max_dispatch_output_bytes {
             return Err(ComfortError::limit_exceeded(format!(
@@ -349,6 +421,28 @@ mod tests {
             sandbox: ScriptSandboxConfig::default(),
             max_hooks: 1,
         }
+    }
+
+    #[test]
+    fn manifest_controls_runtime_and_quarantine() {
+        let cap = ScriptCapability::StateVars;
+        let mut r = PluginRegistry::new(Default::default(), granted(cap));
+        r.register(manifest("empty", &[])).unwrap();
+        for _ in 0..3 {
+            assert!(r
+                .execute_script("empty", "set a 1", &HashMap::new())
+                .is_err());
+        }
+        assert_eq!(r.status("empty"), Some(PluginStatus::Disabled));
+        r.register(manifest("allowed", &[cap])).unwrap();
+        assert!(r
+            .execute_script("allowed", "set a 1", &HashMap::new())
+            .is_ok());
+        assert_eq!(r.revoke(cap), 1);
+        assert!(r.set_status("allowed", PluginStatus::Active).is_err());
+        assert!(r
+            .execute_script("allowed", "set a 1", &HashMap::new())
+            .is_err());
     }
 
     #[test]

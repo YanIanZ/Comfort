@@ -594,25 +594,60 @@ impl TlsCertManager {
         self: &Arc<Self>,
         allow_tls12: bool,
     ) -> ComfortResult<Arc<ServerConfig>> {
+        self.server_config(allow_tls12, None)
+    }
+
+    /// Requires a TLS 1.3 client certificate signed by the supplied private roots.
+    /// The caller must authorize the verified service identity separately.
+    ///
+    /// ```
+    /// # use comfort_security::tls::TlsCertManager;
+    /// # fn configure(manager: &std::sync::Arc<TlsCertManager>, ca: &[u8])->comfort_core::ComfortResult<()> {
+    /// let config=manager.build_mtls_server_config(ca)?;
+    /// assert_eq!(config.max_early_data_size,0);
+    /// # Ok(()) }
+    /// ```
+    pub fn build_mtls_server_config(
+        self: &Arc<Self>,
+        client_ca_pem: &[u8],
+    ) -> ComfortResult<Arc<ServerConfig>> {
+        self.server_config(false, Some(client_ca_pem))
+    }
+
+    fn server_config(
+        self: &Arc<Self>,
+        allow_tls12: bool,
+        client_ca: Option<&[u8]>,
+    ) -> ComfortResult<Arc<ServerConfig>> {
         let versions: &[&'static rustls::SupportedProtocolVersion] = if allow_tls12 {
             &[&rustls::version::TLS13, &rustls::version::TLS12]
         } else {
             &[&rustls::version::TLS13]
         };
 
-        let mut cfg = ServerConfig::builder_with_provider(Arc::clone(&self.provider))
+        let builder = ServerConfig::builder_with_provider(Arc::clone(&self.provider))
             .with_protocol_versions(versions)
-            .map_err(|e| ComfortError::tls(format!("TLS protocol version setup failed: {e}")))?
-            .with_no_client_auth()
-            .with_cert_resolver(Arc::clone(self) as Arc<dyn ResolvesServerCert>);
+            .map_err(|e| ComfortError::tls(format!("TLS protocol version setup failed: {e}")))?;
+        let builder = if let Some(ca) = client_ca {
+            let roots = service_roots(ca)?;
+            let verifier = rustls::server::WebPkiClientVerifier::builder_with_provider(
+                Arc::new(roots),
+                Arc::clone(&self.provider),
+            )
+            .build()
+            .map_err(|_| ComfortError::tls("invalid client trust roots"))?;
+            builder.with_client_cert_verifier(verifier)
+        } else {
+            builder.with_no_client_auth()
+        };
+        let mut cfg = builder.with_cert_resolver(Arc::clone(self) as Arc<dyn ResolvesServerCert>);
 
         // Application requests can mutate state. Never accept replayable TLS early data.
         cfg.max_early_data_size = 0;
-        cfg.alpn_protocols = vec![
-            b"h2".to_vec(),
-            b"http/1.1".to_vec(),
-            ALPN_ACME_TLS_1.to_vec(),
-        ];
+        cfg.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+        if client_ca.is_none() {
+            cfg.alpn_protocols.push(ALPN_ACME_TLS_1.to_vec());
+        }
         Ok(Arc::new(cfg))
     }
 }
@@ -680,4 +715,101 @@ pub fn build_secure_client_config(
         .with_no_client_auth();
     cfg.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
     Ok(Arc::new(cfg))
+}
+
+fn service_roots(pem: &[u8]) -> ComfortResult<RootCertStore> {
+    if pem.len() > MAX_CERT_PEM_BYTES {
+        return Err(ComfortError::tls("CA bundle too large"));
+    }
+    let mut roots = RootCertStore::empty();
+    for cert in CertificateDer::pem_reader_iter(pem) {
+        roots
+            .add(cert.map_err(|_| ComfortError::tls("invalid CA bundle"))?)
+            .map_err(|_| ComfortError::tls("invalid trust anchor"))?;
+    }
+    if roots.is_empty() {
+        return Err(ComfortError::tls("empty service trust store"));
+    }
+    Ok(roots)
+}
+
+/// Builds a TLS 1.3 client with an explicit service trust store and client identity.
+/// Use a verified DNS name on connection. Public web roots are excluded.
+///
+/// ```
+/// # use comfort_security::tls::build_mtls_client_config;
+/// # fn configure(ca:&[u8],chain:&[u8],key:&[u8])->comfort_core::ComfortResult<()> {
+/// let config=build_mtls_client_config(ca,chain,key)?;
+/// assert!(!config.enable_early_data);
+/// # Ok(()) }
+/// ```
+pub fn build_mtls_client_config(
+    ca: &[u8],
+    chain: &[u8],
+    key: &[u8],
+) -> ComfortResult<Arc<ClientConfig>> {
+    if chain.len() > MAX_CERT_PEM_BYTES || key.len() > MAX_KEY_PEM_BYTES {
+        return Err(ComfortError::tls("identity exceeds PEM budget"));
+    }
+    let roots = service_roots(ca)?;
+    let certs = CertificateDer::pem_reader_iter(chain)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| ComfortError::tls("invalid client chain"))?;
+    let key =
+        PrivateKeyDer::from_pem_reader(key).map_err(|_| ComfortError::tls("invalid client key"))?;
+    #[allow(deprecated)]
+    let provider = Arc::new(default_provider());
+    let mut cfg = ClientConfig::builder_with_provider(provider)
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .map_err(|_| ComfortError::tls("TLS 1.3 unavailable"))?
+        .with_root_certificates(roots)
+        .with_client_auth_cert(certs, key)
+        .map_err(|_| ComfortError::tls("invalid client identity"))?;
+    cfg.enable_early_data = false;
+    cfg.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+    Ok(Arc::new(cfg))
+}
+
+#[test]
+fn service_handshake_requires_trusted_client() {
+    let (server, key) = generate_self_signed_pem(&["localhost"]).unwrap();
+    let (client, client_key) = generate_self_signed_pem(&["worker"]).unwrap();
+    let mgr = TlsCertManager::from_pem_bytes(
+        server.as_bytes(),
+        key.as_bytes(),
+        Arc::new(AcmeChallengeStore::new()),
+    )
+    .unwrap();
+    assert!(mgr.build_mtls_server_config(b"").is_err());
+    let exchange = |c: Arc<ClientConfig>| -> Result<bool, rustls::Error> {
+        let mut client_conn =
+            rustls::ClientConnection::new(c, ServerName::try_from("localhost").unwrap())?;
+        let mut server_conn = rustls::ServerConnection::new(
+            mgr.build_mtls_server_config(client.as_bytes()).unwrap(),
+        )?;
+        for _ in 0..8 {
+            let mut packet = Vec::new();
+            client_conn.write_tls(&mut packet).unwrap();
+            server_conn.read_tls(&mut packet.as_slice()).unwrap();
+            server_conn.process_new_packets()?;
+            packet.clear();
+            server_conn.write_tls(&mut packet).unwrap();
+            client_conn.read_tls(&mut packet.as_slice()).unwrap();
+            client_conn.process_new_packets()?;
+            if !client_conn.is_handshaking() && !server_conn.is_handshaking() {
+                return Ok(server_conn.peer_certificates().is_some());
+            }
+        }
+        Ok(false)
+    };
+    assert!(exchange(
+        build_mtls_client_config(server.as_bytes(), client.as_bytes(), client_key.as_bytes())
+            .unwrap()
+    )
+    .unwrap());
+    assert!(exchange(build_secure_client_config(Some(server.as_bytes())).unwrap()).is_err());
+    assert!(exchange(
+        build_mtls_client_config(server.as_bytes(), server.as_bytes(), key.as_bytes()).unwrap()
+    )
+    .is_err());
 }

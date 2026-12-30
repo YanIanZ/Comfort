@@ -20,6 +20,9 @@ use rand::RngCore;
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 
+mod tickets;
+pub use tickets::GameGrant;
+
 type HmacSha256 = Hmac<Sha256>;
 
 /// Wrapper for secret material whose `Debug` and `Display` implementations never leak plaintext.
@@ -330,8 +333,9 @@ impl AuthenticatedPrincipal {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 struct StoredToken {
+    ticket: Option<tickets::Pending>,
     mac_tag: [u8; 32],
     account_id: AccountId,
     roles: Vec<Role>,
@@ -452,7 +456,7 @@ impl AuthGuardVault {
             Ok(g) => g,
             Err(p) => p.into_inner(),
         };
-        let Some(stored) = g.sessions.get(&id_hash).cloned() else {
+        let Some(stored) = g.sessions.get(&id_hash) else {
             push_audit(
                 &mut g.audits,
                 now_ms,
@@ -487,7 +491,7 @@ impl AuthGuardVault {
         }
         Ok(AuthenticatedPrincipal {
             account_id: stored.account_id,
-            roles: stored.roles,
+            roles: stored.roles.clone(),
             expires_at_ms: stored.expires_at_ms,
         })
     }
@@ -635,6 +639,7 @@ impl VaultInner {
         self.sessions.insert(
             id,
             StoredToken {
+                ticket: None,
                 mac_tag: tag,
                 account_id,
                 roles,

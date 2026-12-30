@@ -180,8 +180,10 @@ async fn key_expired_conflict_is_deterministic_and_documented() {
         "documented deterministic window message expected, got: {}",
         err.message()
     );
-    // IDEMPOTENCY_KEY_EXPIRED is the stable contract string for the aged-out window.
-    assert!(IDEMPOTENCY_KEY_EXPIRED.contains("expired"));
+    assert_eq!(err.message(), IDEMPOTENCY_KEY_EXPIRED);
+    assert!(err.message().contains("Reconcile the original transaction"));
+    assert!(err.message().contains("Do not retry under a different key"));
+    assert_eq!(store.balance(alice).await.unwrap(), 32_769);
 }
 
 #[tokio::test]

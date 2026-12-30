@@ -27,7 +27,7 @@ use comfort_core::{ComfortError, ComfortResult, ErrorKind, GatewayConfig, Gatewa
 use comfort_net::{transport::accept_with_retry, ShutdownController};
 use comfort_security::auth::{AuthGuardVault, Permission};
 use comfort_security::firewall::AppFirewallFallback;
-use comfort_security::metrics::SentinelMetrics;
+use comfort_security::metrics::{SecurityEvent, SentinelMetrics};
 use comfort_security::proxy::{CorsPolicy, TrustedProxyPolicy, WebSocketOriginPolicy};
 use comfort_security::shield::{OperatorShieldOverride, ShieldEngine};
 use comfort_security::tls::{TlsCertManager, ALPN_ACME_TLS_1};
@@ -404,6 +404,60 @@ pub async fn spawn_gateway_with_limits_and_origins(
     ws_allowed_origins: Vec<String>,
     shutdown: ShutdownController,
 ) -> ComfortResult<RunningGateway> {
+    spawn_configured(
+        ctx,
+        handler,
+        ws_handler,
+        limits,
+        ws_allowed_origins,
+        shutdown,
+        None,
+    )
+    .await
+}
+
+/// Starts a TLS 1.3 gateway with mandatory client authentication for private services.
+/// Every certificate under the supplied CA can reach the handler. Apply RBAC too.
+/// The management socket remains separate. See [spawn_gateway_with_limits_and_origins].
+pub async fn spawn_mtls_gateway(
+    ctx: GatewaySecurityContext,
+    handler: Arc<dyn GatewayHandler>,
+    limits: GatewayLimits,
+    shutdown: ShutdownController,
+    client_ca_pem: &[u8],
+) -> ComfortResult<RunningGateway> {
+    spawn_configured(
+        ctx,
+        handler,
+        None,
+        limits,
+        Vec::new(),
+        shutdown,
+        Some(client_ca_pem),
+    )
+    .await
+}
+
+async fn spawn_configured(
+    ctx: GatewaySecurityContext,
+    handler: Arc<dyn GatewayHandler>,
+    ws_handler: Option<Arc<dyn GatewayWebSocketHandler>>,
+    limits: GatewayLimits,
+    ws_allowed_origins: Vec<String>,
+    shutdown: ShutdownController,
+    client_ca: Option<&[u8]>,
+) -> ComfortResult<RunningGateway> {
+    if ctx.tls.is_none()
+        && (client_ca.is_some()
+            || ctx.config.enable_hsts
+            || ctx.config.tls_cert_path.is_some()
+            || ctx.config.tls_key_path.is_some()
+            || !ctx.config.public_bind.ip().is_loopback())
+    {
+        return Err(ComfortError::config(
+            "TLS manager required for secure or non-loopback HTTP listener",
+        ));
+    }
     limits.validate()?;
     if !ctx.config.admin_bind.ip().is_loopback() && !ctx.config.allow_non_loopback_admin {
         return Err(ComfortError::config(
@@ -424,7 +478,10 @@ pub async fn spawn_gateway_with_limits_and_origins(
 
     let tls_acceptor = match &ctx.tls {
         Some(mgr) => {
-            let srv_cfg = mgr.build_server_config(ctx.config.allow_tls12)?;
+            let srv_cfg = match client_ca {
+                Some(ca) => mgr.build_mtls_server_config(ca)?,
+                None => mgr.build_server_config(ctx.config.allow_tls12)?,
+            };
             let now_sec = i64::try_from(now_ms() / 1000).unwrap_or(0);
             ctx.metrics
                 .set_tls_expiry_remaining_secs(mgr.earliest_expiry_remaining_secs(now_sec));
@@ -610,6 +667,14 @@ pub async fn spawn_gateway_with_limits_and_origins(
     })
 }
 
+fn ingress_ip(policy: &TrustedProxyPolicy, peer: IpAddr, headers: &HeaderMap) -> Option<IpAddr> {
+    if !policy.is_trusted(peer) {
+        return policy.checked_client_ip(peer, None, None);
+    }
+    let read = |key| headers.get(key).map(|v| v.to_str()).transpose().ok();
+    policy.checked_client_ip(peer, read("x-forwarded-for")?, read("forwarded")?)
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn process_public_request(
     mut req: Request<Incoming>,
@@ -674,18 +739,11 @@ async fn process_public_request(
             return build_error_response(StatusCode::BAD_REQUEST, "duplicate security header");
         }
     }
-    let xff = req
-        .headers()
-        .get("x-forwarded-for")
-        .and_then(|v| v.to_str().ok());
-    let fwd = req.headers().get("forwarded").and_then(|v| v.to_str().ok());
-    if proxy_policy.is_trusted(socket_peer_ip)
-        && req.headers().contains_key("forwarded")
-        && req.headers().contains_key("x-forwarded-for")
-    {
-        return build_error_response(StatusCode::BAD_REQUEST, "ambiguous forwarding headers");
-    }
-    let client_ip = proxy_policy.resolve_client_ip(socket_peer_ip, xff, fwd);
+    let Some(client_ip) = ingress_ip(&proxy_policy, socket_peer_ip, req.headers()) else {
+        ctx.metrics.inc_http_rejected();
+        ctx.metrics.record_error(ErrorKind::Validation);
+        return build_error_response(StatusCode::BAD_REQUEST, "invalid forwarding headers");
+    };
 
     if ctx.firewall_fallback.is_blocked(client_ip, now) {
         ctx.metrics.inc_http_rejected();
@@ -726,6 +784,11 @@ async fn process_public_request(
             .and_then(|v| v.to_str().ok())
             .is_some_and(|v| v.eq_ignore_ascii_case("websocket"));
     if wants_ws_upgrade {
+        if let Err(err) = ctx.shield.check_endpoint(1, 2, now) {
+            ctx.metrics.inc_http_rejected();
+            ctx.metrics.record_error(err.kind());
+            return build_error_response(StatusCode::TOO_MANY_REQUESTS, "upgrade budget exceeded");
+        }
         let Some(ws_h) = ws_handler.filter(|h| h.accepts_path(&path)) else {
             return build_error_response(
                 StatusCode::BAD_REQUEST,
@@ -910,6 +973,8 @@ async fn process_admin_request(
         .nth(1)
         .is_some()
     {
+        ctx.metrics
+            .record_security(SecurityEvent::AuthDenied, now_ms());
         ctx.metrics.record_error(ErrorKind::Unauthorized);
         return build_error_response(StatusCode::UNAUTHORIZED, "ambiguous authorization");
     }
@@ -919,6 +984,8 @@ async fn process_admin_request(
         .and_then(|v| v.to_str().ok())
         .and_then(|s| s.strip_prefix("Bearer "))
     else {
+        ctx.metrics
+            .record_security(SecurityEvent::AuthDenied, now_ms());
         ctx.metrics.record_error(ErrorKind::Unauthorized);
         return build_error_response(StatusCode::UNAUTHORIZED, "missing admin Bearer token");
     };
@@ -931,6 +998,8 @@ async fn process_admin_request(
                 .auth_vault
                 .authorize(&bearer, Permission::AdminMetricsRead, now)
             {
+                ctx.metrics
+                    .record_security(SecurityEvent::AuthDenied, now_ms());
                 ctx.metrics.record_error(err.kind());
                 let st =
                     StatusCode::from_u16(err.kind().http_status()).unwrap_or(StatusCode::FORBIDDEN);
@@ -953,6 +1022,8 @@ async fn process_admin_request(
                 .auth_vault
                 .authorize(&bearer, Permission::AdminCertReload, now)
             {
+                ctx.metrics
+                    .record_security(SecurityEvent::AuthDenied, now_ms());
                 ctx.metrics.record_error(err.kind());
                 let st =
                     StatusCode::from_u16(err.kind().http_status()).unwrap_or(StatusCode::FORBIDDEN);
@@ -968,16 +1039,41 @@ async fn process_admin_request(
                     "TLS file paths not configured",
                 );
             };
-            match tls_mgr.reload_from_pem_files(cert_p, key_p) {
-                Ok(meta) => finalize_plain(
-                    StatusCode::OK,
-                    "application/json",
-                    Bytes::from(format!(
-                        "{{\"reloaded\":true,\"generation\":{},\"not_after_unix\":{}}}",
-                        meta.reload_generation, meta.not_after_unix
-                    )),
+            // The permit lives inside the blocking job even if the HTTP task is canceled.
+            static RELOAD: Semaphore = Semaphore::const_new(1);
+            let Ok(permit) = RELOAD.try_acquire() else {
+                return build_error_response(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "certificate reload busy",
+                );
+            };
+            let manager = Arc::clone(tls_mgr);
+            let (cert, key) = (cert_p.clone(), key_p.clone());
+            match tokio::task::spawn_blocking(move || {
+                let _permit = permit;
+                manager.reload_from_pem_files(&cert, &key)
+            })
+            .await
+            {
+                Ok(Ok(meta)) => {
+                    ctx.metrics
+                        .record_security(SecurityEvent::CertReload, now_ms());
+                    finalize_plain(
+                        StatusCode::OK,
+                        "application/json",
+                        Bytes::from(format!(
+                            "{{\"reloaded\":true,\"generation\":{},\"not_after_unix\":{}}}",
+                            meta.reload_generation, meta.not_after_unix
+                        )),
+                    )
+                }
+                Ok(Err(_)) => {
+                    build_error_response(StatusCode::BAD_REQUEST, "certificate reload rejected")
+                }
+                Err(_) => build_error_response(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "certificate worker unavailable",
                 ),
-                Err(err) => build_error_response(StatusCode::BAD_REQUEST, err.message()),
             }
         }
         (Method::POST, "/admin/shield/override") => {
@@ -985,12 +1081,25 @@ async fn process_admin_request(
                 ctx.auth_vault
                     .authorize(&bearer, Permission::AdminShieldOverride, now)
             {
+                ctx.metrics
+                    .record_security(SecurityEvent::AuthDenied, now_ms());
                 ctx.metrics.record_error(err.kind());
                 let st =
                     StatusCode::from_u16(err.kind().http_status()).unwrap_or(StatusCode::FORBIDDEN);
                 return build_error_response(st, err.message());
             }
-            let Ok(collected) = Limited::new(req.into_body(), 1024).collect().await else {
+            let Ok(body) = tokio::time::timeout(
+                Duration::from_millis(ctx.config.request_timeout_ms),
+                Limited::new(req.into_body(), 1024).collect(),
+            )
+            .await
+            else {
+                return build_error_response(
+                    StatusCode::REQUEST_TIMEOUT,
+                    "override deadline exceeded",
+                );
+            };
+            let Ok(collected) = body else {
                 return build_error_response(
                     StatusCode::PAYLOAD_TOO_LARGE,
                     "override body too large",
@@ -1010,7 +1119,29 @@ async fn process_admin_request(
                     )
                 }
             };
+            let applied = now_ms();
+            if ctx
+                .auth_vault
+                .authorize(&bearer, Permission::AdminShieldOverride, applied)
+                .is_err()
+            {
+                ctx.metrics
+                    .record_security(SecurityEvent::AuthDenied, applied);
+                ctx.metrics.record_error(ErrorKind::Unauthorized);
+                return build_error_response(
+                    StatusCode::UNAUTHORIZED,
+                    "override permission expired",
+                );
+            }
             ctx.shield.set_operator_override(policy, 0);
+            ctx.metrics.record_security(
+                match policy {
+                    OperatorShieldOverride::Auto => SecurityEvent::OverrideAuto,
+                    OperatorShieldOverride::ForceNormal => SecurityEvent::OverrideNormal,
+                    OperatorShieldOverride::ForceShedPreAuth => SecurityEvent::OverrideShed,
+                },
+                applied,
+            );
             finalize_plain(
                 StatusCode::OK,
                 "application/json",
@@ -1309,6 +1440,33 @@ impl BoundedWsCodec {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn trusted_ingress_rejects_invalid_identity_before_shield() {
+        use http::HeaderValue;
+        let policy = TrustedProxyPolicy::from_cidr_strings(&["10.0.0.0/8".into()]).unwrap();
+        let peer = IpAddr::from([10, 0, 0, 1]);
+        let direct = IpAddr::from([192, 0, 2, 4]);
+        let mut headers = HeaderMap::new();
+        assert_eq!(ingress_ip(&policy, peer, &headers), Some(peer));
+        for raw in [
+            b"for=bad".as_slice(),
+            b"for=192.0.2.4;for=10.0.0.2",
+            br#"host="a;for=192.0.2.4;b=c""#,
+            &[0xff],
+        ] {
+            headers.insert("forwarded", HeaderValue::from_bytes(raw).unwrap());
+            assert_eq!(ingress_ip(&policy, peer, &headers), None);
+            assert_eq!(ingress_ip(&policy, direct, &headers), Some(direct));
+        }
+        headers.insert(
+            "forwarded",
+            HeaderValue::from_static("for=192.0.2.4;proto=https"),
+        );
+        assert_eq!(ingress_ip(&policy, peer, &headers), Some(direct));
+        headers.insert("x-forwarded-for", HeaderValue::from_static("192.0.2.4"));
+        assert_eq!(ingress_ip(&policy, peer, &headers), None);
+    }
+
     use comfort_core::{AccountId, ShieldConfig};
     #[test]
     fn reject_invalid_upgrade_and_noncanonical_control_frames() {

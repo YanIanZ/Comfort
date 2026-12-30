@@ -134,6 +134,16 @@ struct ChallengeBudget {
 }
 
 impl ChallengeBudget {
+    fn new(per_second: u32, burst: u32) -> Self {
+        let capacity = u64::from(burst) * 1000;
+        Self {
+            per_second,
+            capacity,
+            credit: capacity,
+            last_ms: 0,
+        }
+    }
+
     fn take(&mut self, now_ms: u64) -> bool {
         let elapsed = now_ms.saturating_sub(self.last_ms);
         self.last_ms = self.last_ms.max(now_ms);
@@ -158,7 +168,8 @@ pub struct EnetEndpoint {
     outbound_wire: Vec<(SocketAddr, Bytes)>,
     outbound_limit: usize,
     queued_challenges: usize,
-    challenge_budget: Option<ChallengeBudget>,
+    challenge_budget: ChallengeBudget,
+    challenge_rate_drops: u64,
     amplification_blocked: u64,
     invalid_cookies: u64,
     retransmits_total: u64,
@@ -184,6 +195,7 @@ impl EnetEndpoint {
 
     /// Creates an endpoint with an explicit 32-byte cookie secret (for deterministic simulation tests).
     pub fn with_secret(cfg: EnetConfig, cookie_secret: [u8; 32]) -> Self {
+        let rate = comfort_core::ShieldConfig::default().pre_auth_global_rps;
         let outbound_limit = cfg.max_peers.saturating_mul(4).clamp(64, 8192);
         Self {
             cfg,
@@ -195,7 +207,8 @@ impl EnetEndpoint {
             outbound_wire: Vec::new(),
             outbound_limit,
             queued_challenges: 0,
-            challenge_budget: None,
+            challenge_budget: ChallengeBudget::new(rate, rate.saturating_mul(2)),
+            challenge_rate_drops: 0,
             amplification_blocked: 0,
             invalid_cookies: 0,
             retransmits_total: 0,
@@ -203,8 +216,8 @@ impl EnetEndpoint {
     }
 
     /// Sets an endpoint-wide token bucket for cookie challenges before serving traffic.
-    /// The bucket starts full. Both arguments must be positive. By default only the
-    /// existing queue limit applies. Calling this builder again resets the bucket.
+    /// The bucket starts full. Both arguments must be positive. The default uses Shield’s
+    /// pre-auth rate and two seconds of burst capacity, plus the queue limit. Calling this builder again resets the bucket.
     ///
     /// Supply trusted monotonic milliseconds to [`Self::handle_datagram`]. Clock
     /// rollback grants no credit. Drains release queue slots without refilling
@@ -221,13 +234,7 @@ impl EnetEndpoint {
                 "challenge rate and burst must be positive",
             ));
         }
-        let capacity = u64::from(burst) * 1000;
-        self.challenge_budget = Some(ChallengeBudget {
-            per_second,
-            capacity,
-            credit: capacity,
-            last_ms: 0,
-        });
+        self.challenge_budget = ChallengeBudget::new(per_second, burst);
         Ok(self)
     }
 
@@ -349,11 +356,8 @@ impl EnetEndpoint {
                 {
                     return Err(ComfortError::overloaded("ENet challenge queue full"));
                 }
-                if self
-                    .challenge_budget
-                    .as_mut()
-                    .is_some_and(|budget| !budget.take(now_ms))
-                {
+                if !self.challenge_budget.take(now_ms) {
+                    self.challenge_rate_drops = self.challenge_rate_drops.saturating_add(1);
                     return Err(ComfortError::rate_limited("ENet challenge rate exhausted"));
                 }
                 let nonce = u64::from_be_bytes([
@@ -845,6 +849,11 @@ impl EnetEndpoint {
         self.peers_by_addr.len()
     }
 
+    /// Count of challenges denied by the endpoint rate, excluding queue saturation.
+    pub fn challenge_rate_drops(&self) -> u64 {
+        self.challenge_rate_drops
+    }
+
     /// Count of unpadded hello amplification attempts dropped silently.
     pub fn amplification_blocked(&self) -> u64 {
         self.amplification_blocked
@@ -902,6 +911,22 @@ mod tests {
                 count
             );
         }
+    }
+
+    #[test]
+    fn default_challenge_budget_is_temporal() {
+        let mut endpoint = EnetEndpoint::with_secret(Default::default(), [7; 32]);
+        let hello = EnetEndpoint::build_client_hello(1);
+        let peer = "127.0.0.1:4000".parse().unwrap();
+        let rate = comfort_core::ShieldConfig::default().pre_auth_global_rps;
+        for _ in 0..rate * 2 {
+            endpoint.handle_datagram(peer, hello.clone(), 0).unwrap();
+            assert_eq!(endpoint.drain_outbound_datagrams().len(), 1);
+        }
+        assert!(endpoint.handle_datagram(peer, hello.clone(), 0).is_err());
+        assert_eq!(endpoint.challenge_rate_drops(), 1);
+        assert_eq!(endpoint.active_peers(), 0);
+        assert!(endpoint.handle_datagram(peer, hello, 1000).is_ok());
     }
 
     #[test]

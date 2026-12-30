@@ -12,6 +12,8 @@
 //! The protocol is deliberately transport-agnostic: TCP, Comfort UDP, the standard ENet
 //! subset, secure WebSocket, and future WebTransport adapters all carry the same bytes.
 
+pub mod validation;
+
 use comfort_core::{ComfortError, ComfortResult};
 
 /// Protocol magic: "CPG" (Comfort Protocol Gameplay) + high byte reserved.
@@ -244,6 +246,12 @@ impl GameplayProtocol {
                 "gameplay message exceeds MAX_MESSAGE_BYTES",
             ));
         }
+        if !msg
+            .payload
+            .starts_with(&(msg.message_id as u16).to_be_bytes())
+        {
+            return Err(ComfortError::validation("message ID prefix mismatch"));
+        }
         let len = u16::try_from(msg.payload.len())
             .map_err(|_| ComfortError::limit_exceeded("gameplay message exceeds u16"))?;
         let flags = gameplay_flags(msg.message_id);
@@ -318,7 +326,10 @@ impl GameplayProtocol {
         dst: &mut bytes::BytesMut,
     ) -> ComfortResult<()> {
         // Payload: message_id(2) version(1) caps(reliable,ordered,datagram,encrypted,backpressure,lifecycle packed in 1 byte) max_payload(4)
-        let mut payload = bytes::BytesMut::with_capacity(7);
+        if self.max_version == 0 || !(2..=MAX_MESSAGE_BYTES).contains(&caps.max_payload_bytes) {
+            return Err(ComfortError::validation("invalid handshake capabilities"));
+        }
+        let mut payload = bytes::BytesMut::with_capacity(8);
         payload.extend_from_slice(&(MessageId::Handshake as u16).to_be_bytes());
         payload.extend_from_slice(&[self.max_version]);
         let cap_byte = (caps.reliable as u8)
@@ -348,6 +359,12 @@ impl GameplayProtocol {
         let version = payload[0];
         let cap_byte = payload[1];
         let max_payload = u32::from_be_bytes([payload[2], payload[3], payload[4], payload[5]]);
+        if version == 0
+            || cap_byte & 0xc0 != 0
+            || !(2..=MAX_MESSAGE_BYTES).contains(&(max_payload as usize))
+        {
+            return Err(ComfortError::validation("invalid handshake capabilities"));
+        }
         let caps = TransportCapabilities {
             reliable: cap_byte & 0x01 != 0,
             ordered: cap_byte & 0x02 != 0,
@@ -420,6 +437,25 @@ mod tests {
         bad.extend_from_slice(&[0, 2]);
         bad.extend_from_slice(&[0, 1]);
         assert!(protocol.decode(&bad).is_err());
+    }
+
+    #[test]
+    fn reject_invalid_handshake_before_writing() {
+        for body in [
+            [0, 0, 0, 0, 0, 8],
+            [1, 64, 0, 0, 0, 8],
+            [1, 0, 0, 0, 0, 0],
+            [1, 0, 0, 1, 0, 0],
+        ] {
+            assert!(GameplayProtocol::decode_handshake(&body).is_err());
+        }
+        let mut caps = TransportCapabilities::tcp();
+        caps.max_payload_bytes = usize::MAX;
+        let mut dst = bytes::BytesMut::new();
+        assert!(GameplayProtocol::default()
+            .encode_handshake(0, &caps, &mut dst)
+            .is_err());
+        assert!(dst.is_empty());
     }
 
     #[test]

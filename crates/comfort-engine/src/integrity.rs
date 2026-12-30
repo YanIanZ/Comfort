@@ -425,6 +425,66 @@ const MAX_RULES: usize = 8;
 enum Rule {
     Input(fn(&Context) -> u16),
     History(fn(&Context, &ActionState) -> u16),
+    Signal(u32, u16, fn(&Context, &ActionState) -> Option<Signal>),
+}
+
+/// Review-only heuristic. Confidence never changes gameplay permissions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Signal {
+    /// Operator-defined impact rating.
+    pub severity: u8,
+    /// Estimated confidence percentage, capped at 100 when recorded.
+    pub confidence: u8,
+}
+
+/// Identity scoped to a server entity lifetime. Keep in protected operator storage.
+#[derive(Debug, Clone, Copy)]
+pub struct Review {
+    /// Stable server-assigned detector identifier.
+    pub rule_id: u32,
+    /// Detector revision.
+    pub version: u16,
+    /// Entity at observation.
+    pub player: PlayerId,
+    /// Authoritative simulation time.
+    pub tick: TickNumber,
+    /// Bounded classification.
+    pub signal: Signal,
+}
+
+/// Checks velocity and acceleration against server-defined limits in 2D or 3D.
+/// Use authoritative time in seconds and reset the baseline on server impulses.
+///
+/// ```
+/// assert!(comfort_engine::integrity::motion_allowed([0.;3],[1.,0.,0.],0.5,2.,2.));
+/// ```
+pub fn motion_allowed<const N: usize>(
+    previous: [f32; N],
+    velocity: [f32; N],
+    seconds: f32,
+    max_speed: f32,
+    max_accel: f32,
+) -> bool {
+    if !matches!(N, 2 | 3)
+        || !seconds.is_finite()
+        || seconds <= 0.
+        || !max_speed.is_finite()
+        || max_speed < 0.
+        || !max_accel.is_finite()
+        || max_accel < 0.
+    {
+        return false;
+    }
+    let mut speed = 0.;
+    let mut change = 0.;
+    for (prev, v) in previous.into_iter().zip(velocity) {
+        let v = f64::from(v);
+        let delta = v - f64::from(prev);
+        speed += v * v;
+        change += delta * delta;
+    }
+    speed <= f64::from(max_speed).powi(2)
+        && change <= (f64::from(max_accel) * f64::from(seconds)).powi(2)
 }
 
 /// Server policy with bounded FIFO telemetry and ordered rule registration.
@@ -434,6 +494,7 @@ pub struct Integrity {
     capacity: f64,
     rules: Vec<Rule>,
     events: VecDeque<ViolationEvent>,
+    reviews: VecDeque<Review>,
     history: usize,
     dropped: u64,
 }
@@ -451,6 +512,7 @@ impl Integrity {
             config,
             rules: Vec::new(),
             events: VecDeque::new(),
+            reviews: VecDeque::new(),
             history,
             dropped: 0,
         }
@@ -511,6 +573,41 @@ impl Integrity {
         rule: fn(&Context, &ActionState) -> u16,
     ) -> ComfortResult<()> {
         self.add_rule(Rule::History(rule))
+    }
+
+    /// Adds a Guardian detector to the shared eight-rule budget. Signals only
+    /// enter a bounded review channel, even in enforcement mode.
+    ///
+    /// ```
+    /// use comfort_engine::integrity::*;
+    /// let mut policy=Integrity::default();
+    /// policy.register_signal(100,1,|_,state| (state.actions_this_tick()>5)
+    ///     .then_some(Signal{severity:1,confidence:40}))?;
+    /// # Ok::<(),comfort_core::ComfortError>(())
+    /// ```
+    pub fn register_signal(
+        &mut self,
+        id: u32,
+        version: u16,
+        rule: fn(&Context, &ActionState) -> Option<Signal>,
+    ) -> ComfortResult<()> {
+        if id == 0
+            || version == 0
+            || self
+                .rules
+                .iter()
+                .any(|r| matches!(r,Rule::Signal(existing,..) if *existing==id))
+        {
+            return Err(ComfortError::validation(
+                "invalid or duplicate detector ID or version",
+            ));
+        }
+        self.add_rule(Rule::Signal(id, version, rule))
+    }
+
+    /// Drains review-only signals in observation order.
+    pub fn drain_reviews(&mut self) -> impl Iterator<Item = Review> + '_ {
+        self.reviews.drain(..)
     }
 
     fn add_rule(&mut self, rule: Rule) -> ComfortResult<()> {
@@ -704,6 +801,26 @@ impl Integrity {
             let points = match self.rules[index] {
                 Rule::Input(f) => f(&ctx),
                 Rule::History(f) => f(&ctx, state),
+                Rule::Signal(rule_id, version, f) => {
+                    if let Some(mut signal) = f(&ctx, state) {
+                        signal.confidence = signal.confidence.min(100);
+                        if self.reviews.len() == self.history {
+                            self.dropped = self.dropped.saturating_add(1);
+                            if self.history == 0 {
+                                continue;
+                            }
+                            self.reviews.pop_front();
+                        }
+                        self.reviews.push_back(Review {
+                            rule_id,
+                            version,
+                            player: ctx.intent.player,
+                            tick: ctx.tick,
+                            signal,
+                        });
+                    }
+                    continue;
+                }
             };
             if points != 0 {
                 self.record(state, ctx, Violation::Rule(index as u8), points);
