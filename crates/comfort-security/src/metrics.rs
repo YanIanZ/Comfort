@@ -3,6 +3,7 @@
 
 use std::fmt::Write as _;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
+use std::{collections::VecDeque, sync::Mutex};
 
 use comfort_core::ErrorKind;
 
@@ -10,9 +11,62 @@ use crate::shield::{ShieldEngine, ShieldSnapshot};
 
 const TICK_BUCKETS_US: [u64; 6] = [500, 1_000, 5_000, 15_000, 50_000, 100_000];
 
-/// Bounded-cardinality lock-free metrics registry (zero dynamic string label explosion).
+/// Closed classifications keep untrusted values out of metrics and evidence.
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+#[repr(u8)]
+pub enum SecurityEvent {
+    /// Rejected credentials or permissions.
+    AuthDenied,
+    /// Admission entered protective shedding.
+    Pressure,
+    /// Admission returned to normal.
+    Recovery,
+    /// Guardian observation.
+    Guardian,
+    /// Transaction conflict.
+    Conflict,
+    /// Storage error.
+    Storage,
+    /// Script failed or was denied.
+    Script,
+    /// Automatic admission restored by operator.
+    OverrideAuto,
+    /// Normal admission forced by operator.
+    OverrideNormal,
+    /// Shedding forced by operator.
+    OverrideShed,
+    /// TLS reload completed.
+    CertReload,
+}
+
+/// Identity-free evidence for consecutive events of one class.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Incident {
+    /// Process-local correlation number.
+    pub id: u64,
+    /// Fixed category.
+    pub event: SecurityEvent,
+    /// First timestamp from this producer in milliseconds.
+    pub first_ms: u64,
+    /// Latest timestamp.
+    pub last_ms: u64,
+    /// Number of events in this group.
+    pub count: u64,
+}
+
+#[derive(Debug)]
+struct Evidence {
+    next: u64,
+    limit: usize,
+    records: VecDeque<Incident>,
+}
+
+/// Bounded-cardinality metrics registry with nonblocking evidence writes (zero dynamic string label explosion).
 #[derive(Debug)]
 pub struct SentinelMetrics {
+    evidence: Mutex<Evidence>,
+    evidence_drops: AtomicU64,
+    security: [AtomicU64; 11],
     ready: AtomicBool,
     active_connections: AtomicU64,
     queue_depth: AtomicU64,
@@ -34,6 +88,13 @@ impl SentinelMetrics {
     /// Creates a zero-initialized bounded metrics collector.
     pub const fn new() -> Self {
         Self {
+            security: [const { AtomicU64::new(0) }; 11],
+            evidence: Mutex::new(Evidence {
+                next: 1,
+                limit: 64,
+                records: VecDeque::new(),
+            }),
+            evidence_drops: AtomicU64::new(0),
             ready: AtomicBool::new(false),
             active_connections: AtomicU64::new(0),
             queue_depth: AtomicU64::new(0),
@@ -68,6 +129,65 @@ impl SentinelMetrics {
                 AtomicU64::new(0),
             ],
         }
+    }
+
+    /// Sets retained groups, capped at 256. Zero disables evidence.
+    pub fn set_incident_limit(&self, limit: usize) {
+        let mut e = self.evidence.lock().unwrap_or_else(|p| p.into_inner());
+        e.limit = limit.min(256);
+        while e.records.len() > e.limit {
+            e.records.pop_front();
+        }
+    }
+
+    /// Increments the fixed counter even when evidence is unavailable.
+    /// Adjacent equal events within one second of the first share an ID.
+    ///
+    /// ```
+    /// use comfort_security::metrics::{SentinelMetrics,SecurityEvent};
+    /// let metrics=SentinelMetrics::new();
+    /// metrics.record_security(SecurityEvent::Guardian, 100);
+    /// ```
+    pub fn record_security(&self, event: SecurityEvent, now_ms: u64) {
+        self.security[event as usize].fetch_add(1, Ordering::Relaxed);
+        let Ok(mut e) = self.evidence.try_lock() else {
+            self.evidence_drops.fetch_add(1, Ordering::Relaxed);
+            return;
+        };
+        if e.limit == 0 {
+            return;
+        }
+        if let Some(last) = e.records.back_mut() {
+            if last.event == event && now_ms >= last.last_ms && now_ms - last.first_ms < 1000 {
+                last.count = last.count.saturating_add(1);
+                last.last_ms = now_ms;
+                return;
+            }
+        }
+        if e.records.len() == e.limit {
+            e.records.pop_front();
+        }
+        let id = e.next;
+        e.next = e.next.saturating_add(1);
+        e.records.push_back(Incident {
+            id,
+            event,
+            first_ms: now_ms,
+            last_ms: now_ms,
+            count: 1,
+        });
+    }
+
+    /// Reads the most recent groups after fresh administrative authorization.
+    pub fn incidents(
+        &self,
+        vault: &crate::auth::AuthGuardVault,
+        bearer: &str,
+        now_ms: u64,
+    ) -> comfort_core::ComfortResult<Vec<Incident>> {
+        vault.authorize(bearer, crate::auth::Permission::AdminMetricsRead, now_ms)?;
+        let e = self.evidence.lock().unwrap_or_else(|p| p.into_inner());
+        Ok(e.records.iter().copied().collect())
     }
 
     /// Marks server readiness status (`/readyz`).
@@ -151,6 +271,18 @@ impl SentinelMetrics {
     /// Renders OpenMetrics / Prometheus text format 0.0.4 combining [`SentinelMetrics`] and optional [`ShieldSnapshot`].
     pub fn render_prometheus(&self, shield: Option<ShieldSnapshot>) -> String {
         let mut out = String::with_capacity(2048);
+        for (i, counter) in self.security.iter().enumerate() {
+            let _ = writeln!(
+                out,
+                "comfort_security_events_total{{kind=\"{i}\"}} {}",
+                counter.load(Ordering::Relaxed)
+            );
+        }
+        let _ = writeln!(
+            out,
+            "comfort_security_evidence_dropped_total {}",
+            self.evidence_drops.load(Ordering::Relaxed)
+        );
         let _ = writeln!(
             out,
             "# HELP comfort_ready Server readiness probe (1=ready, 0=draining/init)."
@@ -293,6 +425,9 @@ impl SentinelMetrics {
     pub fn render_prometheus_with_shield(&self, shield: &ShieldEngine) -> String {
         let (admission, sessions) = shield.snapshot_with_session_metrics();
         let mut out = self.render_prometheus(Some(admission));
+        let (state, drops) = shield.defense_metrics();
+        let _ = writeln!(out, "comfort_shield_defense_state {}", state as u8);
+        let _ = writeln!(out, "comfort_shield_scoped_drops_total {drops}");
         let _ = writeln!(
             out,
             "comfort_shield_tracked_sessions {}",
@@ -305,4 +440,34 @@ impl SentinelMetrics {
         );
         out
     }
+}
+
+#[test]
+fn bounded_evidence_requires_live_metrics_permission() {
+    use crate::auth::{AuthGuardVault, Role};
+    let v = AuthGuardVault::new(64);
+    let m = SentinelMetrics::new();
+    m.set_incident_limit(2);
+    let a = comfort_core::AccountId::new(1).unwrap();
+    let t = v
+        .issue_session(a, vec![Role::MetricsReader], 5000, 0)
+        .unwrap();
+    let token = std::str::from_utf8(t.expose_bytes()).unwrap();
+    m.record_security(SecurityEvent::Pressure, 1);
+    m.record_security(SecurityEvent::Pressure, 2);
+    m.record_security(SecurityEvent::Recovery, 3);
+    let r = m.incidents(&v, token, 4).unwrap();
+    assert_eq!((r.len(), r[0].count), (2, 2));
+    m.record_security(SecurityEvent::Script, 5);
+    assert_eq!(m.incidents(&v, token, 6).unwrap()[0].id, 2);
+    let lock = m.evidence.lock().unwrap();
+    m.record_security(SecurityEvent::Script, 7);
+    drop(lock);
+    assert!(m
+        .render_prometheus(None)
+        .contains("comfort_security_evidence_dropped_total 1"));
+    v.revoke_all_for_account(a, 8);
+    assert!(m.incidents(&v, token, 9).is_err());
+    m.set_incident_limit(0);
+    assert!(m.evidence.lock().unwrap().records.is_empty());
 }

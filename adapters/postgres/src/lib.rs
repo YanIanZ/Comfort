@@ -238,6 +238,12 @@ impl PostgresStorage {
         })
     }
 
+    async fn lock_client(&self) -> ComfortResult<tokio::sync::MutexGuard<'_, Client>> {
+        tokio::time::timeout(self.timeout, self.client.lock())
+            .await
+            .map_err(|_| ComfortError::overloaded("postgres client wait timed out"))
+    }
+
     #[allow(clippy::too_many_arguments)]
     async fn mutate_ledger(
         &self,
@@ -249,6 +255,7 @@ impl PostgresStorage {
         idem: IdempotencyKey,
         reason: &str,
     ) -> ComfortResult<LedgerReceipt> {
+        comfort_storage::validate_reason(reason)?;
         if amount == 0 || amount > i64::MAX as u64 {
             return Err(ComfortError::validation("invalid economy amount"));
         }
@@ -256,10 +263,9 @@ impl PostgresStorage {
         let to_id = to.map(postgres_account_id).transpose()?;
         let _permit = self
             .permits
-            .acquire()
-            .await
-            .map_err(|_| ComfortError::shutdown("postgres semaphore closed"))?;
-        let mut client = self.client.lock().await;
+            .try_acquire()
+            .map_err(|_| ComfortError::overloaded("postgres admission capacity exhausted"))?;
+        let mut client = self.lock_client().await?;
 
         tokio::time::timeout(self.timeout, async {
             let tx = client
@@ -277,15 +283,19 @@ impl PostgresStorage {
 
             if let Some(row) = tx
                 .query_opt(
-                    "SELECT receipt_json::text FROM comfort_receipts WHERE idempotency_key = $1",
+                    "SELECT receipt_json::text, tx_seq FROM comfort_receipts WHERE idempotency_key = $1",
                     &[&idem.as_str()],
                 )
                 .await
                 .map_err(|e| ComfortError::storage(e.to_string()))?
             {
-                let json: String = row.get(0);
+                let json: String = row.try_get(0).map_err(|_| ComfortError::storage("invalid receipt data"))?;
                 let receipt: LedgerReceipt = serde_json::from_str(&json)
                     .map_err(|e| ComfortError::storage(e.to_string()))?;
+                let seq: i64 = row.try_get(1).map_err(|_| ComfortError::storage("invalid receipt sequence"))?;
+                if seq <= 0 || u64::try_from(seq).ok() != Some(receipt.tx_seq) || receipt.idempotency_key != idem || receipt.replayed {
+                    return Err(ComfortError::storage("postgres receipt identity mismatch"));
+                }
                 return receipt.into_replay(kind, from, to, amount);
             }
 
@@ -311,49 +321,53 @@ impl PostgresStorage {
             let mut from_after = None;
             if let Some(id) = from_id {
                 let cur = tx
-                    .query_opt(
+                    .query_one(
                         "SELECT balance FROM comfort_balances WHERE account_id = $1 FOR UPDATE",
                         &[&id],
                     )
                     .await
                     .map_err(|e| ComfortError::storage(e.to_string()))?
-                    .and_then(|r| u64::try_from(r.get::<_, i64>(0)).ok())
-                    .unwrap_or(0);
+                    .try_get::<_, i64>(0).map_err(|_| ComfortError::storage("invalid postgres balance"))?;
+                let cur = u64::try_from(cur).map_err(|_| ComfortError::storage("negative postgres balance"))?;
                 let next = cur
                     .checked_sub(amount)
                     .ok_or_else(|| ComfortError::conflict("insufficient funds"))?;
-                let next_i64 = i64::try_from(next).unwrap_or(0);
-                tx.execute(
+                let next_i64 = i64::try_from(next).map_err(|_| ComfortError::storage("balance out of range"))?;
+                if tx.execute(
                     "UPDATE comfort_balances SET balance = $2 WHERE account_id = $1",
                     &[&id, &next_i64],
                 )
                 .await
-                .map_err(|e| ComfortError::storage(e.to_string()))?;
+                .map_err(|e| ComfortError::storage(e.to_string()))? != 1 {
+                    return Err(ComfortError::storage("postgres transaction affected unexpected row count"));
+                }
                 from_after = Some(next);
             }
 
             let mut to_after = None;
             if let Some(id) = to_id {
                 let cur = tx
-                    .query_opt(
+                    .query_one(
                         "SELECT balance FROM comfort_balances WHERE account_id = $1 FOR UPDATE",
                         &[&id],
                     )
                     .await
                     .map_err(|e| ComfortError::storage(e.to_string()))?
-                    .and_then(|r| u64::try_from(r.get::<_, i64>(0)).ok())
-                    .unwrap_or(0);
+                    .try_get::<_, i64>(0).map_err(|_| ComfortError::storage("invalid postgres balance"))?;
+                let cur = u64::try_from(cur).map_err(|_| ComfortError::storage("negative postgres balance"))?;
                 let next = cur
                     .checked_add(amount)
                     .filter(|&v| v <= i64::MAX as u64)
                     .ok_or_else(|| ComfortError::limit_exceeded("balance overflow"))?;
-                let next_i64 = i64::try_from(next).unwrap_or(0);
-                tx.execute(
+                let next_i64 = i64::try_from(next).map_err(|_| ComfortError::storage("balance out of range"))?;
+                if tx.execute(
                     "UPDATE comfort_balances SET balance = $2 WHERE account_id = $1",
                     &[&id, &next_i64],
                 )
                 .await
-                .map_err(|e| ComfortError::storage(e.to_string()))?;
+                .map_err(|e| ComfortError::storage(e.to_string()))? != 1 {
+                    return Err(ComfortError::storage("postgres transaction affected unexpected row count"));
+                }
                 to_after = Some(next);
             }
 
@@ -380,15 +394,18 @@ impl PostgresStorage {
                 )
                 .await
                 .map_err(|e| ComfortError::storage(e.to_string()))?;
-            receipt.tx_seq = u64::try_from(seq_row.get::<_, i64>(0)).unwrap_or(1);
+            let seq: i64 = seq_row.try_get(0).map_err(|_| ComfortError::storage("invalid receipt sequence"))?;
+            receipt.tx_seq = u64::try_from(seq).ok().filter(|n| *n > 0).ok_or_else(|| ComfortError::storage("invalid transaction sequence"))?;
             let final_json = serde_json::to_string(&receipt)
                 .map_err(|e| ComfortError::storage(e.to_string()))?;
-            tx.execute(
+            if tx.execute(
                 "UPDATE comfort_receipts SET receipt_json = $2::text::jsonb WHERE idempotency_key = $1",
                 &[&idem.as_str(), &final_json],
             )
             .await
-            .map_err(|e| ComfortError::storage(e.to_string()))?;
+            .map_err(|e| ComfortError::storage(e.to_string()))? != 1 {
+                return Err(ComfortError::storage("postgres transaction affected unexpected row count"));
+            }
 
             let audit = StorageAuditEntry {
                 timestamp_ms: ts,
@@ -400,12 +417,14 @@ impl PostgresStorage {
             };
             let audit_json = serde_json::to_string(&audit)
                 .map_err(|e| ComfortError::storage(e.to_string()))?;
-            tx.execute(
+            if tx.execute(
                 "INSERT INTO comfort_audits (entry_json) VALUES ($1::text::jsonb)",
                 &[&audit_json],
             )
             .await
-            .map_err(|e| ComfortError::storage(e.to_string()))?;
+            .map_err(|e| ComfortError::storage(e.to_string()))? != 1 {
+                return Err(ComfortError::storage("postgres transaction affected unexpected row count"));
+            }
 
             tx.commit()
                 .await
@@ -424,12 +443,12 @@ impl KeyValueStore for PostgresStorage {
         key: &'a str,
     ) -> BoxFuture<'a, ComfortResult<Option<(Bytes, VersionToken)>>> {
         Box::pin(async move {
+            comfort_storage::validate_namespace_key(namespace, key)?;
             let _permit = self
                 .permits
-                .acquire()
-                .await
-                .map_err(|_| ComfortError::shutdown("postgres semaphore closed"))?;
-            let client = self.client.lock().await;
+                .try_acquire()
+                .map_err(|_| ComfortError::overloaded("postgres admission capacity exhausted"))?;
+            let client = self.lock_client().await?;
             let row = tokio::time::timeout(
                 self.timeout,
                 client.query_opt(
@@ -441,14 +460,20 @@ impl KeyValueStore for PostgresStorage {
             .map_err(|_| ComfortError::storage("postgres get timed out"))?
             .map_err(|e| ComfortError::storage(e.to_string()))?;
 
-            Ok(row.map(|r| {
-                let raw: Vec<u8> = r.get(0);
-                let ver: i64 = r.get(1);
-                (
-                    Bytes::from(raw),
-                    VersionToken(u64::try_from(ver).unwrap_or(0)),
-                )
-            }))
+            row.map(|r| {
+                let raw: Vec<u8> = r
+                    .try_get(0)
+                    .map_err(|_| ComfortError::storage("invalid KV data"))?;
+                let ver: i64 = r
+                    .try_get(1)
+                    .map_err(|_| ComfortError::storage("invalid KV version"))?;
+                let version = u64::try_from(ver)
+                    .ok()
+                    .filter(|n| *n > 0)
+                    .ok_or_else(|| ComfortError::storage("invalid KV revision"))?;
+                Ok((Bytes::from(raw), VersionToken(version)))
+            })
+            .transpose()
         })
     }
 
@@ -461,12 +486,15 @@ impl KeyValueStore for PostgresStorage {
         expected_version: Option<VersionToken>,
     ) -> BoxFuture<'a, ComfortResult<VersionToken>> {
         Box::pin(async move {
+            comfort_storage::validate_namespace_key(namespace, key)?;
+            if value.len() > 4 * 1024 * 1024 {
+                return Err(ComfortError::limit_exceeded("KV value exceeds 4 MiB limit"));
+            }
             let _permit = self
                 .permits
-                .acquire()
-                .await
-                .map_err(|_| ComfortError::shutdown("postgres semaphore closed"))?;
-            let mut client = self.client.lock().await;
+                .try_acquire()
+                .map_err(|_| ComfortError::overloaded("postgres admission capacity exhausted"))?;
+            let mut client = self.lock_client().await?;
             tokio::time::timeout(self.timeout, async {
                 let tx = client
                     .transaction()
@@ -535,12 +563,12 @@ impl KeyValueStore for PostgresStorage {
         key: &'a str,
     ) -> BoxFuture<'a, ComfortResult<bool>> {
         Box::pin(async move {
+            comfort_storage::validate_namespace_key(namespace, key)?;
             let _permit = self
                 .permits
-                .acquire()
-                .await
-                .map_err(|_| ComfortError::shutdown("postgres semaphore closed"))?;
-            let client = self.client.lock().await;
+                .try_acquire()
+                .map_err(|_| ComfortError::overloaded("postgres admission capacity exhausted"))?;
+            let client = self.lock_client().await?;
             let count = tokio::time::timeout(
                 self.timeout,
                 client.execute(
@@ -563,12 +591,14 @@ impl KeyValueStore for PostgresStorage {
         limit: usize,
     ) -> BoxFuture<'a, ComfortResult<Vec<String>>> {
         Box::pin(async move {
+            if namespace.is_empty() || namespace.len() > 64 || prefix.len() > 256 {
+                return Err(ComfortError::validation("invalid key prefix or namespace"));
+            }
             let _permit = self
                 .permits
-                .acquire()
-                .await
-                .map_err(|_| ComfortError::shutdown("postgres semaphore closed"))?;
-            let client = self.client.lock().await;
+                .try_acquire()
+                .map_err(|_| ComfortError::overloaded("postgres admission capacity exhausted"))?;
+            let client = self.lock_client().await?;
             let pattern = format!("{prefix}%");
             let lim = i64::try_from(limit.clamp(1, 10_000)).unwrap_or(1000);
             let rows = tokio::time::timeout(
@@ -591,10 +621,9 @@ impl EconomyLedger for PostgresStorage {
         Box::pin(async move {
             let _permit = self
                 .permits
-                .acquire()
-                .await
-                .map_err(|_| ComfortError::shutdown("postgres semaphore closed"))?;
-            let client = self.client.lock().await;
+                .try_acquire()
+                .map_err(|_| ComfortError::overloaded("postgres admission capacity exhausted"))?;
+            let client = self.lock_client().await?;
             let id = postgres_account_id(account)?;
             let row = tokio::time::timeout(
                 self.timeout,
@@ -606,9 +635,13 @@ impl EconomyLedger for PostgresStorage {
             .await
             .map_err(|_| ComfortError::storage("postgres balance timed out"))?
             .map_err(|e| ComfortError::storage(e.to_string()))?;
-            Ok(row
-                .and_then(|r| u64::try_from(r.get::<_, i64>(0)).ok())
-                .unwrap_or(0))
+            let Some(row) = row else {
+                return Ok(0);
+            };
+            let balance: i64 = row
+                .try_get(0)
+                .map_err(|_| ComfortError::storage("invalid postgres balance"))?;
+            u64::try_from(balance).map_err(|_| ComfortError::storage("negative postgres balance"))
         })
     }
 
@@ -689,10 +722,9 @@ impl EconomyLedger for PostgresStorage {
         Box::pin(async move {
             let _permit = self
                 .permits
-                .acquire()
-                .await
-                .map_err(|_| ComfortError::shutdown("postgres semaphore closed"))?;
-            let client = self.client.lock().await;
+                .try_acquire()
+                .map_err(|_| ComfortError::overloaded("postgres admission capacity exhausted"))?;
+            let client = self.lock_client().await?;
             let lim = i64::try_from(limit.min(1000)).unwrap_or(100);
             let rows = tokio::time::timeout(
                 self.timeout,
@@ -797,18 +829,20 @@ mod tests {
             }
         }
 
+        let run_nonce = now_ms();
+        let race_key = format!("RACE_{run_nonce}");
         let (first, other) = tokio::join!(
             store.put_cas(
                 StorageActor::System,
                 "ci_worlds",
-                "RACE",
+                &race_key,
                 Bytes::from_static(b"first"),
                 Some(VersionToken::INITIAL)
             ),
             second.put_cas(
                 StorageActor::System,
                 "ci_worlds",
-                "RACE",
+                &race_key,
                 Bytes::from_static(b"second"),
                 Some(VersionToken::INITIAL)
             ),
@@ -839,7 +873,6 @@ mod tests {
 
         let a = AccountId::new(7001).expect("a");
         let b = AccountId::new(7002).expect("b");
-        let run_nonce = now_ms();
         store
             .credit(
                 StorageActor::System,
@@ -879,7 +912,7 @@ mod tests {
         assert!(r2.replayed);
         assert!(store.balance(b).await.expect("bal b") >= 200);
 
-        let fresh = AccountId::new(7003).expect("fresh");
+        let fresh = AccountId::new(run_nonce).expect("fresh");
         let first_key = IdempotencyKey::parse(format!("first-credit-{run_nonce}")).expect("key");
         let other_key = IdempotencyKey::parse(format!("other-credit-{run_nonce}")).expect("key");
         let (first, other) = tokio::join!(

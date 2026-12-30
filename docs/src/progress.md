@@ -1,6 +1,6 @@
 # Current roadmap and historical milestones
 
-Comfort 1.3.0 · [release notes and migration](https://github.com/YanIanZ/Comfort/blob/v1.3.0/docs/releases/1.3.0.md). Browser APIs remain previews. Earlier entries reflect the status at the time of testing.
+Comfort 1.4.0 · [release notes and migration](https://github.com/YanIanZ/Comfort/blob/v1.4.0/docs/releases/1.4.0.md). Browser APIs remain previews. Earlier entries reflect the status at the time of testing.
 
 Comfort 1.3 passed the [24-hour TCP hold](benchmarks.md#comfort-13-soak). Comfort 1.2 passed the [24-hour 5K loopback test](benchmarks.md#comfort-12-soak) on e53e33f. The [roadmap](https://github.com/YanIanZ/Comfort/blob/main/README.md#roadmap) keeps 5K as the primary 1.3 qualification target and schedules optional experiments at 10K, 15K and 20K in versions 1.3, 1.4 and 1.5 respectively. The [RC.1 TCP loopback tests](benchmarks.md#rc1-tcp-loopback-trials) passed 5,000 concurrent connections across all three configurations. Larger counts remain experimental.
 

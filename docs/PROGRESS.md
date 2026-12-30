@@ -1,5 +1,12 @@
 # Comfort 1.2 engineering ledger
 
+## Fortress 1.4 · 30 December 2026
+
+The [24-hour 5K TCP loopback run](https://github.com/YanIanZ/Comfort/blob/v1.4.0/docs/benchmarks/cf14-5k-soak.md) passed.
+Tick p99 regressed by 1.323 ms compared with 1.3. Real player data,
+mixed network qualification and higher capacity remain separate gates.
+Earlier entries are historical.
+
 Comfort 1.3.0 · [release notes and migration](https://github.com/YanIanZ/Comfort/blob/v1.3.0/docs/releases/1.3.0.md). Browser APIs remain previews. Earlier entries reflect the status at the time of testing.
 
 ## 1.3 development · 2026-12-28

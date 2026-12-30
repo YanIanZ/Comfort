@@ -633,3 +633,105 @@ fn single_step_sweep_still_checks_both_axes_and_world_edges() {
     assert!(world.move_and_collide(start, 16.1, 0.).is_err());
     assert!(world.move_and_collide(start, f32::NAN, 0.).is_err());
 }
+
+#[test]
+fn guardian_signals_are_bounded_and_never_authorize_or_punish() {
+    let (mut engine, i, _) = fixture(Default::default());
+    let state = engine.state_mut();
+    state.integrity = Integrity::with_history(
+        IntegrityConfig {
+            threshold: 1,
+            ..Default::default()
+        },
+        1,
+    )
+    .unwrap();
+    state
+        .integrity
+        .register_signal(32, 2, |_, _| {
+            Some(Signal {
+                severity: 255,
+                confidence: 255,
+            })
+        })
+        .unwrap();
+    assert!(state.integrity.register_signal(32, 3, |_, _| None).is_err());
+    for seq in 1..=3 {
+        state.current_tick = TickNumber(seq);
+        state
+            .move_intent(i.session, i.player, seq, 0.1, 0.)
+            .unwrap();
+    }
+    assert_eq!(state.action_state(i.player).unwrap().score(), 0);
+    assert_eq!(state.integrity.dropped(), 2);
+    let review = state.integrity.drain_reviews().next().unwrap();
+    assert_eq!(
+        (
+            review.rule_id,
+            review.version,
+            review.tick.0,
+            review.signal.confidence
+        ),
+        (32, 2, 3, 100)
+    );
+    assert!(!motion_allowed([0.; 3], [1., 0., 1.], 0.1, 2., 2.));
+    assert!(!motion_allowed([0.; 2], [f32::NAN, 0.], 1., 2., 2.));
+    assert!(motion_allowed([0.; 2], [3., 4.], 1., 5., 5.));
+}
+
+#[test]
+fn ticket_to_world_binding_and_trade_revocation() {
+    use comfort_security::auth::AuthGuardVault;
+    let (mut engine, i, _) = fixture(Default::default());
+    let vault = AuthGuardVault::new(64);
+    let account = AccountId::new(11).unwrap();
+    let login = vault
+        .issue_session(account, vec![Role::Player], 60000, 0)
+        .unwrap();
+    let ticket = vault
+        .issue_game_ticket(
+            std::str::from_utf8(login.expose_bytes()).unwrap(),
+            "realm",
+            1000,
+            1,
+        )
+        .unwrap();
+    let grant = vault
+        .consume_game_ticket(
+            std::str::from_utf8(ticket.expose_bytes()).unwrap(),
+            "realm",
+            2,
+        )
+        .unwrap();
+    let s = engine.state_mut();
+    s.bind_account(
+        i.player,
+        i.session,
+        &vault.game_principal(&grant, 3).unwrap(),
+    )
+    .unwrap();
+    let principal = vault.game_principal(&grant, 4).unwrap();
+    assert!(s
+        .prepare_payment(
+            i,
+            &principal,
+            4,
+            AccountId::new(12).unwrap(),
+            1,
+            IdempotencyKey::parse("trade-1").unwrap()
+        )
+        .is_ok());
+    vault.revoke_all_for_account(account, 5);
+    assert!(vault.game_principal(&grant, 6).is_err());
+}
+
+#[test]
+fn host_pressure_is_retained_until_replaced() {
+    use comfort_security::shield::DefenseState;
+    let mut engine = ComfortEngine::new(Default::default()).unwrap();
+    engine.set_host_pressure(100, false);
+    engine.step_tick(0).unwrap();
+    engine.step_tick(100).unwrap();
+    assert_eq!(engine.shield().defense_metrics().0, DefenseState::Emergency);
+    assert!(engine.shield().snapshot().mode_shedding);
+}

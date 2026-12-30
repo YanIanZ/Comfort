@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.4.0]
+
+- Added scoped single-use game tickets, Shield budgets, Guardian review signals and Sentinel incident counters.
+- Hardened plaintext listener policy, trusted proxy handling, application packet validation, WAL compaction and ledger checks.
+- Limited script execution and enforced registered capabilities.
+- Completed the 24-hour 5K TCP loopback run. Tick p99 increased from 10.348 to 11.671 ms. See [migration and limitations](docs/releases/1.4.0.md).
+
 ## [1.3.0]
 
 Comfort 1.3.0 · [release notes and migration](https://github.com/YanIanZ/Comfort/blob/v1.3.0/docs/releases/1.3.0.md). Browser APIs remain previews.

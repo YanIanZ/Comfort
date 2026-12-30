@@ -1,4 +1,4 @@
-"""Rehearse Comfort 1.3.0 from local tracked sources without publishing."""
+"""Rehearse Comfort 1.4.0 from local tracked sources without publishing."""
 
 import argparse
 import hashlib
@@ -11,7 +11,7 @@ import tarfile
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = "1.3.0"
+VERSION = "1.4.0"
 NIGHTLY = "nightly-2026-12-20"
 MSRV = "1.89.0"
 SDK = Path("clients/typescript")
@@ -32,7 +32,7 @@ def run(*args, **kwargs):
 
 def stage():
     # Copy the working versions of tracked files, never target, .git or local secrets.
-    dest = Path(tempfile.mkdtemp(prefix="comfort-1.3.0-")).resolve()
+    dest = Path(tempfile.mkdtemp(prefix="comfort-1.4.0-")).resolve()
     print(f"Scratch directory: {dest}", flush=True)
     names = subprocess.check_output(["git", "ls-files", "-z"], cwd=ROOT)
     for name in names.split(b"\0")[:-1]:

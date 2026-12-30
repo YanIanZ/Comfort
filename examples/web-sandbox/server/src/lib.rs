@@ -9,7 +9,7 @@ use std::time::Duration;
 use tokio::sync::broadcast;
 use tokio::time::{timeout, Instant};
 
-use bytes::{Buf, Bytes, BytesMut};
+use bytes::{Bytes, BytesMut};
 use comfort::adapters::http::{
     spawn_gateway_with_limits_and_origins, GatewayHandler, GatewayRequest, GatewayResponse,
     GatewaySecurityContext, RunningGateway, WsOpcode, WsSession,
@@ -18,6 +18,7 @@ use comfort::engine::integrity::{Action, ActionState, Context};
 use comfort::prelude::*;
 use comfort::security::firewall::AppFirewallFallback;
 use comfort_core::{GatewayConfig, GatewayLimits, ShieldConfig};
+use comfort_protocol::validation;
 use comfort_protocol::{GameplayMessage, GameplayProtocol, MessageId};
 use http::StatusCode;
 
@@ -258,7 +259,7 @@ async fn play(
         let Some((WsOpcode::Binary, bytes)) = incoming else {
             return Ok(());
         };
-        let mut msg = protocol.decode(&bytes)?;
+        let msg = protocol.decode(&bytes)?;
         deadline = Instant::now() + IDLE;
         if msg.session_id != id {
             return Err(ComfortError::forbidden("session mismatch"));
@@ -283,13 +284,7 @@ async fn play(
         };
         match msg.message_id {
             MessageId::PlayerInput => {
-                if msg.payload.len() != 8 {
-                    return Err(ComfortError::validation("expected two movement deltas"));
-                }
-                let (dx, dy) = (msg.payload.get_f32(), msg.payload.get_f32());
-                if !dx.is_finite() || !dy.is_finite() {
-                    return Err(ComfortError::validation("invalid movement"));
-                }
+                let [dx, dy] = validation::coordinates(&msg.payload)?;
                 let dx = dx.clamp(-MOVE_SPEED, MOVE_SPEED);
                 let dy = dy.clamp(-MOVE_SPEED, MOVE_SPEED);
                 if !admit(Action::Move(dx, dy)) {
@@ -310,10 +305,7 @@ async fn play(
                 if !admit(Action::Chat) {
                     continue;
                 }
-                let text = String::from_utf8_lossy(&msg.payload);
-                if text.len() > 200 {
-                    return Err(ComfortError::limit_exceeded("chat exceeds 200 bytes"));
-                }
+                let text = validation::text(&msg.payload, 200)?;
                 let mut chat = BytesMut::with_capacity(4 + text.len());
                 chat.extend_from_slice(&id.to_be_bytes());
                 chat.extend_from_slice(text.as_bytes());

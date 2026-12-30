@@ -11,8 +11,8 @@ use comfort_core::{
     TypedRegistry, WorldId,
 };
 use comfort_net::{SessionEnvelope, ShutdownController, TransportHub};
-use comfort_security::metrics::SentinelMetrics;
-use comfort_security::shield::ShieldEngine;
+use comfort_security::metrics::{SecurityEvent, SentinelMetrics};
+use comfort_security::shield::{DefenseState, PressureSample, ShieldEngine};
 
 use crate::gameplay::{
     ActivityPhase, CommandRouter, EventBus, GameEvent, QuestTracker, ScheduledActivity,
@@ -462,6 +462,9 @@ pub struct ComfortEngine {
     state: EngineState,
     modules: ModuleManager,
     transport: TransportHub,
+    shed_incident: bool,
+    host_memory_pct: u8,
+    unhealthy: bool,
     shield: Arc<ShieldEngine>,
     metrics: Arc<SentinelMetrics>,
     logger: Arc<BoundedLogger>,
@@ -544,6 +547,9 @@ impl ComfortEngine {
             },
             modules: ModuleManager::new(),
             transport,
+            shed_incident: false,
+            host_memory_pct: 0,
+            unhealthy: false,
             shield,
             metrics,
             logger,
@@ -581,6 +587,13 @@ impl ComfortEngine {
     /// Shared [`TransportHub`].
     pub fn transport(&self) -> &TransportHub {
         &self.transport
+    }
+
+    /// Supplies host memory budget utilization and health for subsequent ticks.
+    /// Refresh from trusted monitoring. Values persist until explicitly replaced.
+    pub fn set_host_pressure(&mut self, memory_pct: u8, unhealthy: bool) {
+        self.host_memory_pct = memory_pct.min(100);
+        self.unhealthy = unhealthy;
     }
 
     /// Shared [`ShieldEngine`].
@@ -702,7 +715,13 @@ impl ComfortEngine {
         let tick = self.state.current_tick;
 
         let util = self.transport.utilization_pct();
-        self.shield.update_utilization(util);
+        let queued = self.transport.queued_frame_bytes();
+        let budget = self
+            .state
+            .config
+            .transport
+            .queued_frame_budget_bytes()
+            .max(1);
 
         self.transport.poll_fair_inbound_into(
             &mut self.inbound_scratch,
@@ -714,6 +733,17 @@ impl ComfortEngine {
             for env in self.inbound_scratch.drain(..) {
                 if let Err(err) = (handler)(&mut self.state, env) {
                     self.metrics.record_error(err.kind());
+                    let event = match err.kind() {
+                        comfort_core::ErrorKind::Unauthorized
+                        | comfort_core::ErrorKind::Forbidden => Some(SecurityEvent::AuthDenied),
+                        comfort_core::ErrorKind::Storage => Some(SecurityEvent::Storage),
+                        comfort_core::ErrorKind::Script => Some(SecurityEvent::Script),
+                        comfort_core::ErrorKind::Conflict => Some(SecurityEvent::Conflict),
+                        _ => None,
+                    };
+                    if let Some(event) = event {
+                        self.metrics.record_security(event, now_ms);
+                    }
                 }
             }
         } else {
@@ -753,6 +783,33 @@ impl ComfortEngine {
         self.state.current_tick = tick.next();
 
         let duration_us = u64::try_from(t0.elapsed().as_micros()).unwrap_or(u64::MAX);
+        let latency =
+            duration_us.saturating_mul(u64::from(self.state.config.engine.tick_rate_hz)) / 10_000;
+        let defense = self.shield.update_pressure(
+            PressureSample {
+                connections: util,
+                queue: (queued.saturating_mul(100) / budget).min(100) as u8,
+                latency: latency.min(100) as u8,
+                memory: self.host_memory_pct,
+                unhealthy: self.unhealthy,
+            },
+            now_ms,
+        );
+        let alarm = matches!(
+            defense,
+            DefenseState::Critical | DefenseState::Emergency | DefenseState::Recovery
+        );
+        if alarm != self.shed_incident {
+            self.metrics.record_security(
+                if alarm {
+                    SecurityEvent::Pressure
+                } else {
+                    SecurityEvent::Recovery
+                },
+                now_ms,
+            );
+            self.shed_incident = alarm;
+        }
         self.metrics.observe_tick_duration_us(duration_us);
 
         Ok(TickReport {

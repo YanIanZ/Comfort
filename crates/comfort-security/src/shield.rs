@@ -5,7 +5,7 @@ use std::collections::{HashMap, VecDeque};
 use std::net::IpAddr;
 use std::sync::Mutex;
 
-use comfort_core::{ComfortError, ComfortResult, SessionId, ShieldConfig};
+use comfort_core::{AccountId, ComfortError, ComfortResult, SessionId, ShieldConfig};
 
 use crate::proxy::canonicalize_ip;
 
@@ -87,6 +87,16 @@ impl<K: Copy + Eq + std::hash::Hash> BoundedBucketMap<K> {
             ttl_ms: ttl_ms.max(1000),
             map: HashMap::with_capacity(capacity.min(4096)),
             order: VecDeque::with_capacity(capacity.min(4096)),
+            evictions: 0,
+        }
+    }
+
+    fn lazy(capacity: usize, ttl_ms: u64) -> Self {
+        Self {
+            capacity: capacity.max(16),
+            ttl_ms: ttl_ms.max(1000),
+            map: HashMap::new(),
+            order: VecDeque::new(),
             evictions: 0,
         }
     }
@@ -286,9 +296,50 @@ pub struct ShieldSessionMetrics {
     pub dropped_session_rate: u64,
 }
 
+/// Resource pressure independent of operator overrides.
+#[repr(u8)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum DefenseState {
+    /// Below the low watermark.
+    #[default]
+    Normal,
+    /// Anonymous costs double.
+    Elevated,
+    /// Anonymous costs quadruple.
+    High,
+    /// Shed new admissions.
+    Critical,
+    /// A resource is saturated or a health check failed.
+    Emergency,
+    /// Reduced pressure must remain stable before reopening.
+    Recovery,
+}
+
+/// Server-measured percentage of each resource budget. Zero means unavailable.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct PressureSample {
+    /// Active connections.
+    pub connections: u8,
+    /// Aggregate transport queue memory.
+    pub queue: u8,
+    /// Tick execution time relative to tick interval.
+    pub latency: u8,
+    /// Process or container memory relative to its limit.
+    pub memory: u8,
+    /// Operator health monitor failure.
+    pub unhealthy: bool,
+}
+
 #[derive(Debug)]
 struct ShieldInner {
     cfg: ShieldConfig,
+    resource_floor: u8,
+    defense: DefenseState,
+    recover_since: Option<u64>,
+    accounts: BoundedBucketMap<AccountId>,
+    actions: BoundedBucketMap<(AccountId, u16)>,
+    endpoints: BoundedBucketMap<u16>,
+    scoped_drops: u64,
     ip_buckets: BoundedBucketMap<IpAddr>,
     subnet_buckets: BoundedBucketMap<SubnetKey>,
     session_buckets: BoundedBucketMap<SessionId>,
@@ -330,6 +381,13 @@ impl ShieldEngine {
         Self {
             inner: Mutex::new(ShieldInner {
                 cfg,
+                resource_floor: 0,
+                defense: DefenseState::Normal,
+                recover_since: None,
+                accounts: BoundedBucketMap::lazy(cap, ttl),
+                actions: BoundedBucketMap::lazy(cap, ttl),
+                endpoints: BoundedBucketMap::lazy(cap, ttl),
+                scoped_drops: 0,
                 ip_buckets: BoundedBucketMap::new(cap, ttl),
                 subnet_buckets: BoundedBucketMap::new(cap / 2 + 16, ttl),
                 session_buckets: BoundedBucketMap::new(cap, ttl),
@@ -347,6 +405,113 @@ impl ShieldEngine {
         }
     }
 
+    /// Samples trusted resource measurements using monotonic milliseconds.
+    /// A connection admission cannot clear a queue or health alarm.
+    ///
+    /// ```
+    /// use comfort_security::shield::*;
+    /// let shield = ShieldEngine::new(Default::default(), 0);
+    /// let sample = PressureSample { queue: 100, ..Default::default() };
+    /// assert_eq!(shield.update_pressure(sample, 1), DefenseState::Emergency);
+    /// ```
+    pub fn update_pressure(&self, sample: PressureSample, now_ms: u64) -> DefenseState {
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let floor = if sample.unhealthy {
+            100
+        } else {
+            sample.queue.max(sample.latency).max(sample.memory).min(100)
+        };
+        let pct = floor.max(sample.connections.min(100));
+        let low = g.cfg.overload_exit_utilization_pct;
+        let high = g.cfg.overload_enter_utilization_pct;
+        let recovering = matches!(
+            g.defense,
+            DefenseState::Critical | DefenseState::Emergency | DefenseState::Recovery
+        );
+        if !recovering || pct > low {
+            g.recover_since = None;
+        }
+        g.defense = if pct == 100 {
+            DefenseState::Emergency
+        } else if pct >= high || (recovering && pct > low) {
+            DefenseState::Critical
+        } else if recovering && now_ms.saturating_sub(*g.recover_since.get_or_insert(now_ms)) < 2000
+        {
+            DefenseState::Recovery
+        } else if pct > low.saturating_add(high.saturating_sub(low) / 2) {
+            DefenseState::High
+        } else if pct > low {
+            DefenseState::Elevated
+        } else {
+            DefenseState::Normal
+        };
+        g.resource_floor = if matches!(
+            g.defense,
+            DefenseState::Recovery | DefenseState::Critical | DefenseState::Emergency
+        ) {
+            high.max(floor)
+        } else {
+            floor
+        };
+        g.utilization_pct = pct;
+        Self::refresh_mode(&mut g);
+        g.defense
+    }
+
+    /// Returns sampled pressure state and total scoped rejections.
+    pub fn defense_metrics(&self) -> (DefenseState, u64) {
+        let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        (g.defense, g.scoped_drops)
+    }
+
+    /// Charge a trusted route ID against an aggregate endpoint quota before dispatch.
+    /// Use stable server IDs, never raw paths. Costs use the global pre-auth rate.
+    pub fn check_endpoint(&self, endpoint: u16, cost: u32, now_ms: u64) -> ComfortResult<()> {
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let rate = g.cfg.pre_auth_global_rps;
+        if !g.endpoints.check(endpoint, rate, rate, cost.max(1), now_ms) {
+            g.scoped_drops = g.scoped_drops.saturating_add(1);
+            return Err(ComfortError::rate_limited("endpoint budget exceeded"));
+        }
+        Ok(())
+    }
+
+    /// Charge an authenticated account across sessions and a server-selected action.
+    /// The aggregate quota is twice the action quota. Attempts consume budget.
+    ///
+    /// ```
+    /// use comfort_security::shield::ShieldEngine;
+    /// let shield = ShieldEngine::new(Default::default(), 0);
+    /// shield.check_action(comfort_core::AccountId::new(1).unwrap(), 3, 1, 0).unwrap();
+    /// ```
+    pub fn check_action(
+        &self,
+        account: AccountId,
+        action: u16,
+        cost: u32,
+        now_ms: u64,
+    ) -> ComfortResult<()> {
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let rate = g.cfg.per_ip_rps;
+        let burst = g.cfg.per_ip_burst;
+        if !g.accounts.check(
+            account,
+            rate.saturating_mul(2),
+            burst.saturating_mul(2),
+            cost.max(1),
+            now_ms,
+        ) || !g
+            .actions
+            .check((account, action), rate, burst, cost.max(1), now_ms)
+        {
+            g.scoped_drops = g.scoped_drops.saturating_add(1);
+            return Err(ComfortError::rate_limited(
+                "account or action budget exceeded",
+            ));
+        }
+        Ok(())
+    }
+
     /// Updates hysteresis overload state from current server utilization percentage (`0..=100`).
     pub fn update_utilization(&self, utilization_pct: u8) -> OverloadMode {
         let mut guard = match self.inner.lock() {
@@ -360,7 +525,7 @@ impl ShieldEngine {
 
     fn refresh_mode(guard: &mut ShieldInner) {
         let previous = guard.mode;
-        let utilization_pct = guard.utilization_pct;
+        let utilization_pct = guard.utilization_pct.max(guard.resource_floor);
         match guard.override_mode {
             OperatorShieldOverride::ForceNormal => {
                 guard.mode = OverloadMode::Normal;
@@ -434,9 +599,14 @@ impl ShieldEngine {
         // token cost to pre-auth bursts so rising load throttles anonymous floods smoothly.
         let effective_cost = if g.override_mode == OperatorShieldOverride::Auto
             && g.mode == OverloadMode::Normal
-            && g.utilization_pct > g.cfg.overload_exit_utilization_pct
+            && g.utilization_pct.max(g.resource_floor) > g.cfg.overload_exit_utilization_pct
         {
-            cost.max(1).saturating_mul(2)
+            cost.max(1)
+                .saturating_mul(if g.defense == DefenseState::High {
+                    4
+                } else {
+                    2
+                })
         } else {
             cost.max(1)
         };
@@ -570,5 +740,67 @@ impl ShieldEngine {
             dropped_session_rate: g.dropped_session_rate,
         };
         (admission, sessions)
+    }
+}
+
+#[cfg(test)]
+mod pressure_tests {
+    use super::*;
+    #[test]
+    fn recovery_requires_continuous_relief() {
+        let s = ShieldEngine::new(ShieldConfig::default(), 0);
+        let sample = |queue, t| {
+            s.update_pressure(
+                PressureSample {
+                    queue,
+                    ..Default::default()
+                },
+                t,
+            )
+        };
+        use DefenseState::*;
+        for (i, (pct, want)) in [
+            (71, Elevated),
+            (80, High),
+            (85, Critical),
+            (100, Emergency),
+            (70, Recovery),
+            (74, Critical),
+            (0, Recovery),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            assert_eq!(sample(pct, i as u64), want);
+        }
+        let ip = IpAddr::from([127, 0, 0, 1]);
+        assert!(s.check_connection_admission(ip, 0, 100, 7).is_err());
+        assert!(s
+            .check_authenticated_session(SessionId::new(1).unwrap(), ip, 1, 7)
+            .is_ok());
+        assert_eq!(sample(0, 2005), Recovery);
+        assert_eq!(sample(0, 2006), Normal);
+        assert!(s.check_connection_admission(ip, 0, 100, 2006).is_ok());
+    }
+    #[test]
+    fn separate_account_action_and_route_budgets() {
+        let s = ShieldEngine::new(
+            ShieldConfig {
+                per_ip_burst: 2,
+                pre_auth_global_rps: 2,
+                ..Default::default()
+            },
+            0,
+        );
+        let a = AccountId::new(1).unwrap();
+        assert!(s.check_action(a, 1, 2, 0).is_ok());
+        assert!(s.check_action(a, 1, 1, 0).is_err());
+        assert!(s.check_action(a, 2, 1, 0).is_ok());
+        assert!(s.check_action(a, 3, 1, 0).is_err());
+        assert!(s.check_action(AccountId::new(2).unwrap(), 1, 1, 0).is_ok());
+        assert!(s.check_endpoint(1, 2, 0).is_ok());
+        assert!(s.check_endpoint(1, 1, 0).is_err());
+        assert!(s.check_endpoint(2, 1, 0).is_ok());
+        assert_eq!(s.defense_metrics().1, 3);
     }
 }

@@ -138,44 +138,76 @@ impl TrustedProxyPolicy {
         x_forwarded_for: Option<&str>,
         rfc7239_forwarded: Option<&str>,
     ) -> IpAddr {
+        self.checked_client_ip(peer_ip, x_forwarded_for, rfc7239_forwarded)
+            .unwrap_or_else(|| canonicalize_ip(peer_ip))
+    }
+
+    /// Resolves the same chain as [Self::resolve_client_ip], returning `None`
+    /// for ambiguous or malformed forwarding data from a trusted peer.
+    /// Direct callers should reject repeated header lines before calling.
+    ///
+    /// ```
+    /// use comfort_security::proxy::TrustedProxyPolicy;
+    /// let policy = TrustedProxyPolicy::from_cidr_strings(&["10.0.0.0/8".into()]).unwrap();
+    /// let peer = "10.0.0.1".parse().unwrap();
+    /// assert_eq!(policy.checked_client_ip(peer, Some("bad"), None), None);
+    /// ```
+    pub fn checked_client_ip(
+        &self,
+        peer_ip: IpAddr,
+        x_forwarded_for: Option<&str>,
+        rfc7239_forwarded: Option<&str>,
+    ) -> Option<IpAddr> {
         let peer_ip = canonicalize_ip(peer_ip);
         if !self.is_trusted(peer_ip) {
-            return peer_ip;
+            return Some(peer_ip);
         }
 
         let chain = match (x_forwarded_for, rfc7239_forwarded) {
             (Some(value), None) | (None, Some(value)) => value,
-            _ => return peer_ip,
+            (None, None) => return Some(peer_ip),
+            _ => return None,
         };
         // Refuse ambiguous or overlong chains. Never truncate the nearest hops.
         let mut client = None;
         for (index, hop) in chain.rsplit(',').enumerate() {
             if index >= 16 {
-                return peer_ip;
+                return None;
             }
             let token = if x_forwarded_for.is_some() {
                 hop
             } else {
-                let mut fields = hop.split(';').filter_map(|field| {
+                let mut address = None;
+                for field in hop.split(';') {
                     let (name, value) = field.split_once('=')?;
-                    name.trim().eq_ignore_ascii_case("for").then_some(value)
-                });
-                let Some(value) = fields.next() else {
-                    return peer_ip;
-                };
-                if fields.next().is_some() {
-                    return peer_ip;
+                    let name = name.trim();
+                    let value = value.trim();
+                    // Support simple quoted values only. Never interpret a delimiter
+                    // inside a quoted extension as a new identity parameter.
+                    let inner = if let Some(rest) = value.strip_prefix('"') {
+                        rest.strip_suffix('"')?
+                    } else {
+                        value
+                    };
+                    if name.is_empty()
+                        || name.contains(['"', '\\'])
+                        || inner.contains(['"', '\\'])
+                        || value.is_empty()
+                    {
+                        return None;
+                    }
+                    if name.eq_ignore_ascii_case("for") && address.replace(value).is_some() {
+                        return None;
+                    }
                 }
-                value
+                address?
             };
-            let Some(candidate) = parse_forwarded_ip_token(token).map(canonicalize_ip) else {
-                return peer_ip;
-            };
+            let candidate = canonicalize_ip(parse_forwarded_ip_token(token)?);
             if client.is_none() && !self.is_trusted(candidate) {
                 client = Some(candidate);
             }
         }
-        client.unwrap_or(peer_ip)
+        Some(client.unwrap_or(peer_ip))
     }
 }
 
